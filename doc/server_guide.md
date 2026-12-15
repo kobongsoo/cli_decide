@@ -38,10 +38,10 @@ pip install fastapi uvicorn pydantic PyYAML requests
 #### 방법 1: 기본 실행 (권장)
 ```bash
 # 프로젝트 루트 디렉터리로 이동
-cd /Volumes/데이터/project/opencode/cli_decide/moai_decide
+cd /Volumes/데이터/project/moai_decide/moai_decide
 
 # PYTHONPATH 설정 후 서버 시작
-PYTHONPATH=/Volumes/데이터/project/opencode/cli_decide/moai_decide \
+PYTHONPATH=/Volumes/데이터/project/moai_decide/moai_decide \
   /usr/bin/python3 -m uvicorn src.server.app:app \
   --host 0.0.0.0 \
   --port 9100 \
@@ -53,9 +53,9 @@ tail -f /tmp/moai_decide_server.log
 
 #### 방법 2: Foreground 실행 (디버깅용)
 ```bash
-cd /Volumes/데이터/project/opencode/cli_decide/moai_decide
+cd /Volumes/데이터/project/moai_decide/moai_decide
 
-PYTHONPATH=/Volumes/데이터/project/opencode/cli_decide/moai_decide \
+PYTHONPATH=/Volumes/데이터/project/moai_decide/moai_decide \
   /usr/bin/python3 -m uvicorn src.server.app:app \
   --host 0.0.0.0 \
   --port 9100 \
@@ -134,7 +134,7 @@ http://localhost:9100/docs
 ```json
 {
   "source_type": "image",
-  "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+  "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
   "options": {}
 }
 ```
@@ -147,7 +147,7 @@ http://localhost:9100/docs
 {
   "request_id": "ec295e87-6ba4-449c-81fe-e2401ad5eee2",
   "source_type": "image",
-  "input_path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+  "input_path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
   "status": "success",
   "result": {
     "label": "critical",
@@ -186,7 +186,7 @@ http://localhost:9100/docs
 ```json
 {
   "source_type": "video",
-  "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
+  "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
   "options": {}
 }
 ```
@@ -199,7 +199,7 @@ http://localhost:9100/docs
 {
   "request_id": "c981beeb-36af-48e5-aaf9-6a135efd3354",
   "source_type": "video",
-  "input_path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
+  "input_path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
   "status": "success",
   "result": {
     "label": "open",
@@ -238,7 +238,7 @@ http://localhost:9100/docs
 ```json
 {
   "source_type": "document",
-  "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_secret.txt",
+  "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_secret.txt",
   "options": {}
 }
 ```
@@ -255,17 +255,17 @@ http://localhost:9100/docs
   "requests": [
     {
       "source_type": "image",
-      "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+      "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
       "options": {}
     },
     {
       "source_type": "image",
-      "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
+      "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
       "options": {}
     },
     {
       "source_type": "image",
-      "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
+      "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
       "options": {}
     }
   ],
@@ -326,7 +326,7 @@ curl -X POST "http://localhost:9100/classify" \
   -H "Content-Type: application/json" \
   -d '{
     "source_type": "image",
-    "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+    "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
     "options": {}
   }'
 ```
@@ -337,7 +337,7 @@ curl -X POST "http://localhost:9100/classify" \
   -H "Content-Type: application/json" \
   -d '{
     "source_type": "image",
-    "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+    "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
     "options": {}
   }' | python3 -m json.tool
 ```
@@ -349,7 +349,7 @@ curl -X POST "http://localhost:9100/classify" \
   -H "Content-Type: application/json" \
   -d '{
     "source_type": "video",
-    "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
+    "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/videos/gXuolDIhuYM.mp4",
     "options": {}
   }'
 ```
@@ -361,7 +361,7 @@ curl -X POST "http://localhost:9100/classify" \
   -H "Content-Type: application/json" \
   -d '{
     "source_type": "document",
-    "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_secret.txt",
+    "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_secret.txt",
     "options": {}
   }'
 ```
@@ -375,17 +375,17 @@ curl -X POST "http://localhost:9100/classify/batch" \
     "requests": [
       {
         "source_type": "image",
-        "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+        "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
         "options": {}
       },
       {
         "source_type": "image",
-        "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
+        "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
         "options": {}
       },
       {
         "source_type": "image",
-        "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
+        "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
         "options": {}
       }
     ],
@@ -422,7 +422,7 @@ SERVER_URL = "http://localhost:9100"
 # 이미지 분류 요청
 response = requests.post(f"{SERVER_URL}/classify", json={
     "source_type": "image",
-    "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+    "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
     "options": {}
 })
 
@@ -445,17 +445,17 @@ batch_response = requests.post(f"{SERVER_URL}/classify/batch", json={
     "requests": [
         {
             "source_type": "image",
-            "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
+            "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp",
             "options": {}
         },
         {
             "source_type": "image",
-            "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
+            "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_s_fingerprint.bmp",
             "options": {}
         },
         {
             "source_type": "image",
-            "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
+            "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_o_tulips.bmp",
             "options": {}
         }
     ],
@@ -518,7 +518,7 @@ print(f"  평균 처리 시간: {stats['avg_elapsed_ms']}ms")
 | `test_photo_o_tulips.bmp` | open (O) | 튤립 꽃밭 |
 | `test_photo_o_seoraksan.bmp` | open (O) | 설악산 풍경 |
 
-**전체 경로**: `/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/`
+**전체 경로**: `/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/`
 
 ### 6-2. 동영상 샘플
 
@@ -527,7 +527,7 @@ print(f"  평균 처리 시간: {stats['avg_elapsed_ms']}ms")
 | `gXuolDIhuYM.mp4` | open (O) | 가수 카리나 인터뷰 |
 | `jNQXAC9IVRw.mp4` | open (O) | 기타 테스트 영상 |
 
-**전체 경로**: `/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/videos/`
+**전체 경로**: `/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/videos/`
 
 ### 6-3. 문서 샘플
 
@@ -539,7 +539,7 @@ print(f"  평균 처리 시간: {stats['avg_elapsed_ms']}ms")
 
 > [2026-12-09 수정] 예전 표의 `test_doc_c_contract.pdf` · `test_doc_s_report.docx` · `test_doc_o_news.txt` 는 없는 파일이라 실제 샘플로 바꿨다.
 
-**전체 경로**: `/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/`
+**전체 경로**: `/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/`
 
 ---
 
@@ -559,7 +559,7 @@ kill <PID>
 #### PYTHONPATH 오류
 ```bash
 # PYTHONPATH를 명시적으로 설정
-export PYTHONPATH=/Volumes/데이터/project/opencode/cli_decide/moai_decide
+export PYTHONPATH=/Volumes/데이터/project/moai_decide/moai_decide
 python3 -m uvicorn src.server.app:app --port 9100
 ```
 
@@ -580,7 +580,7 @@ curl http://localhost:8085/v1/models
 #### 절대 경로 사용
 ```json
 {
-  "path": "/Volumes/데이터/project/opencode/cli_decide/moai_decide/tests/samples/test_photo_c_tank.bmp"
+  "path": "/Volumes/데이터/project/moai_decide/moai_decide/tests/samples/test_photo_c_tank.bmp"
 }
 ```
 
@@ -614,11 +614,11 @@ response = requests.post(
 pkill -f "uvicorn.*9100"
 
 # 데이터베이스 파일 삭제
-rm -f /Volumes/데이터/project/opencode/cli_decide/moai_decide/data/moai_decide_results.db
+rm -f /Volumes/데이터/project/moai_decide/moai_decide/data/moai_decide_results.db
 
 # 서버 재시작 (자동으로 DB 재생성)
-cd /Volumes/데이터/project/opencode/cli_decide/moai_decide
-PYTHONPATH=/Volumes/데이터/project/opencode/cli_decide/moai_decide \
+cd /Volumes/데이터/project/moai_decide/moai_decide
+PYTHONPATH=/Volumes/데이터/project/moai_decide/moai_decide \
   /usr/bin/python3 -m uvicorn src.server.app:app --port 9100 &
 ```
 
@@ -641,7 +641,7 @@ grep -i "error" /tmp/moai_decide_server.log
 
 ### 서버 시작
 ```bash
-cd /Volumes/데이터/project/opencode/cli_decide/moai_decide
+cd /Volumes/데이터/project/moai_decide/moai_decide
 PYTHONPATH=$PWD /usr/bin/python3 -m uvicorn src.server.app:app --host 0.0.0.0 --port 9100 &
 ```
 

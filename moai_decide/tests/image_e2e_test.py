@@ -30,7 +30,8 @@ SERVER_URL = "http://localhost:9100"
 # 테스트 이미지 경로 (base64로 인코딩되어 서버로 전송됨)
 def get_test_images():
     """테스트 이미지 경로를 반환한다."""
-    base = glob.glob("/Volumes/*/project/opencode/cli_decide/moai_decide")[0]
+    # [bong][2026-12-15] 폴더를 opencode/cli_decide 에서 project/moai_decide 로 옮김
+    base = glob.glob("/Volumes/*/project/moai_decide/moai_decide")[0]
     samples_dir = os.path.join(base, "tests/samples")
     
     images = []
