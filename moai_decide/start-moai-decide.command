@@ -17,8 +17,8 @@
 #----------------------------------------------------------------------
 # 설정값
 #----------------------------------------------------------------------
-# [bong][2026-12-15] 폴더를 opencode/cli_decide 에서 project/moai_decide 로 옮김
-APP_DIR="/Volumes/데이터/project/moai_decide/moai_decide"   # 분류 서버 폴더 (uvicorn 을 여기서 실행해야 src 를 찾음)
+# [bong][2026-12-15] 폴더를 opencode/cli_decide 에서 project/cli_decide 로 옮김
+APP_DIR="/Volumes/데이터/project/cli_decide/moai_decide"   # 분류 서버 폴더 (uvicorn 을 여기서 실행해야 src 를 찾음)
 APP_PORT=9100                                                       # 분류 서버 포트 (config/settings.yaml SERVER.PORT 와 같게)
 APP_PYTHON="/usr/bin/python3"                                       # fastapi·uvicorn 이 설치된 시스템 파이썬 3.9
 APP_LOG="/tmp/moai_decide_server.log"                               # 분류 서버 로그
