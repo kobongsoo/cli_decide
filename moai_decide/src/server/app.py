@@ -56,11 +56,16 @@ from src.extractor.doc_parser import close_all_parsers  # [bong][2026-12-09] 서
 from src.extractor.text_extractor import extract_text, has_sufficient_text
 # [bong][2026-12-08] Phase 3: 동영상 추출·분류 모듈 추가
 from src.extractor.video_extractor import extract_video
+# [bong][2026-12-15] CAD 분류 블록 (DXF · DWG · STEP · IGES · STL)
+from src.cad.cad_extractor import is_cad_path, native_cad_hint   # [bong][2026-12-15] 상용 CAD 형식 안내
+from src.cad.cad_classifier import classify_cad
 from src.policy.policy_loader import load_policy
 # [bong][2026-12-09] 근거 조문 범위(1~4 / 5~8 / O)를 만드는 공통 함수
 from src.policy.policy_loader import build_policy_reason
 # [bong][2026-12-09] 등급 설명 문장 공통 함수 (L3)
 from src.policy.policy_loader import build_grade_detail
+# [bong][2026-12-15] 세부 호수 추정 (참고용)
+from src.classifier.item_estimator import ItemEstimator, apply_item_estimate
 from src.classifier.llm_classifier import LlmClassifier
 from src.classifier.vlm_classifier import VlmClassifier
 from src.classifier.video_classifier import VideoClassifier
@@ -128,6 +133,8 @@ _g_vlm_classifier:Optional[VlmClassifier] = None
 _g_video_classifier:Optional[VideoClassifier] = None
 # [bong][2026-12-09] LLM 분류 서버 점검기 (startup_event 에서 만듦)
 _g_llm_selfcheck:Optional[LlmSelfCheck] = None
+# [bong][2026-12-15] 세부 호수 추정기 (settings ITEM_ESTIMATE.ENABLED 일 때만 만듦)
+_g_item_estimator:Optional[ItemEstimator] = None
 
 
 #------------------------------------------------------------------
@@ -165,7 +172,7 @@ def _load_settings() -> dict:
 # [bong][2026-12-09] @app.on_event("startup") 제거 → 위 _lifespan() 이 호출함 (L6)
 def startup_event():
     """서버 시작 시 초기화."""
-    global _g_policy, _g_classifier, _g_vlm_classifier, _g_video_classifier, _g_llm_selfcheck
+    global _g_policy, _g_classifier, _g_vlm_classifier, _g_video_classifier, _g_llm_selfcheck, _g_item_estimator   # [bong][2026-12-15] 세부 호수 추정기
 
     print("=" * 80)
     print("moai_decide 서버 시작")
@@ -223,6 +230,8 @@ def startup_event():
             _g_vlm_classifier = VlmClassifier(
                 policy=_g_policy,
                 vlm_base_url=vlm_base_url,
+                # [bong][2026-12-15] VLM 모델을 설정에서 지정 (비어 있으면 예전처럼 서버에 올라간 모델 자동 감지)
+                vlm_model=settings.get("MODELS", {}).get("VLM_MODEL", ""),
                 llm_base_url=llm_base_url,
                 llm_model=llm_model,
             )
@@ -230,6 +239,23 @@ def startup_event():
         except Exception as e:
             print(f"[warn]startup=>VLM 분류기 초기화 실패: {e}")
             print(f"  VLM 서버({vlm_base_url})가 켜져 있는지 확인하세요. (이미지 분류는 미지원)")
+
+        #==============================================================
+        # [bong][2026-12-15] 세부 호수 추정기 (VLM 8085 를 씀, 등급 판정과 별개의 참고용)
+        #==============================================================
+        item_settings = settings.get("ITEM_ESTIMATE", {})
+        if item_settings.get("ENABLED", False):
+            try:
+                _g_item_estimator = ItemEstimator(
+                    policy=_g_policy, vlm_base_url=vlm_base_url,
+                    vlm_model=settings.get("MODELS", {}).get("VLM_MODEL", ""), settings=item_settings,
+                )
+                print(f"*세부 호수 추정기 준비 완료: {vlm_base_url}")
+            except Exception as e:
+                print(f"[warn]startup=>세부 호수 추정기 초기화 실패: {e}")
+        else:
+            _g_item_estimator = None
+            print("*세부 호수 추정: 꺼짐 (ITEM_ESTIMATE.ENABLED=false)")
 
         # [bong][2026-12-08] Phase 3: 동영상 분류기 초기화
         #   VLM(장면 설명) + LLM(logits C/S/O) 을 함께 사용한다.
@@ -360,6 +386,26 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None) -> 
 def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float) -> ClassifyResponse:
     source_type = request.source_type
 
+    #==============================================================
+    # [bong][2026-12-15] CAD 파일 : source_type=cad 이거나, 문서 · 이미지로 보냈어도 확장자가 CAD 면 CAD 블록으로
+    #   => 예전에는 .dwg 를 document 로 보내면 문서 파서가 읽지 못해 '글 추출 실패' 가 났다.
+    #==============================================================
+    is_cad_request = source_type == SourceType.CAD
+
+    # [bong][2026-12-15] 읽지 못하는 상용 CAD 원본(SolidWorks · CATIA · Inventor …)은 무엇으로 내보낼지 알려 줌
+    #   => 문서 · 이미지로 보냈어도 같은 안내 (예전에는 문서 파서로 가서 엉뚱한 '추출 실패' 가 났음)
+    unsupported_cad_hint = native_cad_hint(request.path)
+    is_native_cad_sent = source_type in (SourceType.CAD, SourceType.DOCUMENT, SourceType.IMAGE) and bool(unsupported_cad_hint)
+    if is_native_cad_sent:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="UNSUPPORTED_FORMAT", message=unsupported_cad_hint,
+        )
+
+    is_cad_file_sent_as_other = source_type in (SourceType.DOCUMENT, SourceType.IMAGE) and is_cad_path(request.path)
+    if is_cad_request or is_cad_file_sent_as_other:
+        return _classify_cad(request, request_id, start_time)
+
     #-------------------------------------------------------------------
     if source_type == SourceType.IMAGE:
         # 이미지 : VLM 직접 판정
@@ -378,6 +424,76 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
             request=request, request_id=request_id, start_time=start_time,
             code="UNSUPPORTED_FORMAT", message=f"source_type={source_type.value}는 지원되지 않습니다.",
         )
+
+
+#==============================================================
+# [bong][2026-12-15] CAD 분류 핸들러
+#   추출(워커) → 글은 LLM · 그림은 VLM → 더 엄한 등급 → 응답
+#   실제 처리는 src/cad/cad_classifier.py 의 classify_cad() 가 하고, 여기서는 응답만 만든다.
+# -in : request:ClassifyRequest = 분류 요청
+# -in : request_id:str = 요청 id
+# -in : start_time:float = 요청 시작 시각
+# -out: response:ClassifyResponse = 분류 결과
+#==============================================================
+def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> ClassifyResponse:
+    settings = _load_settings()
+
+    # 1) 판정 (추출 · LLM/VLM · 작업 폴더 정리까지)
+    outcome, error_code, error_message = classify_cad(
+        path=request.path,
+        settings=settings,
+        llm_classifier=_g_classifier,
+        vlm_classifier=_g_vlm_classifier,
+        llm_ready_check=_check_llm_ready,
+        item_estimator=_g_item_estimator,   # [bong][2026-12-15] 세부 호수 추정 (그림이 판정 중에만 있어서 안에서 함)
+    )
+    if error_code:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code=error_code, message=error_message,
+        )
+
+    # 2) 응답 구성
+    elapsed_ms = int((time.time() - start_time) * 1000)
+
+    # [bong][2026-12-15] 세부 호수 추정 반영
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=outcome["primary_reason"], detail=outcome["detail"], estimate=outcome.get("item_estimate"),
+    )
+    rationale = Rationale(
+        primary_reason=primary_reason,
+        detail=detail,
+        policy_item=outcome["policy_item"],
+        keywords=outcome["keywords"],
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
+    )
+
+    processing = ProcessingInfo(
+        extracted_text_length=outcome["extracted_text_length"],
+        pages_processed=0,
+        # [bong][2026-12-15] 'vlm_combined'(그림 + 글 통합 판정)도 그림을 본 것으로 셈
+        frames_analyzed=1 if ("vlm" in outcome["used"] or "vlm_combined" in outcome["used"]) else 0,   # 미리보기 그림 1장을 VLM 으로 봤으면 1
+        audio_transcribed=False,
+        embedding_matched_docs=0,
+    )
+
+    return ClassifyResponse(
+        request_id=request_id,
+        source_type=request.source_type,
+        input_path=request.path,
+        status=Status.SUCCESS,
+        result=ClassifyResult(
+            label=outcome["label"],
+            code=outcome["code"],
+            confidence=outcome["confidence"],
+            probs=outcome["probs"],
+            rationale=rationale,
+            processing=processing,
+        ),
+        error=None,
+        elapsed_ms=elapsed_ms,
+    )
 
 
 #------------------------------------------------------------------
@@ -482,6 +598,42 @@ def _extract_document_text(request:ClassifyRequest, settings:dict):
 # -in : start_time:float = 요청 시작 시각
 # -out: response:ClassifyResponse = 분류 결과
 #------------------------------------------------------------------
+#------------------------------------------------------------------
+# [bong][2026-12-15] 세부 호수를 추정한다 (참고용). 꺼져 있거나 공개(O)면 None.
+# -in : grade:str = 'secure', text:str = 자료 글, kind:str = '문서'
+# -option : image_b64 · mime_type = 함께 볼 그림
+# -out: estimate:dict 또는 None (ItemEstimator.estimate 결과)
+#------------------------------------------------------------------
+def _run_item_estimate(grade:str, text:str, kind:str, image_b64:Optional[str]=None, mime_type:str="image/png"):
+    if _g_item_estimator is None or grade == "open":
+        return None
+    return _g_item_estimator.estimate(grade=grade, text=text, kind=kind, image_b64=image_b64, mime_type=mime_type)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-15] 동영상 세부 호수 추정에 줄 글을 만든다. (제목 + 전체 장면 설명 + 장면별 설명 + 대사)
+# -in : video_title:str, mosaic_description:str, scene_details:list[{'description':…}], transcript:list[{'text':…}]
+# -out: material:str
+#------------------------------------------------------------------
+def build_video_material(video_title:str, mosaic_description:str, scene_details:list, transcript:list) -> str:
+    lines:list = []
+    if video_title:
+        lines.append(f"[제목] {video_title}")
+    if mosaic_description:
+        lines.append(f"[전체 장면] {mosaic_description}")
+    for index, scene in enumerate(scene_details, 1):
+        description = scene.get("description", "") if isinstance(scene, dict) else str(scene)
+        if description:
+            lines.append(f"[장면 {index}] {description}")
+    speech_parts:list = []
+    for segment in transcript:
+        speech_parts.append(segment.get("text", ""))
+    speech = " ".join(speech_parts).strip()
+    if speech:
+        lines.append(f"[대사] {speech}")
+    return "\n".join(lines)
+
+
 def _classify_document(request:ClassifyRequest, request_id:str, start_time:float) -> ClassifyResponse:
     settings = _load_settings()
 
@@ -529,11 +681,19 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         # [bong][2026-12-09] 앞부분만 보고 판정했다는 사실을 근거에 밝힘 (뒤쪽 내용은 판정에 안 들어감)
         detail += f" | 문서가 길어 앞 {extraction_stats.get('char_count', 0)}자만 보고 판정함"
 
+    # [bong][2026-12-15] 세부 호수 추정 (참고용) — 본문을 VLM 에 글로만 줌
+    item_estimate = _run_item_estimate(grade=classify_result["grade"], text=doc_text, kind="문서")
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=rationale_data.get("primary_reason", ""), detail=detail, estimate=item_estimate,
+    )
+
     rationale = Rationale(
-        primary_reason=rationale_data.get("primary_reason", ""),
+        primary_reason=primary_reason,
         detail=detail,
         policy_item=rationale_data.get("policy_item", "O"),
         keywords=rationale_data.get("keywords", []),
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
     )
 
     # processing 구조체 생성
@@ -758,11 +918,21 @@ def _classify_image(request:ClassifyRequest, request_id:str, start_time:float) -
     policy_item, policy_reason = build_policy_reason(grade=grade)
     detail = f"{policy_reason} | {detail}"   # 등급 근거 문장을 detail 맨 앞에 붙임
 
+    # [bong][2026-12-15] 세부 호수 추정 (참고용) — 사진 + VLM 이 만든 설명 · 사진 속 글
+    image_material = f"[사진 설명] {description}\n[사진 속 글] {extracted_text}"
+    item_estimate = _run_item_estimate(grade=grade, text=image_material, kind="이미지(사진)",
+                                       image_b64=image_b64, mime_type=mime_type)
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=primary_reason, detail=detail, estimate=item_estimate,
+    )
+
     rationale = Rationale(
         primary_reason=primary_reason,
         detail=detail,
         policy_item=policy_item,
         keywords=[],
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
     )
 
     # processing 통계
@@ -994,11 +1164,23 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
     policy_item, policy_reason = build_policy_reason(grade=final_grade)
     detail = f"{policy_reason} | {detail}"   # 등급 근거 문장을 detail 맨 앞에 붙임
 
+    # [bong][2026-12-15] 세부 호수 추정 (참고용) — 장면 설명 + 대사를 글로 줌 (장면 그림은 이미 지워짐)
+    video_material = build_video_material(
+        video_title=video_title, mosaic_description=mosaic_description,
+        scene_details=scene_details, transcript=transcript,
+    )
+    item_estimate = _run_item_estimate(grade=final_grade, text=video_material, kind="동영상")
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=primary_reason, detail=detail, estimate=item_estimate,
+    )
+
     rationale = Rationale(
         primary_reason=primary_reason,
         detail=detail,
         policy_item=policy_item,
         keywords=[],
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
     )
 
     # processing 통계

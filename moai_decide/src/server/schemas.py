@@ -28,6 +28,7 @@ class SourceType(str, Enum):
     DOCUMENT = "document"   # 문서 (PDF, DOCX, TXT 등)
     IMAGE = "image"         # 이미지 (JPEG, PNG 등)
     VIDEO = "video"         # 동영상 (MP4, YouTube URL 등)
+    CAD = "cad"             # [bong][2026-12-15] CAD 도면 · 모델 (DXF, DWG, STEP, IGES, STL) => 확장자가 CAD 면 document · image 로 보내도 CAD 로 처리
 
 
 #------------------------------------------------------------------
@@ -66,7 +67,7 @@ class ClassifyOptions(BaseModel):
 #----------------------------------------------------------------------
 class ClassifyRequest(BaseModel):
     """POST /classify 요청 본문"""
-    source_type:SourceType = Field(description="입력 유형 (document/image/video)")
+    source_type:SourceType = Field(description="입력 유형 (document/image/video/cad)")  # [bong][2026-12-15] cad 추가
     path:str = Field(description="로컬 파일 경로 또는 HTTP/HTTPS URL")
     options:ClassifyOptions = Field(default_factory=ClassifyOptions, description="선택 옵션")
 
@@ -81,6 +82,9 @@ class Rationale(BaseModel):
     # [bong][2026-12-09] 세부 호수는 판정하지 않으므로 범위로 표시하도록 설명 변경
     policy_item:str = Field(default="O", description="해당 조문 호수 범위 (critical=1~4, secure=5~8, 공개=O). 세부 호수는 판정하지 않음")
     keywords:list = Field(default_factory=list, description="감지된 핵심 키워드 목록")
+    # [bong][2026-12-15] 세부 호수 추정 (참고용, 등급 판정과 별개) — settings.yaml ITEM_ESTIMATE
+    estimated_item:str = Field(default="", description="추정 세부 호수 1위 (예: '7'). 공개(O) · 추정 안 함 · 실패면 빈 값. 참고용")
+    estimated_items:list = Field(default_factory=list, description="호별 추정 확률, 높은 순 (예: [{'item':'7','prob':0.82}, …]). 참고용")
 
 
 #------------------------------------------------------------------

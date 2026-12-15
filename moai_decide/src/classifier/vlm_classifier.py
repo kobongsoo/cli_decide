@@ -109,6 +109,21 @@ class VlmClassifier:
         except Exception as e:
             raise RuntimeError(f"요청 실패: {e}") from e
 
+    #------------------------------------------------------------------
+    # [bong][2026-12-15] VLM 모델 이름이 비어 있으면 서버에 올라간 모델로 채운다.
+    # => 예전에는 analyze_image() 안에서만 해서, analyze_image 를 건너뛰는 CAD 통합 판정은
+    #    model="" 로 요청해 400 'Config not found' 가 났다.
+    # => settings.yaml MODELS.VLM_MODEL 을 주면 자동 감지를 안 함 (8085 를 다른 프로그램과 같이 쓰면
+    #    '지금 올라간 모델'이 docling 같은 다른 모델일 수 있어서 자동 감지가 틀린 모델을 고른다)
+    #------------------------------------------------------------------
+    def _ensure_vlm_model(self):
+        if self.vlm_model:
+            return
+        try:
+            self.vlm_model = loaded_model(self.vlm_base_url)
+        except Exception:
+            self.vlm_model = "qwen4-35b-a3b"  # 기본값
+
     def analyze_image(self, image_b64: str, mime_type: str) -> Dict:
         """
         VLM에 이미지를 보내고 설명 + 텍스트 추출 결과를 받는다.
@@ -117,11 +132,8 @@ class VlmClassifier:
         -out: result:dict = {'description': str, 'text': str, 'pii': str, 'raw': str}
         """
         # 1) VLM 모델 확인 (자동 감지)
-        if not self.vlm_model:
-            try:
-                self.vlm_model = loaded_model(self.vlm_base_url)
-            except Exception:
-                self.vlm_model = "qwen4-35b-a3b"  # 기본값
+        # [bong][2026-12-15] 공통 함수로 옮김 (classify_image_with_rules 에서도 씀)
+        self._ensure_vlm_model()
 
         # 2) 프롬프트 조립
         user_prompt = build_image_prompt(include_classification=False)
@@ -345,9 +357,16 @@ class VlmClassifier:
     # => 기존 classify_text() 대신 VLM이 이미지 + IMAGE_RULES로 직접 A/B/C 판정
     # -in : image_b64:str = base64 인코딩된 이미지
     # -in : mime_type:str = 이미지 MIME 타입
+    # -option : context_text:str = 그림과 함께 볼 글 (default="" → 그림만) [bong][2026-12-15] CAD 통합 판정용
+    #           => 예) CAD 파일에서 뽑은 표제란 · 주석 · 부품 이름
+    # -option : rules_override:list = IMAGE_RULES 대신 쓸 규칙 (default=None → IMAGE_RULES) [bong][2026-12-15]
+    # -option : rules_title:str = 위 규칙 묶음 제목 (default='이미지 판단 규칙')
     # -out: result:dict = {label, code, confidence, probs}
+    # => 세 옵션을 안 주면 예전과 똑같이 동작한다 (이미지 분류는 바뀌지 않음)
     #------------------------------------------------------------------
-    def classify_image_with_rules(self, image_b64: str, mime_type: str) -> Dict:
+    def classify_image_with_rules(self, image_b64: str, mime_type: str,
+                                  context_text: str = "", rules_override: Optional[List[str]] = None,
+                                  rules_title: str = "이미지 판단 규칙") -> Dict:
         """IMAGE_RULES를 사용해 VLM이 이미지를 직접 A/B/C로 분류한다.
         
         기존 방식:
@@ -365,10 +384,16 @@ class VlmClassifier:
         }
         
         try:
+            # [bong][2026-12-15] 모델 이름 확인 (analyze_image 를 거치지 않는 호출도 있음)
+            self._ensure_vlm_model()
+
             # 1) 정책에서 프롬프트 재료 가져오기
             question = getattr(self.policy, 'question', "")
             rules = getattr(self.policy, 'rules', [])
             image_rules = getattr(self.policy, 'image_rules', [])
+            # [bong][2026-12-15] CAD 등 다른 규칙을 쓰는 경우
+            if rules_override is not None:
+                image_rules = rules_override
             
             # 2) 옵션 텍스트 조립 (A/B/C 각각)
             options_parts = []
@@ -396,14 +421,20 @@ class VlmClassifier:
             # 4) IMAGE_RULES 조립
             image_rules_text = ""
             if image_rules:
-                image_rules_text = "이미지 판단 규칙:\n" + "\n".join([f"- {r}" for r in image_rules]) + "\n\n"
+                image_rules_text = f"{rules_title}:\n" + "\n".join([f"- {r}" for r in image_rules]) + "\n\n"   # [bong][2026-12-15] 제목을 인자로
             
+            # [bong][2026-12-15] 그림과 함께 볼 글 (CAD 에서 뽑은 글 등)
+            context_block = ""
+            if context_text and context_text.strip():
+                context_block = f"[파일에서 뽑은 글]\n{context_text.strip()}\n\n"
+
             # 5) 프롬프트 조립
             user_prompt = (
                 f"{question}\n\n"
                 f"보기:\n{options_str}\n\n"
                 f"{rules_text}"
                 f"{image_rules_text}"
+                f"{context_block}"
                 f"Answer with one letter (A/B/C):"
             )
             

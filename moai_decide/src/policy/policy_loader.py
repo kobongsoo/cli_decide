@@ -152,6 +152,9 @@ class CsoPolicy:
         # [bong][2026-12-08] 이미지 판단 규칙 (VLM 직접 분류용)
         self.image_rules:List[str] = policy_dict.get("IMAGE_RULES", [])
 
+        # [bong][2026-12-15] CAD 판단 규칙 (CAD VLM 통합 판정용) => 없으면 빈 목록 (CAD 블록이 IMAGE_RULES 로 대신)
+        self.cad_rules:List[str] = policy_dict.get("CAD_RULES", [])
+
         # 라벨 순서: critical, secure, open (A, B, C에 매핑될 순서)
         self.label_order:List[str] = ["critical", "secure", "open"]
 

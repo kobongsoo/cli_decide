@@ -15,6 +15,10 @@ MODELS:
   LLM_BASE_URL: "http://localhost:8082"   # mlx_vlm 서버 (Qwen3.5-4B + C/S/O LoRA)
   LLM_MODEL: "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit"  # LoRA가 적용된 모델 경로
   VLM_BASE_URL: "http://localhost:8085"   # Qwen4.0 서버 (이미지·동영상 장면 이해)
+  # [bong][2026-12-15] VLM 모델을 직접 지정 (launchd com.bong.mlx-qwen4-8085 의 --model 과 같게)
+  #   => 8085 를 다른 프로그램도 쓰면서 docling 등 다른 모델이 올라가 있으면, 자동 감지가 그 모델을 골라 500 오류가 났다.
+  #   => 빈 값이면 예전처럼 '서버에 올라간 모델' 자동 감지
+  VLM_MODEL: "/Volumes/데이터/model/qwen4-35b-a3b-reap25-ssd"
   STT_MODEL: "models/whisper-large-v3-turbo"
   EMBEDDING_MODEL: "BAAI/bge-m3"
 
@@ -96,3 +100,32 @@ LLM_SELFCHECK:
   MIN_CONFIDENCE: 0.98   # 점검 문장마다 이 확신도 이상으로 맞혀야 통과 (LoRA 0.9998 이상, 원본 4B 는 오답 또는 0.95)
   BLOCK_ON_FAIL: true    # true 면 점검 실패 동안 문서 분류를 MODEL_ERROR 로 막음 (잘못된 모델로 등급을 매기지 않도록)
   RECHECK_SEC: 60        # 실패 · 미확인 상태에서 이 초가 지나면 다음 문서 요청 때 다시 점검
+
+# ── CAD 분류 ──────────────────────────────────────────────
+# [bong][2026-12-15] 새로 추가 (src/cad/ 참고)
+#   => CAD 추출은 서버(Python 3.9)가 아니라 .venv_cad (Python 3.12) 워커 subprocess 가 처리한다.
+#      (ezdxf · trimesh · OCP 가 3.9 에 없기 때문에, 동영상 워커와 같은 방식)
+#   => 지원 확장자 : .dxf .dwg .step .stp .iges .igs .stl
+# ── 세부 호수 추정 (2026-12-15 추가) ────────────────────
+# 등급(C/S) 판정이 끝난 뒤 VLM 에 '그 등급의 호 중 무엇인가' 를 한 번 더 물어 참고용으로 근거에 붙인다.
+# 등급 판정 결과는 바꾸지 않는다. 판정 한 건에 VLM 호출 1번(약 0.3~1.5초)이 늘어난다. 공개(O)는 추정하지 않는다.
+ITEM_ESTIMATE:
+  ENABLED: true              # false 면 예전처럼 '(세부 호수는 판정하지 않음)'
+  MIN_SHOW_PROB: 0.15        # 이 확률 이상인 호만 근거 요약에 보임 (1위는 늘 보임)
+  MAX_SHOW: 3                # 요약에 보일 최대 호 수
+  MAX_TEXT_CHARS: 3000       # VLM 에 함께 줄 자료 글 최대 길이
+  TIMEOUT_SEC: 60            # VLM 요청 최대 시간
+
+CAD:
+  WORKER_PYTHON: ".venv_cad/bin/python"      # CAD 워커 파이썬 (서버 루트 기준 상대 경로)
+  WORKER_SCRIPT: "src/cad/cad_worker.py"     # 워커 스크립트 (서버 루트 기준 상대 경로)
+  DWG2DXF: "/opt/homebrew/bin/dwg2dxf"       # DWG → DXF 변환기 (brew install libredwg)
+  TMP_DIR: "/tmp/moai_decide_cad"            # 요청마다 이 아래에 작업 폴더를 만들고 끝나면 지움
+  WORKER_TIMEOUT_SEC: 180                    # 워커 최대 시간(초)
+  # [bong][2026-12-15] 기본을 auto → combined 로 바꿈 (공개 43 + 군사 C 10 비교 결과, doc/CAD_VLM통합판정_평가보고서_20261215.md)
+  VLM_MODE: "combined"                       # combined=그림+글을 VLM 이 한 번에 | auto=글이 모자랄 때만 그림을 VLM 으로 | always=글·그림 둘 다 판정해 더 엄한 등급 | never=LLM 만
+  MIN_TEXT_CHARS: 20                         # 도면 글 · 작성자 · 이름이 이 글자 수 이상이면 '글이 충분' (LLM 판정)
+  MAX_TEXT_ITEMS: 300                        # 뽑을 글 최대 개수
+  RENDER_DPI: 120                            # 미리보기 해상도 (10인치 그림 → 1200px)
+  MAX_RENDER_FACES: 60000                    # 3D 그림에 그릴 최대 삼각형 수 (넘으면 솎아 냄)
+  KEEP_WORK_DIR: false                       # true 면 분류 후에도 작업 폴더(미리보기 그림 등)를 남김 (디버깅용)

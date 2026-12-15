@@ -3,6 +3,7 @@
 > **프로젝트명** : moai_decide
 > **버전** : v0.1 (설계 단계)
 > **작성일** : 2026-12-08
+> **최종 수정** : 2026-12-15 — CAD 분류(DXF · DWG · STEP · IGES · STL · FreeCAD FCStd) 추가, 상용 CAD 원본은 STEP · DXF · DWG 로 내보내 보내야 함 (5-5 · 6-5 · 11-4 · 13장 Phase 7)
 > **참조 프로젝트** : `/project/Decide` (logits 기반 분류 실험, C/S/O 파인튜닝, 유튜브 AV 분류)
 
 ---
@@ -11,7 +12,7 @@
 
 ### 1-1. 한 줄 요약
 
-**문서·이미지·동영상을 입력하면 AI가 C/S/O(보안등급)로 분류하고, 등급·근거·확률을 JSON으로 돌려주는 콘텐츠 분류 시스템.**
+**문서·이미지·동영상·CAD(2D 도면·3D 모델)를 입력하면 AI가 C/S/O(보안등급)로 분류하고, 등급·근거·확률을 JSON으로 돌려주는 콘텐츠 분류 시스템.**
 
 ### 1-2. 배경
 
@@ -23,7 +24,7 @@
 
 | 구분 | 내용 |
 |------|------|
-| **입력** | 문서경로, 이미지경로, 동영상경로 (로컬 파일 + HTTP/HTTPS URL 모두 허용) |
+| **입력** | 문서경로, 이미지경로, 동영상경로, CAD 경로 (로컬 파일 + HTTP/HTTPS URL 모두 허용) — CAD 는 2026-12-15 추가 |
 | **출력** | C/S/O 분류 결과, 분류 근거, 각 등급 확률 (JSON) |
 | **분류 기준** | 공공기관의 정보공개에 관한 법률 제9조 비공개 대상 정보 1~8호 → C(1~4호) / S(5~8호) / O(해당 없음) |
 | **AI 모델** | LLM(텍스트 분류), VLM(이미지·동영상 프레임 이해), STT(동영상 음성 전사), 임베딩(유사 문서 검색 보강) |
@@ -65,6 +66,8 @@
 이미지 경로/URL ──────────►   VLM 이미지 설명 생성  ──►   VLM (이미지→텍스트)  ──►
 동영상 경로/URL ──────────►   장면 추출(OpenCV)       ──►   VLM (장면 모자이크)  ──►
                               음성 전사(STT)          ──►   LLM (통합 판정)     ──►
+CAD 경로/URL    ──────────►   CAD 워커(글·그림 추출)  ──►   LLM (도면 글) 또는   ──►
+                              (.venv_cad, 3.12)              VLM (미리보기 그림)
                               임베딩 검색(보강)       ──►   유사 문서 컨텍스트
 ```
 
@@ -77,11 +80,14 @@ moai_decide/
 │   ├── extractor/       # 문서 텍스트, 이미지 설명, 동영상 프레임·음성 추출
 │   ├── classifier/      # C/S/O 분류 (LLM logits, VLM, STT 통합)
 │   ├── policy/          # cso_policy.yaml 로드 및 경계 규칙 처리
+│   ├── worker/          # 동영상 추출 워커 (Decide/samples/.venv, Python 3.12)
+│   ├── cad/             # [2026-12-15] CAD 분류 블록 — cad_worker(3.12) · cad_extractor · cad_classifier
 │   └── server/          # FastAPI 서버 (JSON 입출력 API)
 ├── config/
 │   ├── settings.yaml    # 서버·모델·경로 설정
 │   └── cso_policy.yaml  # 분류 기준 (Decide 프로젝트에서 복사)
 ├── models/              # LoRA 어댑터, VLM, STT 모델 경로
+├── .venv_cad/           # [2026-12-15] CAD 워커 전용 가상환경 (ezdxf · trimesh · OCP, git 제외)
 ├── tests/
 └── doc/
 ```
@@ -94,7 +100,7 @@ moai_decide/
 
 ```json
 {
-  "source_type": "document | image | video",
+  "source_type": "document | image | video | cad",
   "path": "/local/path/to/file  |  http(s)://example.com/file",
   "options": {
     "max_pages": 20,
@@ -107,7 +113,7 @@ moai_decide/
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `source_type` | string | `document` / `image` / `video` 중 하나 |
+| `source_type` | string | `document` / `image` / `video` / `cad` 중 하나 — `document` · `image` 로 보내도 확장자가 CAD 면 CAD 로 처리 |
 | `path` | string | 로컬 절대/상대 경로 또는 HTTP/HTTPS URL |
 | `options.max_pages` | int | 문서 최대 처리 페이지 수 (기본 20) |
 | `options.max_frames` | int | 동영상 최대 장면 수 (기본 12) |
@@ -121,6 +127,7 @@ moai_decide/
 | 로컬 파일 (`/path/to/file.ext`) | 파일 시스템에서 직접 읽기 |
 | HTTP/HTTPS URL | HTTP GET으로 다운로드 후 임시 저장 |
 | YouTube URL (`https://www.youtube.com/...`) | `yt-dlp`로 화면·소리 별도 다운로드 (`Decide/samples/youtube_av_classify.ipynb` 방식 참조) |
+| CAD URL (`https://.../part.step`) | 요청마다 만드는 CAD 작업 폴더로 내려받고, 분류가 끝나면 폴더째 삭제 (확장자는 유지) |
 
 ---
 
@@ -191,6 +198,56 @@ moai_decide/
 - 내부 문서 색인(DB)에서 **유사 문서 Top-K**를 검색.
 - 유사 문서의 C/S/O 등급·근거를 **컨텍스트로 추가**해 분류 정확도 향상.
 - 색인은 문서 추가 시 자동 갱신 (백그라운드 작업).
+
+### 5-5. CAD 처리 (source_type = cad) (추가 - 2026-12-15)
+
+CAD 파일은 문서 파서(Struct-DocParse)가 읽지 못하므로 **별도 블록 `src/cad/`** 가 처리한다.
+무거운 CAD 라이브러리(ezdxf · trimesh · OCP)는 서버 파이썬(3.9)에 없어서, 동영상과 같이 **워커 subprocess**(`.venv_cad`, Python 3.12) 로 뽑는다.
+
+| 형식 | 확장자 | 글 · 작성 정보 추출 | 미리보기 그림 |
+|------|--------|---------------------|---------------|
+| 2D 도면 | `.dxf` | ezdxf — TEXT · MTEXT · 블록 속성(ATTRIB, `태그: 값`) · 직접 입력한 치수 글 · 레이어 · 블록 이름 · `$LASTSAVEDBY` · `$PROJECTNAME` · 사용자 정의 도면 특성 | ezdxf 그리기 (흰 바탕 · 검은 선) |
+| 2D 도면 | `.dwg` | GNU LibreDWG `dwg2dxf` 로 DXF 로 바꾼 뒤 위와 같음 (`ezdxf.recover` 로 깨진 곳을 고쳐 가며 읽음) | 위와 같음 |
+| 3D 모델 | `.step` `.stp` | 파일 머리(FILE_NAME 의 작성자 · 조직 · 프로그램, FILE_DESCRIPTION) · PRODUCT 부품 이름 · **SECURITY_CLASSIFICATION 보안 분류 표시** · ORGANIZATION · PERSON · 설명 글 (`\X2\` 한글 부호 해독) | OCP 로 메시화 → trimesh 4방향 그림 |
+| 3D 모델 | `.iges` `.igs` | 시작(S) 구역 글 · 전역(G) 구역 작성자 · 조직 · 단위 · 인자(P) 구역의 홀러리스 글(주석 · 이름) | OCP 로 메시화 → trimesh 4방향 그림 |
+| 3D 모델 | `.stl` | ASCII `solid 이름` 또는 바이너리 머리 80바이트 | trimesh 4방향 그림 |
+| 3D 모델 | `.FCStd` (2026-12-15) | zip 안 `Document.xml`: 문서 정보(CreatedBy · Company · Comment · License …) · 사람이 붙인 객체 이름 · 주석 글(Text · String · LabelText · 표 칸) | 보이는 객체의 `*.Shape.brp` 를 OCP 로 합쳐 메시화 → 4방향 그림 (보이기: Document.xml 또는 GuiDocument.xml) |
+
+| 상용 원본 (2026-12-15) | 부품 `.sldprt` `.ipt` `.catpart` `.prt`(NX · Creo `.prt.N`) `.par` `.psm` · 도면 `.slddrw` `.idw` `.catdrawing` `.dgn`(V8) · 조립품 `.sldasm` `.iam` `.catproduct` `.asm` · 기타 `.3dm` `.f3d` `.rvt` `.rfa` | 형상은 읽지 않음. 파일 안의 문서 속성(SolidWorks 압축 덩어리 XML · Inventor OLE 요약 정보) + 사람이 읽을 글(파일 경로 · 내부 이름은 거름, 보안 낱말이 든 글은 늘 넣음) | 저장할 때 프로그램이 넣어 둔 내장 미리보기(PNG · JPEG, 130×110 ~ 640×480) 중 가장 큰 것 |
+
+**읽지 못하는 형식**(Parasolid · ACIS · JT · SketchUp · 메시, `cad_extractor.NATIVE_CAD_FORMATS`)은 `source_type` 이 cad · document · image 어느 것이든 `UNSUPPORTED_FORMAT` 과 함께 "STEP(3D) 또는 DXF · DWG(2D) 형식으로 내보내 다시 보내 주세요" 안내를 돌려준다. **상용 원본은 사용자가 먼저 STEP · DXF · DWG 로 내보내 보내야 한다.**
+
+```
+CAD 파일 (로컬 / URL)
+  │
+  ├─ [cad_extractor, 서버 3.9] 작업 폴더 /tmp/moai_decide_cad/<uuid12> 생성, URL 이면 내려받기
+  │
+  └─ [cad_worker, .venv_cad 3.12]  ← subprocess, 표준출력 '*RESULT_JSON:<경로>'
+        ├─ 형식 판별 (확장자)
+        ├─ 2D : (DWG → dwg2dxf → DXF) → ezdxf 글 · 이름 추출 → 2D 그림
+        ├─ 3D : STEP/IGES 글 추출 → OCP 메시화(STL) ─┐
+        │       STL 머리 글 추출 ─────────────────────┴→ trimesh → 입체·정면·윗면·오른쪽 4방향 그림
+        └─ 요약 글(llm_text) + 쓸 만한 글자 수(content_chars) + preview.png → cad_result.json
+```
+
+- **요약 글(llm_text)** 은 한국어 머리말 + 뽑은 내용이다. LLM 에 이 글이 그대로 들어간다.
+
+  ```
+  [CAD 파일] 형식: DXF 2D 도면
+  판: AutoCAD 2013
+  단위: m
+  마지막 저장자: ezdxf
+  레이어 이름: FLAGS
+  블록 이름: FLAG
+  [도면 · 모델 속 글]
+  - NAME: Flag
+  - XPOS: x = 0.000
+  ```
+
+- **content_chars** 는 사람이 넣은 글(도면 글 · 작성자 · 조직 · 프로젝트 · 레이어/블록 이름)만 센다. 형식 이름 · 판 · 단위처럼 늘 들어가는 글은 세지 않는다 → 6-5 의 'LLM 으로 볼 만한가' 판단에 쓴다.
+- 3D 그림은 삼각형이 `MAX_RENDER_FACES`(6만) 를 넘으면 고르게 솎아 낸다 (matplotlib 속도 때문).
+- 그림을 못 그려도(형상 깨짐 등) 글 추출이 성공하면 글로 판정을 계속한다 (`render_error` 에 이유).
+- 작업 폴더는 판정이 끝나면 성공 · 실패 모두 지운다 (`KEEP_WORK_DIR: true` 면 남김).
 
 ---
 
@@ -346,6 +403,47 @@ Answer with one letter (A/B/C):
 | 저장소 | 로컬 ChromaDB 또는 FAISS |
 | 검색 결과 활용 | Top-3 유사 문서의 등급·근거를 프롬프트 컨텍스트에 추가 |
 
+### 6-5. CAD 판정 (추가 - 2026-12-15)
+
+CAD 는 새 모델을 쓰지 않고 **문서용 LLM(8082)** 과 **이미지용 VLM(8085)** 을 그대로 쓴다. 어느 쪽으로 볼지는 `CAD.VLM_MODE` 로 정한다.
+
+**기본은 `combined` (2026-12-15 변경)**: 사람이 도면을 볼 때처럼 **미리보기 그림 + 뽑은 글(최대 `LIMITS.MAX_DOC_CHARS` 1500자) + `CAD_RULES`** 를 VLM 에 한 번에 넣는다. 첫 토큰 A/B/C logits 로 C/S/O 를 정한다 (`classify_image_with_rules`, 그림 설명 생성은 건너뜀 → 건당 3~5초).
+- 그림이 없거나 VLM 분류기가 없으면 → LLM 으로 글 판정.
+- VLM 이 실패하면(서버 오류 등) → LLM 으로 대신 판정.
+- 규칙은 `cso_policy.yaml` 의 `CAD_RULES` 다. 이미지 분류용 `IMAGE_RULES` 는 사진에도 쓰이므로 건드리지 않았다. `CAD_RULES` 가 비어 있으면 `IMAGE_RULES` 로 대신한다.
+- 근거: 공개 CAD 43 + 군사 CAD 10 비교에서 combined 53/53, auto 29/53 (`doc/CAD_VLM통합판정_평가보고서_20261215.md`).
+
+| VLM_MODE | 글 ≥ MIN_TEXT_CHARS(20) | 글 < 20 (STL 등) | 비고 |
+|----------|------------------------|------------------|------|
+| `combined` (기본) | VLM 통합 (그림 + 글 + CAD_RULES) | VLM 통합 | 그림 없음 · VLM 없음 · VLM 실패 → LLM |
+| `auto` | LLM 만 | VLM 만 (미리보기 그림, IMAGE_RULES) | 첫 구현. 비교용으로 남김 |
+| `always` | LLM + VLM | VLM 만 | 둘 다 하면 더 엄한 등급 |
+| `never` | LLM 만 | LLM 만 (요약 글이 짧아도) | 빠르지만 3D 모델은 근거가 거의 없음 |
+
+대체 규칙 (모델을 못 쓸 때):
+- VLM 을 골랐는데 VLM 분류기가 없으면 → LLM 으로 요약 글 판정.
+- LLM 을 골랐는데 LLM 이 없거나 **LLM 점검(LLM_SELFCHECK) 실패** → 그림이 있으면 VLM 으로.
+- 둘 다 못 쓰면 `MODEL_ERROR`.
+
+판정 합치기:
+- 두 판정이 나오면 **가장 엄한 등급** (C > S > O, 2-2 의 1번 규칙과 같음). 등급이 같으면 확신도가 높은 쪽의 확률을 쓴다.
+- `auto` · `always` 의 VLM 판정은 이미지 분류와 같은 `classify_image()` 를 쓴다. 그래서 IMAGE_RULES · 개인정보 등급 상향이 그대로 적용된다.
+- `combined` 는 `classify_image_with_rules(context_text=…, rules_override=CAD_RULES, rules_title="CAD 판단 규칙")` 를 쓴다. 그림 설명을 만들지 않으므로 개인정보 등급 상향(설명 글의 PII 키워드)은 없다. 대신 CAD_RULES 의 "개인정보가 여러 명 분량이면 S(6호)" 로 판단한다.
+
+근거(`rationale.detail`) 형식:
+
+```
+<조문 범위> | <등급 설명 (확률)> | CAD <형식> <2D/3D> · 뽑은 글 N자 | 판정: <방법> | 도면 글: <앞 200자>
+```
+
+- `판정:` 은 `미리보기 그림 + 도면 글 VLM 통합 판정` / `도면 글로 LLM 판정` / `글이 적어 미리보기 그림으로 VLM 판정` / `LLM=open, VLM=secure → 더 엄한 secure` 중 하나.
+- `도면 글:` 발췌는 `SECURITY.INCLUDE_EXCERPT` 가 true 일 때만.
+
+> **알려진 한계 (2026-12-15 측정, 13장 Phase 7 참고)** — 아래 세 가지는 `auto` 방식의 한계다. `combined` + `CAD_RULES` 로 바꾼 뒤 공개 43개가 모두 O 가 됐다 (7-10).
+> - VLM 은 3D 부품 그림을 IMAGE_RULES 의 "반도체·회로 설계도, 시제품 … 기술개발·영업비밀로 보이는 대상은 S(5호·7호)" 로 보아 공개 STL 8개를 모두 S 로 판정했다.
+> - LLM(4B LoRA) 은 CAD 요약 글을 학습한 적이 없어, 내용이 시험 문장뿐인 2D 도면도 S 로 기우는 경우가 있다.
+> - "회사 CAD 는 기본 S" 로 볼지 "표제란 · 회사 · 보안 표시가 있을 때만 S" 로 볼지는 정책 결정 대기. 후자면 CAD 전용 규칙(IMAGE_RULES 는 사진에도 쓰이므로 건드리지 않고 CAD 블록이 VLM 에 보낼 때만 붙이는 방식)과 C/S 정답이 있는 CAD 시험 세트가 필요하다.
+
 ---
 
 ## 7. 출력 specifications
@@ -392,7 +490,7 @@ Answer with one letter (A/B/C):
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `request_id` | string | 요청 식별자 (UUID v4) |
-| `source_type` | string | 입력 유형 (`document` / `image` / `video`) |
+| `source_type` | string | 입력 유형 (`document` / `image` / `video` / `cad`) — 요청에 보낸 값 그대로 (DWG 를 document 로 보냈으면 document) |
 | `input_path` | string | 원본 입력 경로 또는 URL |
 | `status` | string | `success` / `error` |
 | `result.label` | string | `critical` / `secure` / `open` |
@@ -404,6 +502,8 @@ Answer with one letter (A/B/C):
 | `result.rationale.detail` | string | 상세 근거 설명 |
 | `result.rationale.policy_item` | string | 해당 조문 호수 (`"1"`~`"8"`, 공개는 `"O"`) |
 | `result.rationale.keywords` | array | 감지된 핵심 키워드 목록 |
+| `result.rationale.estimated_item` | string | **[2026-12-15]** 추정 세부 호수 1위 (예: `"7"`). 참고용으로, 등급 판정과 별개. 공개(O) · 꺼짐 · 실패면 `""` |
+| `result.rationale.estimated_items` | array | **[2026-12-15]** 호별 추정 확률, 높은 순 (예: `[{"item":"7","prob":0.93}, …]`). VLM 8085 첫 토큰 확률. 자세히는 `세부호수추정_사용설명서_20261215.md` |
 | `result.processing` | object | 처리 통계 |
 | `error` | string/null | 오류 발생 시 메시지 |
 | `elapsed_ms` | int | 전체 처리 시간 (밀리초) |
@@ -438,6 +538,15 @@ Answer with one letter (A/B/C):
 | `EXTRACTION_ERROR` | 텍스트/프레임 추출 실패 |
 | `MODEL_ERROR` | AI 모델 추론 실패 |
 | `TIMEOUT` | 처리 시간 초과 |
+
+CAD 오류 대응 (추가 - 2026-12-15):
+
+| 상황 | 코드 | 메시지 예 |
+|------|------|-----------|
+| `cad` 로 보냈는데 CAD 확장자가 아님 | `UNSUPPORTED_FORMAT` | `CAD 형식이 아닙니다: CAD 확장자가 아님: …/x.zip` |
+| URL 내려받기 실패 · 용량 초과 | `DL_ERROR` | `CAD 파일 내려받기 실패 (code=1002)` |
+| 깨진 파일 · DWG 변환 실패 · 워커 시간 초과 | `EXTRACTION_ERROR` | `CAD 파일 처리 실패: DWG 변환 실패 (code=1): ERROR: dwg too small` |
+| `.venv_cad` · 워커 없음, 판정 모델 없음 | `MODEL_ERROR` | `CAD 처리 도구가 준비되지 않았습니다` / `CAD 판정에 쓸 모델이 없습니다` |
 
 ---
 
@@ -479,6 +588,15 @@ curl -X POST http://localhost:9100/classify \
     "path": "https://www.youtube.com/watch?v=example",
     "options": {"max_frames": 8, "max_audio_sec": 600}
   }'
+
+# CAD 분류 (2026-12-15 추가) — .dwg 를 "document" 로 보내도 CAD 로 처리됨
+curl -X POST http://localhost:9100/classify \
+  -H "Content-Type: application/json" \
+  -d '{
+    "source_type": "cad",
+    "path": "/Volumes/데이터/dataset/캐드/3d_step/occt_screw.step"
+  }'
+# → label=open, confidence=0.9229, detail "… | CAD STEP 3D · 뽑은 글 84자 | 판정: 도면 글로 LLM 판정 | …"
 ```
 
 ---
@@ -493,6 +611,8 @@ curl -X POST http://localhost:9100/classify \
 | 이미지·장면 이해 (VLM) | Qwen4.0 | 로컬 서버 (포트 8085) | 장면 설명 생성 |
 | 음성 전사 (STT) | whisper-large-v3-turbo | 로컬 GPU (mlx-whisper) | `Decide/models/` 참조 |
 | 텍스트 임베딩 | BAAI/bge-m3 | 로컬 sentence-transformers | 유사 문서 검색 |
+| CAD 읽기 · 그리기 | ezdxf 1.4.5 · trimesh 5.2.5 · OCP(cadquery-ocp) · matplotlib | `.venv_cad` (Python 3.12) 워커 | 2026-12-15 추가, 모델 아님 (판정은 위 LLM · VLM) |
+| DWG 변환 | GNU LibreDWG 0.15 `dwg2dxf` | `brew install libredwg` | DWG → DXF |
 
 ### 9-2. 서버 구성
 
@@ -504,6 +624,7 @@ curl -X POST http://localhost:9100/classify \
      │
      ├─► [로더]        : 파일 읽기 / URL 다운로드 / yt-dlp
      ├─► [추출기]      : Struct-DocParse-OCR-rust (문서 파싱·OCR), VLM 이미지 설명, OpenCV 프레임, whisper STT
+     ├─► [CAD 블록]    : cad_worker subprocess (.venv_cad) → 도면 글 + 미리보기 그림 → LLM / VLM
      ├─► [임베딩 검색] : ChromaDB/FAISS 유사 문서 검색
      ├─► [분류기]      : mlx_vlm 서버에 logits 요청 (LLM/VLM)
      └─► [응답 생성]   : JSON 직렬화 후 반환
@@ -637,6 +758,235 @@ flowchart TD
     J --> K["JSON 결과 반환"]
 ```
 
+### 11-4. CAD 처리 흐름 (추가 - 2026-12-15, 상용 원본 갈래 추가 2026-12-15)
+
+#### 11-4-0. 한눈에 — 워커는 그림을 "직접 그리거나" "꺼내 쓴다"
+
+판정에는 **그림 한 장 + 요약 글**이 필요하다. 워커는 형식에 따라 그림을 두 방법 중 하나로 얻는다.
+
+| | ① 직접 그리기 | ② 꺼내 쓰기 |
+|---|---|---|
+| 형식 | DXF · DWG · STEP · IGES · STL · FreeCAD FCStd (공개 · 교환 형식) | SolidWorks · Inventor · CATIA V5 · NX · Creo · Solid Edge · Rhino · Fusion 360 · Revit · MicroStation V8 (상용 원본) |
+| 그림 | 파일 속 **좌표(선 · 면)를 읽어** 워커가 PNG 를 그림 (2D 는 도면 전체, 3D 는 4방향) | 저장할 때 CAD 프로그램이 파일 안에 넣어 둔 **미리보기 그림**을 그대로 꺼냄 |
+| 글 | 도면 글 · 블록 속성 · 치수 글 · STEP 머리 · 보안 분류 표시 · FreeCAD 문서 정보 | 문서 속성(작성자 · 설명 · 부품 번호) + 파일 속 글 (경로 · 내부 이름은 거름) |
+| 쓰는 도구 | ezdxf · dwg2dxf · OCP(OpenCascade) · trimesh · matplotlib | olefile · zlib · PIL (형상은 읽지 않음) |
+
+**미리보기를 꺼낼 수 있는데 왜 그리기가 아직 필요한가?**
+
+1. **공개 · 교환 형식에는 쓸 만한 미리보기가 없다.**
+   - STEP · IGES · STL 은 형상과 글만 담는 교환용 형식이라 그림을 넣을 자리가 아예 없다.
+   - DXF 도 보통 그림 없이 저장된다.
+   - DWG · FreeCAD 는 작은 썸네일이 들어 있는 경우가 있지만, 크기가 작고 저장 당시 화면 그대로라 믿기 어렵다. 그래서 쓰지 않는다.
+   - 군사 · 회사 시험 파일(STEP)이 바로 이 경우라, 그리지 않으면 그림 없이 글로만 판정해야 한다.
+2. **직접 그린 그림이 판정에 더 낫다.**
+   - 언제나 도면 전체(2D) 또는 4방향(3D)을 같은 꼴로, 흰 바탕에 크게 그린다.
+   - 미리보기는 저장할 때 화면에 보이던 한 장뿐이다. CATIA 130×110, Revit 128×128 처럼 작고, 확대 · 숨김 상태가 섞인다.
+   - 시험에서도 같은 부품이면 STEP 판정이 원본 미리보기 판정보다 안정적이었다. 같은 NIST 부품으로 보면 STEP 11개는 combined 11/11 이었고, 상용 원본 69개(같은 부품을 프로그램별로 저장)는 66/69 였다.
+3. **상용 원본은 그릴 수가 없다.**
+   - 형상이 회사 고유 형식(Parasolid · ACIS 등을 감싼 비공개 구조)에 들어 있어, 유료 SDK 없이는 좌표를 읽지 못한다(11-5-4).
+   - 그래서 "그릴 수 없으니 꺼내 쓴다"가 ② 이다.
+
+정리하면 **① 은 그릴 수 있는 형식에, ② 는 그릴 수 없는 형식에** 쓴다. 둘은 서로를 대신하지 않는다.
+- 판정이 중요한 상용 파일은 STEP(3D) · DXF · DWG(2D)로 내보내 ① 로 보내기를 권한다(사용설명서 1장).
+- Parasolid · ACIS 처럼 그릴 수도 꺼낼 수도 없는 형식은 내보내기 안내 오류를 돌려준다.
+
+#### 11-4-1. 추출 (워커)
+
+```mermaid
+flowchart TD
+    A["입력: CAD 경로 또는 URL"] --> B{"CAD 확장자인가?<br/>(source_type 이 cad, document, image 어느 것이든)"}
+    B -- "아니오" --> Z["기존 문서, 이미지, 동영상 흐름"]
+    B -- "읽지 못하는 형식<br/>x_t, sat, jt, skp, 메시" --> ZE["UNSUPPORTED_FORMAT<br/>STEP 으로 내보내 다시 보내라는 안내"]
+    B -- "예" --> C["cad_extractor (서버, Python 3.9)<br/>작업 폴더, URL 이면 내려받기"]
+    C --> D["cad_worker 실행 (.venv_cad, Python 3.12)"]
+    D --> E{"어느 갈래?"}
+
+    E -- "① 직접 그리기" --> E1{"형식"}
+    E1 -- "DWG" --> F["dwg2dxf 로 DXF 변환"]
+    F --> G
+    E1 -- "DXF" --> G["ezdxf 읽기<br/>글, 블록 속성, 치수 글, 레이어, 저장자"]
+    G --> G2["선과 글 좌표로 2D 도면 그림"]
+    E1 -- "STEP" --> H["머리, 부품 이름, 보안 분류 표시"]
+    E1 -- "IGES" --> I["작성자, 조직, 주석 글"]
+    E1 -- "FCStd" --> K["Document.xml 문서 정보, 객체 이름, 주석<br/>보이는 형상 BREP 모으기"]
+    H --> L["OCP 로 면을 삼각형 메시로"]
+    I --> L
+    K --> L
+    E1 -- "STL" --> J["solid 이름, 머리 글"]
+    J --> M
+    L --> M["trimesh 로 4방향 3D 그림"]
+
+    E -- "② 꺼내 쓰기" --> P1{"파일 구조"}
+    P1 -- "OLE 복합 파일<br/>Inventor, Solid Edge, Revit,<br/>MicroStation V8, 옛 SolidWorks" --> P2["정해 둔 미리보기 칸 또는 요약 썸네일<br/>(비트맵이면 PNG 로 바꿈)<br/>요약 속성: 작성자, 제목, 회사"]
+    P1 -- "압축 덩어리<br/>SolidWorks 2015 이후" --> P3["덩어리 압축을 풀어 PNG<br/>문서 속성 XML"]
+    P1 -- "zip<br/>Fusion 360" --> P4["Previews/small.png"]
+    P1 -- "파일에 그대로<br/>CATIA, NX, Creo, Rhino" --> P5["파일 속 JPEG 또는 비트맵<br/>(Rhino 5 는 압축 풀기)"]
+    P2 --> Q1["작은 아이콘, 빈 그림은 버리고<br/>가장 큰 그림 하나 고르기"]
+    P3 --> Q1
+    P4 --> Q1
+    P5 --> Q1
+    Q1 --> Q2["글 거르기<br/>파일 경로, 내부 이름 빼기<br/>보안 낱말이 든 글은 늘 넣기"]
+    Q2 --> Q3{"그림도 글도 없나?"}
+    Q3 -- "예 (MicroStation V7 등)" --> ZX["EXTRACTION_ERROR<br/>STEP, DXF, DWG 로 내보내라는 안내"]
+    Q3 -- "아니오" --> N
+
+    G2 --> N["요약 글 llm_text, 글자 수<br/>preview.png 를 cad_result.json 에 씀"]
+    M --> N
+```
+
+**예 — 같은 판정 요청이 두 갈래로 가는 모습**
+
+| 입력 | 갈래 | 워커가 하는 일 | 결과물 |
+|---|---|---|---|
+| `C01_…dxf` (군사 도면) | ① | ezdxf 로 선 · 글 좌표를 읽어 도면 전체를 그림, 표제란 글 "MILITARY USE ONLY …" 를 요약 글에 넣음 | 도면 PNG (크게) + 글 |
+| `nist_ctc_01….step` | ① | 머리 · 부품 이름을 읽고, OCP 로 면을 메시로 바꿔 4방향 그림 | 3D 4방향 PNG + 글 |
+| `nist_ctc_01…sw1802.SLDPRT` | ② | 압축 덩어리를 풀어 파일 속 640×480 PNG 를 꺼내고, 문서 속성 "Comments: NIST PMI test model …" 를 글로 씀 | 저장 당시 미리보기 + 글 |
+| `rh_v5_teacup.3dm` | ② | 파일 앞쪽 비트맵 머리를 찾아 압축 화소를 풀어 200×113 그림으로 바꿈 | 찻잔 미리보기 + 판 정보 글 |
+| `ps_Maslow_Frame.x_t` | — | 워커까지 가지 않음 | `UNSUPPORTED_FORMAT` 안내 |
+
+#### 11-4-2. 판정
+
+```mermaid
+flowchart TD
+    N["cad_result.json"] --> O{"CAD.VLM_MODE"}
+    O -- "combined (기본)" --> CI{"미리보기 그림 · VLM 있음?"}
+    CI -- 예 --> CV["VLM 8085 통합 판정<br/>그림 + 글(≤1500자) + CAD_RULES<br/>첫 토큰 A/B/C"]
+    CI -- 아니오 --> Q
+    CV -- 실패 --> Q
+    CV --> S
+    O -- auto --> P{"content_chars ≥ MIN_TEXT_CHARS (20)?"}
+    P -- 예 --> Q["LLM 8082<br/>요약 글 logits 판정"]
+    P -- 아니오 --> R["VLM 8085<br/>미리보기 그림 판정<br/>(IMAGE_RULES · 개인정보 상향)"]
+    O -- always --> Q
+    O -- always --> R
+    O -- never --> Q
+    Q --> S["가장 엄한 등급<br/>C > S > O (같으면 확신도 높은 쪽)"]
+    R --> S
+    S --> IE{"C 또는 S 인가?<br/>(ITEM_ESTIMATE.ENABLED)"}
+    IE -- "예" --> IE2["VLM 2차 호출: 세부 호수 추정<br/>(참고용, 등급은 안 바꿈)"]
+    IE -- "아니오 (O)" --> T
+    IE2 --> T["근거 글 조립 → JSON 결과"]
+    T --> U["작업 폴더 삭제<br/>(KEEP_WORK_DIR = false)"]
+```
+
+**판정은 두 갈래가 같다.**
+- 워커가 ① 로 그렸든 ② 로 꺼냈든, 판정 쪽은 `preview.png` 한 장과 요약 글만 받는다.
+- 기본(combined)에서는 VLM 이 그림과 글(앞 1500자)을 함께 보고 C/S/O 를 고른다.
+- ② 의 요약 글 둘째 줄에는 "읽은 방법: 상용 원본의 내장 미리보기 그림(640×480) · 속성 글 (형상은 읽지 않음)"이 들어간다. 그래서 근거(`rationale.detail`)에서도 "CAD SolidWorks 부품(SLDPRT) 내장 미리보기"처럼 어느 갈래였는지 보인다.
+- 미리보기가 없고 글만 있는 상용 원본은 그림 없이 LLM 으로 판정한다.
+
+> 모델을 못 쓰는 경우의 대체 규칙(LLM 점검 실패 → VLM, VLM 없음 → LLM)은 6-5 참고.
+
+#### 11-4-3. 서버 · 워커 사이 호출 순서
+
+```mermaid
+sequenceDiagram
+    participant C as 클라이언트
+    participant S as FastAPI 9100 (Python 3.9)
+    participant X as cad_extractor
+    participant W as cad_worker (.venv_cad 3.12)
+    participant L as LLM 8082
+    participant V as VLM 8085
+
+    C->>S: POST /classify {source_type: cad, path}
+    S->>S: validate_source_path (허용 폴더 · 내부망 URL 차단)
+    S->>X: classify_cad() → extract_cad()
+    X->>W: subprocess (--input --out-dir --dwg2dxf …)
+    W-->>X: *RESULT_JSON:<작업 폴더>/cad_result.json
+    alt combined (기본)
+        X->>V: preview.png + 요약 글 + CAD_RULES (classify_image_with_rules)
+        V-->>X: A/B/C 첫 토큰 확률 → C/S/O
+    else 글이 충분 (auto)
+        X->>L: 요약 글 (classify_with_rationale)
+        L-->>X: C/S/O 확률
+    else 글이 적음 (auto)
+        X->>V: preview.png (classify_image)
+        V-->>X: C/S/O 확률 + 그림 설명
+    end
+    X->>X: 가장 엄한 등급 · 근거 · 작업 폴더 삭제
+    X-->>S: outcome
+    S-->>C: ClassifyResponse (결과 DB 에도 저장)
+```
+
+### 11-5. 지원 CAD 형식 · 프로그램 판 · 상용 원본 조사 (추가 - 2026-12-15)
+
+#### 11-5-1. 지원 형식과 프로그램 판
+
+"확인한 판"은 실제 파일로 시험한 판이다. "그 밖의 판"은 라이브러리 문서나 파일 구조로 미루어 본 것이고 직접 재지 않았다.
+
+| 구분 | 확장자 | 제품 (회사) | 판 · 파일 구조 | 읽는 방법 | 확인한 판 (시험 데이터) | 상태 |
+|------|--------|------|---------------------|-----------|------------------------|------|
+| 2D 도면 | `.dxf` | AutoCAD DXF (Autodesk) · 다른 CAD 의 DXF 내보내기 | AutoCAD 와 거의 모든 CAD 의 DXF 내보내기, **R12 ~ 2018 형식** (ezdxf 가 읽는 범위) | ezdxf | AutoCAD 2013 형식 등 (`2d_dxf/`) | ✅ 지원 |
+| 2D 도면 | `.dwg` | AutoCAD (Autodesk) · DWG 를 저장하는 CAD (BricsCAD · ZWCAD · GstarCAD 등) | AutoCAD R13 이후 형식. **2018 형식(AC1032)은 AutoCAD 2026 까지 그대로 쓰임** | LibreDWG `dwg2dxf` → DXF | `2d_dwg/` 공개 예제 | ✅ 지원 |
+| 3D 모델 | `.step` `.stp` | 표준 교환 형식 (ISO 10303) — 특정 제품 아님 | 모든 상용 · 무료 CAD 의 STEP 내보내기 (AP203 · AP214 · AP242) | 파일 글 + OCP 메시화 | NIST STEP · 군사 · 회사 시험 파일 | ✅ 지원 |
+| 3D 모델 | `.iges` `.igs` | 표준 교환 형식 (IGES) — 특정 제품 아님 | 모든 CAD 의 IGES 내보내기 | 파일 글 + OCP 메시화 | `3d_iges/` | ✅ 지원 |
+| 3D 모델 | `.stl` | 3D 프린팅 메시 형식 — 특정 제품 아님 | 3D 프린팅 · 메시 내보내기 | trimesh | `3d_stl/` | ✅ 지원 |
+| 3D 모델 | `.FCStd` | FreeCAD (무료 공개 프로그램) | FreeCAD (무료) | zip 안 `Document.xml` + `*.brp` | FreeCAD 예제 16개 (`freecad_예제/`) | ✅ 지원 |
+| 상용 부품 | `.SLDPRT` | SolidWorks 부품 (Dassault Systèmes) | **SolidWorks 2015 이후** (압축 덩어리 구조) | 내장 미리보기 PNG + 속성 XML | SolidWorks **2018** (NIST MBD 11개) | ✅ 지원 (미리보기 · 속성) |
+| 상용 부품 · 조립품 | `.SLDPRT` `.SLDASM` | SolidWorks (Dassault Systèmes) | SolidWorks 2014 이전 (OLE 복합 파일 구조) | OLE `PreviewPNG` 스트림 (640×480) + 요약 정보 | 조립품 1개 (poppy-torso, GitHub) | ✅ 지원 (2026-12-15, `read_ole_native`) — 부품 `.SLDPRT` 옛 판은 시험 못 함 |
+| 상용 부품 | `.ipt` | Autodesk Inventor 부품 (Autodesk) | Inventor (OLE 복합 파일) | olefile 로 요약 정보 + 스트림 안 PNG | Inventor **2021** (NIST 11개) | ✅ 지원 (미리보기 180×180 · 속성) |
+| 상용 부품 | `.CATPart` | CATIA V5 부품 (Dassault Systèmes) | **CATIA V5** (V5R·V5-6R) | 파일 안 JPEG + 평문 글 | CATIA **V5-6R2019 (V5R29) · V5-6R2021 (V5R31)** (NIST 14개) | ✅ 지원 (미리보기 130×110 으로 작음) |
+| 상용 부품 | `.prt` | Siemens NX 부품 (Siemens Digital Industries Software) | **Siemens NX** | 파일 안 JPEG + 평문 글 (머리 `SPLMSSTR`) | NX **1980** (NIST 11개) | ✅ 지원 |
+| 상용 부품 | `.prt` `.prt.N` | PTC Creo 부품 (PTC) | **PTC Creo** (옛 Pro/ENGINEER 포함, 판 번호 확장자) | 파일 안 JPEG + 평문 글 (머리 `#UGC`) | Creo **4 · 10** (NIST 22개) | ✅ 지원 |
+| 상용 도면 | `.SLDDRW` | SolidWorks 도면 (Dassault Systèmes) | SolidWorks 2015 이후로 봄 (부품과 같은 압축 덩어리 구조) | (조사) 2015+ 압축 구조 같음, 시트 전체 PNG 640×480 + 표제란 칸 이름 | SolidWorks **2022** (GitHub 3개) | ✅ 지원 (미리보기 · 속성, 2026-12-15) — 판정 combined 3개 중 1 (로켓 부품 2개 S) |
+| 상용 도면 | `.idw` | Autodesk Inventor 도면 (Autodesk) | Inventor (OLE 복합 파일) | (조사) OLE, 시트 썸네일 PNG 180×180 + iProperties | Inventor **2022.2** (GitHub 3개) | ✅ 지원 (요약 썸네일 스트림만 씀) — 판정 combined 3/3 |
+| 상용 도면 | `.CATDrawing` | CATIA V5 도면 (Dassault Systèmes) | **CATIA V5** (V5R·V5-6R) | (조사) JPEG 130×110 + 평문 글 | CATIA **V5R21** (GitHub 1개) | ✅ 지원 — 판정 combined 1/1 |
+| 상용 조립품 | `.SLDASM` | SolidWorks 조립품 | 2015 이후 (부품과 같은 압축 덩어리) | 압축 덩어리 PNG (빈 그림은 거름) + 문서 속성 | GitHub 1개 (fluxpad) | ✅ 지원 (2026-12-15) — combined O |
+| 상용 조립품 | `.iam` | Autodesk Inventor 조립품 | Inventor (OLE) | 요약 썸네일 스트림 PNG 512×512 | GitHub 1개 | ✅ 지원 — combined S·O 동점(S) |
+| 상용 조립품 | `.CATProduct` | CATIA V5 조립품 | CATIA V5 | JPEG 130×110 | V5R21 2개 | ✅ 지원 — combined 2/2 |
+| 상용 조립품 | `.asm` `.asm.N` | Creo 조립품 · Solid Edge 조립품 | 파일 머리로 가름 (`#UGC` 글 → Creo, OLE → Solid Edge) | 각각 Creo · Solid Edge 방식 | **예제 없음** | ✅ 지원 (시험 못 함) |
+| 상용 부품 | `.par` `.psm` | Siemens Solid Edge 부품 · 판금 | OLE | 스트림 속 비트맵(DIB) 243×178 + 요약 정보 | `.par` 1개 | ✅ 지원 — combined O |
+| 3D 모델 | `.3dm` | Rhino (McNeel) | Rhino 5 · 8 | 파일 앞쪽 비트맵 (Rhino 5 는 zlib 압축) | Rhino 5 · 8 각 1개 | ✅ 지원 — combined 2/2 |
+| 3D 설계 | `.f3d` | Fusion 360 (Autodesk) | zip | `Previews/small.png` 256×256 | 1개 | ✅ 지원 — combined O |
+| 건축 BIM | `.rvt` `.rfa` | Revit (Autodesk) | OLE | `RevitPreview4.0` PNG 128×128 + `BasicFileInfo` 글 | 각 1개 | ✅ 지원 — combined 2/2 |
+| 2D/3D 도면 | `.dgn` | MicroStation (Bentley) | **V8** (OLE) / V7 | V8: 요약 썸네일 비트맵 180×88 / V7: 없음 | V8 · V7 각 1개 | ✅ V8 지원 — V7 은 미리보기 · 글이 없어 `EXTRACTION_ERROR` 내보내기 안내 |
+| 그 밖 | Parasolid `.x_t` `.x_b` · ACIS `.sat` · `.jt` · SketchUp `.skp` · `.obj` `.3mf` `.ply` | Parasolid · ACIS (형상 엔진) · JT (Siemens) · SketchUp (Trimble) · 메시 형식 | — | Parasolid · ACIS 는 미리보기 없이 형상만, JT · SketchUp 은 예제 없음 | x_t · sat 각 1개 | ❌ `UNSUPPORTED_FORMAT` + "STEP 으로 내보내 다시 보내 주세요" (`NATIVE_CAD_FORMATS`) |
+
+- **CATIA V4**(`.model`)와 **CATIA V6 · 3DEXPERIENCE** 는 따로 파일로 저장하지 않고 플랫폼 DB 에 넣으므로 이 목록 밖이다. 내보낸 STEP 으로 보내야 한다.
+- 상용 부품은 **형상을 읽지 않는다.** 저장할 때 프로그램이 넣어 둔 미리보기 그림과 속성 글만 쓴다. 그래서 미리보기 없이 저장한 파일이면 글로만 판정한다 (`render_error` 에 "STEP 으로 내보내면 그림으로도 판정할 수 있음" 안내).
+
+#### 11-5-2. 상용 원본에서 무료로 꺼낼 수 있는 것 (조사 결과)
+
+상용 SDK 나 CAD 프로그램 없이, 파이썬(olefile · pillow · zlib)만으로 시험했다. 형식마다 1 ~ 14개, 판 하나 ~ 둘씩 본 결과다.
+
+| 형식 | 파일 구조 | 미리보기 그림 | 속성 · 글 |
+|------|-----------|--------------|-----------|
+| SolidWorks `.SLDPRT` · `.SLDDRW` | 고유 덩어리 구조. 표시 `14 00 06 00 08 00` 뒤가 raw deflate 압축 (`zlib.decompressobj(-15)`) | PNG **640×480** (부품 5장, 도면은 시트 전체) | 워드 문서와 같은 꼴의 `docProps/core.xml` · `custom.xml` · `app.xml`, 도면은 표제란 칸 이름(`$PRP:"DrawnBy"` · `CheckedBy` · `Material` · `Revision` · `COMPANYNAME`) |
+| Inventor `.ipt` · `.idw` | 마이크로소프트 OLE 복합 파일 | PNG 180×180 (요약 썸네일 스트림 `\x05Zrxrt4arFafyu34gYa3l3ohgHg`) | iProperties 묶음 (설명 · 작성자 · 프로그램 판 · 재질) |
+| CATIA V5 `.CATPart` · `.CATDrawing` | 고유 구조 (머리 `V5_CFV2`) | JPEG 130×110 (작고 어두움) | 부품 번호 · 설명 · 재질이 평문 |
+| NX `.prt` | 고유 구조 (머리 `SPLMSSTR`) | JPEG 247×185 (여러 장) | 파일 이력 · 속성 이름이 평문 |
+| Creo `.prt.N` | 고유 구조 (글 머리 `#UGC`) | JPEG 256×256 · 300×300 | DESCRIPTION · PTC_MATERIAL_* · 모델 이름이 평문 |
+
+- **원본에서 바로 읽는 편이 STEP 내보내기보다 판정 재료가 많다.** STEP 으로 내보내면 작성자 · 회사 · 사용자 정의 속성이 빠지기 쉽다.
+- 비교 그림: `dataset/캐드/상용원본_NIST/미리보기_5종_비교.png` · `dataset/캐드/상용원본_도면_GitHub/미리보기_도면_비교.png`, 시험 스크립트: `상용원본_NIST/추출스크립트/`.
+
+#### 11-5-3. 주의할 점
+
+- **Inventor 는 그림을 골라야 한다.** `.idw` 안의 다른 스트림(`\x05Eyukz…`)에 이 도면이 아닌 그림(유압 실린더)이 들어 있었고, 참조 파일 스트림(`RSeStorage/RefdFiles`)에는 600×143 그림이 있다. → 2026-12-15 반영: `process_native` 는 Inventor 에서 요약 썸네일 스트림(`INVENTOR_THUMBNAIL_STREAM`)의 그림만 쓰고, 그 스트림에 그림이 없을 때만 다른 스트림을 본다 (부품 `.ipt` 도 같은 그림이 나옴을 확인).
+- **개인정보:** 속성과 파일 경로에 작성자 이름 · 윈도 사용자 이름(예: `C:\Users\<이름>\…`)이 들어 있다. 워커는 파일 경로 · 내부 이름을 거르고 (`NATIVE_PATH_PATTERN`), 보안 낱말이 든 글만 늘 넣는다.
+- **판 차이:** 형식은 공개 규격이 아니라 구조를 보고 읽는 방식이다. 시험하지 않은 판(SolidWorks 2014 이전, 아주 옛 Creo · Pro/E 등)은 그림이나 글이 안 나올 수 있다. 새 판이 나오면 시험 파일로 다시 확인한다.
+- **도면 안의 선 · 치수 · 주석 글을 정확히 읽는 것은 무료로는 안 된다.** 얻는 것은 "저장 당시 미리보기 + 속성 글"까지다. 그 이상은 아래 상용 SDK 가 필요하다.
+
+#### 11-5-4. 상용 SDK 를 쓴다면 (가격 조사, 2026-12 기준 공개 정보)
+
+| 제품 | 방식 | 값 (공개된 것) | 비고 |
+|------|------|---------------|------|
+| ODA (Open Design Alliance) | 회원제 SDK, 로컬 | Commercial 회원 첫해 $3,000 · 갱신 $2,250 (배포 100부 제한), Sustaining $7,500 / $4,500, Founding $37,500 / $18,000. **MCAD SDK(SolidWorks · Inventor · CATIA 등 형상)** 는 2026-01-01 부터 연 $25,000 (바이너리) / $50,000 (소스) | DWG 는 이미 LibreDWG 로 무료 처리 중 |
+| HOOPS Exchange (Tech Soft 3D) | SDK, 로컬 | 견적만. 옛 경쟁사 자료로 연 약 $33,000 + 배포 최소 연 $20,000 | 60일 무료 평가 |
+| Datakit CrossCad/Ware | SDK, 로컬 | 견적만 | CAD 프로그램 라이선스 필요 없음 |
+| CAD Exchanger SDK | SDK, 로컬 | 옛 요금 연 약 $6,000 부터 (데스크톱 앱은 연 $590) | 신규 SDK 판매 중단설 (확인 못 함) |
+| Autodesk APS Model Derivative | **클라우드** 변환 | 토큰(사용량) 요금 | 파일을 외부 클라우드에 올려야 함 → **비공개 문서 분류에는 맞지 않음** |
+
+- 결론: 판정에 필요한 것은 "그림 + 글"이라 무료 추출로 먼저 간다. 형상까지 렌더링하거나 도면 주석을 정확히 읽어야 할 때 ODA MCAD SDK 나 HOOPS 를 검토한다.
+
+#### 11-5-5. 시험 데이터
+
+| 폴더 (`/Volumes/데이터/dataset/캐드/`) | 내용 | 정답 |
+|------|------|------|
+| `상용원본_NIST/` | NIST PMI 시험 모델 원본: CATIA V5 `.CATPart` 14 · Creo `.prt.*` 22 · NX `.prt` 11 · Inventor `.ipt` 11 · SolidWorks `.SLDPRT` 11 (+ 정의서 PDF · STEP) | 모두 O |
+| `상용원본_합성/` | 위 Creo · NX · CATIA 원본의 설명 글을 같은 길이의 기밀 문구로 바꾼 시험 파일 6개 | C 3 · S 3 |
+| `상용원본_도면_GitHub/` | GitHub 공개 도면: Inventor `.idw` 3 · SolidWorks `.SLDDRW` 3 · CATIA `.CATDrawing` 1 (CATIA 1개는 라이선스 없음 — 내부 시험용만) | 모두 O |
+
 ---
 
 ## 12. 설정 (settings.yaml 초안)
@@ -653,6 +1003,7 @@ SERVER:
 MODELS:
   LLM_BASE_URL: "http://localhost:8082"   # mlx_vlm 서버 (Qwen3.5-4B + LoRA)
   VLM_BASE_URL: "http://localhost:8085"   # Qwen4.0 서버 (이미지·동영상 장면 이해)
+  VLM_MODEL: "/Volumes/데이터/model/qwen4-35b-a3b-reap25-ssd"   # (2026-12-15) 빈 값이면 8085 에 올라간 모델 자동 감지 — docling 등이 올라가 있으면 틀리므로 지정
   STT_MODEL: "models/whisper-large-v3-turbo"
   EMBEDDING_MODEL: "BAAI/bge-m3"
 
@@ -685,6 +1036,20 @@ DOWNLOAD:
   VIDEO_FORMAT: "bv*[height<=480][ext=mp4]"
   AUDIO_FORMAT: "ba[abr<=128][ext=m4a]"
   TMP_DIR: "/tmp/moai_decide"
+
+# ── CAD 분류 (2026-12-15 추가) ─────────────────────────
+CAD:
+  WORKER_PYTHON: ".venv_cad/bin/python"      # CAD 워커 파이썬 (서버 루트 기준 상대 경로)
+  WORKER_SCRIPT: "src/cad/cad_worker.py"     # 워커 스크립트
+  DWG2DXF: "/opt/homebrew/bin/dwg2dxf"       # DWG → DXF 변환기 (brew install libredwg)
+  TMP_DIR: "/tmp/moai_decide_cad"            # 요청마다 이 아래에 작업 폴더, 끝나면 삭제
+  WORKER_TIMEOUT_SEC: 180                    # 워커 최대 시간(초)
+  VLM_MODE: "combined"                       # combined (기본) | auto | always | never (6-5 참고)
+  MIN_TEXT_CHARS: 20                         # (auto · always) 이 글자 수 이상이면 LLM 판정
+  MAX_TEXT_ITEMS: 300                        # 뽑을 글 최대 개수
+  RENDER_DPI: 120                            # 미리보기 해상도 (120 → 1200px)
+  MAX_RENDER_FACES: 60000                    # 3D 그림 최대 삼각형 수
+  KEEP_WORK_DIR: false                       # true 면 작업 폴더(미리보기 그림)를 남김
 ```
 
 ---
@@ -840,6 +1205,59 @@ DOWNLOAD:
 
 ---
 
+### Phase 7 — CAD 분류 ✅ 구현 완료 (2026-12-15) · 판정 기준 결정 대기
+
+| # | 태스크 | 세부 내용 | 산출물 | 의존 | 상태 |
+|---|--------|-----------|--------|------|------|
+| 7-1 | CAD 워커 환경 | `.venv_cad` (3.12) 에 ezdxf · matplotlib · numpy · trimesh · pillow · cadquery-ocp, `brew install libredwg` | .venv_cad, dwg2dxf | 0-1 | ✅ |
+| 7-2 | CAD 워커 | `src/cad/cad_worker.py` — 형식별 글 · 작성 정보 추출, DWG 변환, 2D/3D 그림, 요약 글 | cad_worker.py | 7-1 | ✅ |
+| 7-3 | 서버 래퍼 | `src/cad/cad_extractor.py` — 설정 · 작업 폴더 · URL 내려받기 · 워커 실행 · 정리 | cad_extractor.py | 7-2 | ✅ |
+| 7-4 | 판정기 | `src/cad/cad_classifier.py` — LLM/VLM 고르기 · 판정 · 가장 엄한 등급 · 근거 | cad_classifier.py | 7-3, Phase 1 · 2 | ✅ |
+| 7-5 | 서버 연결 | `SourceType.CAD`, `_classify_dispatch` 의 CAD 분기(CAD 확장자 자동 인식), `_classify_cad` | app.py · schemas.py (수정) | 7-4 | ✅ |
+| 7-6 | 설정 | `settings.yaml` 의 `CAD` 섹션 (12장) | settings.yaml (수정) | 7-3 | ✅ |
+| 7-7 | 단위 시험 | `tests/test_cad.py` 12개 (작은 DXF · STL 직접 만들어 워커 실행, 가짜 LLM/VLM 으로 흐름 · 작업 폴더 정리 · 분기) | test_cad.py | 7-5 | ✅ 12/12, 기존 30/30 |
+| 7-8 | 실제 파일 시험 | 공개 CAD 49개 (`/Volumes/데이터/dataset/캐드`) 를 서버에 보내 처리 | 분류결과_20261215.json | 7-5 | ✅ 49/49 처리 |
+| 7-9 | 판정 기준 정리 | "내용으로 본다" 로 정함 → `cso_policy.yaml` 에 `CAD_RULES`, 군사 C 시험 CAD 10개 (`tests/make_cad_c_samples.py`) | cso_policy.yaml · c_군사 | 7-8 | ✅ (S 정답 세트는 아직) |
+| 7-11 | S 정답 시험 | 회사 기밀 · 개인정보 CAD 10개 (`tests/make_cad_s_samples.py`, `s_회사기밀/`) | s_회사기밀 · 평가 보고서 2차 | 7-10 | ✅ combined 10/10 (auto 9/10), 세 세트 63/63 |
+| 7-12 | 어려운 시험 | 표시만 · 내용만 · 기관 이름만 CAD 12개 (`tests/make_cad_hard_samples.py`, `h_어려운/`) | h_어려운 · 평가 보고서 3차 | 7-11 | ✅ combined 12/12 (auto 9/12), 네 세트 75/75 |
+| 7-16 | 상용 조립품 · 기타 원본 | SLDASM(새 · 옛 구조) · IAM · CATProduct · ASM · Solid Edge · Rhino · Fusion 360 · Revit · MicroStation V8 미리보기 · 속성, 비트맵(DIB) 풀기, 빈 그림 거르기, 그림 · 글 없으면 안내 오류, `상용원본_기타_GitHub/` 12 | cad_worker.py · cad_extractor.py · cad_viewer.py | 7-15 | ✅ combined 11/12, 시험 71개 |
+| 7-15 | 상용 도면 원본 | SLDDRW · IDW · CATDrawing 미리보기 · 속성, Inventor 는 요약 정보 스트림 썸네일만 씀, `상용원본_도면_GitHub/` 7 | cad_worker.py · cad_extractor.py · cad_viewer.py | 7-14 | ✅ combined 5/7, 시험 69개 |
+| 7-14 | 상용 부품 원본 | SolidWorks · Inventor · CATIA V5 · NX · Creo 부품의 내장 미리보기 · 속성 읽기 (`process_native`), Creo 판 번호 확장자, `상용원본_NIST/` 69 · `상용원본_합성/` 6 | cad_worker.py · cad_extractor.py · cad_classifier.py · cad_viewer.py | 7-13 | ✅ 시험 69개 |
+| 7-13 | FreeCAD · 상용 형식 | STEP `unclassified` 를 '비밀 아님'으로 풀어 씀 · `.FCStd` 직접 읽기 · 상용 CAD 원본 내보내기 안내 오류 · FreeCAD 예제 16개 (`freecad_예제/`) | cad_worker.py · cad_extractor.py · app.py · 평가 보고서 5차 | 7-12 | ✅ combined 84/84 (auto 56/84), FreeCAD 16/16, 시험 67개 |
+| 7-10 | VLM 통합 판정 | `VLM_MODE=combined` (기본): 그림 + 글 + CAD_RULES 를 VLM 한 번에, 실패하면 LLM. `classify_image_with_rules` 에 선택 인자 · `MODELS.VLM_MODEL` 지정 · 시험 16개 | cad_classifier.py · vlm_classifier.py · 평가 보고서 | 7-9 | ✅ 53/53 (auto 29/53) |
+
+**Phase 7 완료 기준**: CAD 5개 형식이 오류 없이 C/S/O JSON 으로 반환됨 — **충족**. 판정 품질은 7-9 에서 다룸.
+
+**실제 파일 시험 결과** (2026-12-15, 시험 서버 9101, 8082 = 4B LoRA, 8085 = Qwen4, `VLM_MODE=auto`):
+
+| 폴더 | 개수 | 판정 경로 | 결과 |
+|------|------|-----------|------|
+| 2d_dwg | 10 | LLM 6 · VLM 4 | secure 6 · open 4 |
+| 2d_dxf | 10 | LLM 8 · VLM 2 | secure 6 · open 4 |
+| 2d_pdf_도면 (document) | 6 | LLM 6 | open 6 |
+| 3d_step | 13 | LLM 13 | secure 2 · open 11 |
+| 3d_iges | 2 | LLM 2 | secure 2 |
+| 3d_stl | 8 | VLM 7 · LLM 1 | secure 8 |
+| **합계** | **49** | | **open 25 · secure 24 · critical 0** (전부 공개 파일) |
+
+- 처리 시간 : 49개 321초. LLM 판정 0.4~1.8초, VLM 판정 10~30초. 워커만은 파일당 0.2~1.3초.
+- secure 24개의 원인은 6-5 의 '알려진 한계' 참고.
+
+**VLM 통합 판정 비교** (2026-12-15, 서버 없이 `classify_cad` 직접, 공개 CAD 43 = O + 군사 CAD 10 = C):
+
+| 방식 | 맞음 | 공개 43 | 군사 10 | 53개 시간 |
+|------|------|---------|---------|-----------|
+| auto (예전) | 29/53 | open 19 · secure 24 | critical 10 | 247초 |
+| **combined (새 기본)** | **53/53** | **open 43** | **critical 10** | **176초 (VLM 건당 3.3초)** |
+| combined + IMAGE_RULES | 18/53 | open 8 · secure 35 | critical 10 | — |
+
+- 2차: S 정답 CAD 10개(`s_회사기밀`) 추가 → combined 10/10, auto 9/10. 세 세트 63개 합계 **combined 63/63 · auto 38/63**.
+- 3차: 표시와 내용이 엇갈리는 어려운 CAD 12개(`h_어려운`) → combined 12/12, auto 9/12 (auto 는 표시 없는 기밀 3개를 O 로). 네 세트 75개 **combined 75/75 · auto 47/75**.
+- 개선은 주로 `CAD_RULES` 에서 왔다. 규칙을 시험 세트를 본 뒤에 썼고, 규칙 · 시험지 · 정답을 모두 같은 사람(Claude)이 만들어서, 실제 사내 CAD 로 재기 전까지 잠정 기본값이다 → `doc/CAD_VLM통합판정_평가보고서_20261215.md`.
+- 사용법 · 문제 해결 : `doc/CAD분류_사용설명서_20261215.md`
+
+---
+
 ### Phase 의존 관계 요약
 
 ```
@@ -858,6 +1276,8 @@ Phase 1 (텍스트 문서 분류 — MVP)
                                    │
                                    ▼
                              Phase 6 (파인튜닝 확장)
+
+Phase 1 (LLM) + Phase 2 (VLM) ──► Phase 7 (CAD 분류, 2026-12-15)
 ```
 
 ---
@@ -877,6 +1297,9 @@ Phase 1 (텍스트 문서 분류 — MVP)
 | 합성 데이터 생성 사양 | `/project/Decide/finetune/cso/gen_spec.md` |
 | 정보공개법 규정 원문 | `/project/Decide/공개대상정보규정.rtf` (공개 대상 정보 규정.rtf) |
 | 문서 파서·OCR (Struct-DocParse-OCR-rust) | `/project/Struct-DocParse-OCR-rust/release/v0.4.0/` |
+| CAD 분류 사용설명서 | `cli_decide/doc/CAD분류_사용설명서_20261215.md` |
+| CAD 시험 파일 (공개 49개) · 출처 | `/Volumes/데이터/dataset/캐드/` · `출처.md` · `분류결과_20261215.json` |
+| ezdxf · trimesh · OCP · LibreDWG | https://ezdxf.readthedocs.io/ · https://trimesh.org/ · https://github.com/CadQuery/OCP · https://www.gnu.org/software/libredwg/ |
 
 ---
 
@@ -892,4 +1315,10 @@ Phase 1 (텍스트 문서 분류 — MVP)
 | **STT** | Speech-to-Text. 음성을 텍스트로 전사하는 모델 (Whisper 등) |
 | **임베딩** | 텍스트를 수치 벡터로 변환. 유사한 텍스트끼리 벡터 공간에서 가까움 |
 | **장면 모자이크** | 동영상에서 추출한 장면들을 한 장으로 이어 붙인 이미지 |
+| **DXF / DWG** | AutoCAD 2D 도면 형식. DXF 는 글(텍스트) 형식, DWG 는 바이너리 형식 |
+| **STEP / IGES** | CAD 프로그램 사이에 3D 형상을 주고받는 표준 형식 (ISO 10303 / IGES 5.3). 정확한 곡면(B-rep) 을 담음 |
+| **STL** | 3D 형상을 삼각형으로만 담은 형식 (3D 프린팅용). 이름 말고는 글이 거의 없음 |
+| **표제란 · 블록 속성** | 도면 구석의 도면 번호 · 작성자 · 회사 칸. DXF 에서는 보통 블록 속성(ATTRIB) 값으로 들어 있음 |
+| **메시화** | 곡면 형상을 작은 삼각형으로 나누는 일 (그림을 그리려고 STEP · IGES 에 적용) |
+| **미리보기 그림** | CAD 워커가 만든 PNG. 2D 는 도면 그대로, 3D 는 입체·정면·윗면·오른쪽 4방향 |
 | **C/S/O** | Critical / Secure / Open. 공공기관 정보공개법 기반 3등급 보안 분류 |
