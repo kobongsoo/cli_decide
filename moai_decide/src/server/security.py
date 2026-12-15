@@ -1,0 +1,132 @@
+#----------------------------------------------------------------------
+# moai_decide 서버 보안 검사 — 입력 경로 제한 + API 키 확인
+# - 설치 : 없음 (표준 라이브러리만 사용)
+# - 실행 : from src.server.security import validate_source_path, is_api_key_valid
+# - 설정 : config/settings.yaml 의 SECURITY 섹션
+#     API_KEY            : 비어 있으면 키 검사 안 함. 값이 있으면 요청 헤더 X-API-Key 가 같아야 함
+#     ALLOWED_LOCAL_DIRS : 로컬 파일은 이 폴더 아래만 허용. 빈 목록이면 제한 없음
+#     BLOCK_PRIVATE_URLS : true 면 내부망·localhost 주소(URL)를 막음 (SSRF 방지)
+#     INCLUDE_EXCERPT    : true 면 응답 근거(detail)에 추출 글·대사 일부를 담음
+# - 만든 이유 :
+#     서버가 0.0.0.0 으로 열려 있고 인증이 없어서, 같은 망의 누구나
+#     ① 서버 컴퓨터의 아무 파일 경로나 넣어 분류시키고 (예: /Users/.../.ssh/...)
+#     ② 응답 근거에 담긴 추출 글 200자로 내용을 읽어 가거나
+#     ③ http://192.168.x.x 같은 내부 주소를 서버가 대신 요청하게 만들 수 있었다.
+#----------------------------------------------------------------------
+# 호출 예시
+# ok, message = validate_source_path(path='/etc/passwd', settings=settings)
+# => ok=False, message='허용되지 않은 폴더의 파일입니다: /etc/passwd'
+#----------------------------------------------------------------------
+
+import ipaddress
+import os
+import socket
+import urllib.parse
+from typing import Tuple
+
+
+#------------------------------------------------------------------
+# 호스트 이름이 내부망 · localhost 주소로 풀리는지 확인한다.
+# => DNS 로 실제 IP 를 찾아서, 그중 하나라도 사설·루프백·링크로컬·예약 대역이면 내부 주소로 본다.
+# -in : hostname:str = 'www.youtube.com' 또는 '192.168.0.10'
+# -out: is_private:bool = True 면 내부 주소 (이름을 못 풀어도 안전하게 True)
+# -out: reason:str = 판단 이유 (로그·오류 메시지용)
+#------------------------------------------------------------------
+def is_private_host(hostname:str) -> Tuple[bool, str]:
+    assert hostname, f'hostname is empty'
+
+    # 1) DNS 로 IP 목록 얻기
+    try:
+        address_infos = socket.getaddrinfo(hostname, None)
+    except Exception as e:
+        # 이름을 못 풀면 어차피 다운로드도 안 되지만, 판단 불가이므로 막는 쪽으로
+        return True, f"호스트 이름을 찾을 수 없음: {hostname} ({e})"
+
+    # 2) IP 마다 내부 대역인지 확인
+    for address_info in address_infos:
+        ip_text = address_info[4][0]          # getaddrinfo 결과의 (주소, 포트, ...) 에서 주소만
+        ip_text = ip_text.split("%")[0]       # IPv6 링크로컬의 '%en0' 같은 꼬리 제거
+        ip = ipaddress.ip_address(ip_text)
+
+        is_internal = (
+            ip.is_private          # 10.x, 172.16~31.x, 192.168.x 등 사설 대역
+            or ip.is_loopback      # 127.0.0.1, ::1
+            or ip.is_link_local    # 169.254.x (클라우드 메타데이터 주소 포함)
+            or ip.is_reserved      # 예약 대역
+            or ip.is_multicast     # 멀티캐스트
+            or ip.is_unspecified   # 0.0.0.0
+        )
+        if is_internal:
+            return True, f"내부망 주소로 연결됨: {hostname} → {ip_text}"
+
+    return False, ""
+
+
+#------------------------------------------------------------------
+# 분류 요청의 입력 경로(로컬 파일 또는 URL)가 허용되는지 검사한다.
+# -in : path:str = '/Volumes/데이터/a.pdf' 또는 'https://example.com/a.pdf'
+# -in : settings:dict = settings.yaml 전체 (SECURITY 섹션 사용)
+# -out: ok:bool = True 면 허용
+# -out: message:str = 막은 이유 (허용이면 "")
+#------------------------------------------------------------------
+def validate_source_path(path:str, settings:dict) -> Tuple[bool, str]:
+    assert isinstance(settings, dict), f'settings must be dict'
+
+    if not path or not path.strip():
+        return False, "입력 경로가 비어 있습니다."
+
+    security = settings.get("SECURITY", {})
+    lower_path = path.lower()
+    is_url_path = lower_path.startswith("http://") or lower_path.startswith("https://")
+
+    #==============================================================
+    # 1) URL : 내부망 주소 차단 (BLOCK_PRIVATE_URLS)
+    #   주의 : 공개 주소가 내부 주소로 '리다이렉트' 하는 경우까지는 막지 못한다.
+    #==============================================================
+    if is_url_path:
+        block_private_urls = security.get("BLOCK_PRIVATE_URLS", True)   # 기본값 : 막음
+        if not block_private_urls:
+            return True, ""
+
+        hostname = urllib.parse.urlparse(path).hostname or ""   # 'https://a.com:8080/x' → 'a.com'
+        if not hostname:
+            return False, f"URL 에서 호스트 이름을 찾을 수 없습니다: {path}"
+
+        is_private, reason = is_private_host(hostname)
+        if is_private:
+            return False, f"내부망 · localhost 주소는 허용되지 않습니다 ({reason})"
+        return True, ""
+
+    #==============================================================
+    # 2) 로컬 파일 : 허용 폴더 아래인지 확인 (ALLOWED_LOCAL_DIRS)
+    #   realpath 로 '..' 과 심볼릭 링크를 풀어서 비교한다 (예: /Volumes/데이터/../../etc/passwd 차단)
+    #==============================================================
+    allowed_dirs = security.get("ALLOWED_LOCAL_DIRS", [])   # 빈 목록이면 제한 없음
+    if not allowed_dirs:
+        return True, ""
+
+    real_path = os.path.realpath(path)   # 상대 경로는 서버 실행 폴더 기준으로 풀림
+    for allowed_dir in allowed_dirs:
+        real_allowed_dir = os.path.realpath(allowed_dir)
+        is_same_dir = real_path == real_allowed_dir
+        is_inside_dir = real_path.startswith(real_allowed_dir + os.sep)   # '/a/bc' 가 '/a/b' 로 통과하지 않도록 구분자까지 비교
+        if is_same_dir or is_inside_dir:
+            return True, ""
+
+    return False, f"허용되지 않은 폴더의 파일입니다: {path} (허용 폴더: {', '.join(allowed_dirs)})"
+
+
+#------------------------------------------------------------------
+# 요청 헤더의 API 키가 맞는지 확인한다.
+# -in : given_key:str = 요청 헤더 X-API-Key 값 (없으면 "")
+# -in : settings:dict = settings.yaml 전체 (SECURITY.API_KEY 사용)
+# -out: ok:bool = True 면 통과 (API_KEY 설정이 비어 있으면 항상 True)
+#------------------------------------------------------------------
+def is_api_key_valid(given_key:str, settings:dict) -> bool:
+    expected_key = settings.get("SECURITY", {}).get("API_KEY", "")
+    if not expected_key:
+        return True   # 키를 설정하지 않았으면 검사하지 않음
+
+    # 같은 길이 비교 시간을 일정하게 해서 키를 한 글자씩 맞혀 보는 공격(타이밍 공격)을 막음
+    import hmac
+    return hmac.compare_digest(str(given_key or ""), str(expected_key))

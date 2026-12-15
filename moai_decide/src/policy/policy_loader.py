@@ -1,0 +1,223 @@
+#----------------------------------------------------------------------
+# cso_policy.yaml 로드 모듈
+# - 설치 : pip install PyYAML
+# - 실행 : from src.policy.policy_loader import load_policy
+# - 출처 : /project/Decide/finetune/cso/cso_policy.yaml
+#         cli_decide/doc/design.md 2절 (분류 기준)
+#----------------------------------------------------------------------
+# cso_policy.yaml 구조:
+#   QUESTION: "공공기관 정보공개 규정에 따르면..."
+#   LABELS:
+#     critical:
+#       CODE: "C"
+#       OPTION_TEXT: "Critical: ..."
+#       ITEMS: {"1": "...", "2": "...", ...}
+#     secure:
+#       CODE: "S"
+#       OPTION_TEXT: "Secure: ..."
+#       ITEMS: {"5": "...", "6": "...", ...}
+#     open:
+#       CODE: "O"
+#       OPTION_TEXT: "Open: ..."
+#       ITEMS: {"O": "..."}
+#   RULES: ["경계 판단 규칙 1", "경계 판단 규칙 2", ...]
+#----------------------------------------------------------------------
+
+import os
+from typing import Dict, List, Optional, Tuple
+
+import yaml  # pip install PyYAML
+
+# 전역 변수들 선언
+# ──────────────────────────────────────────────────────────────────────
+# 기본 정책 파일 경로 (settings.yaml의 POLICY.PATH에서 덮어씀)
+DEFAULT_POLICY_PATH = "config/cso_policy.yaml"
+
+# 등급 코드 → 등급 이름 매핑
+CODE_TO_NAME = {"C": "critical", "S": "secure", "O": "open"}
+
+# 등급 이름 → 등급 코드 매핑
+NAME_TO_CODE = {"critical": "C", "secure": "S", "open": "O"}
+
+# 등급 우선순위 (높을수록 높은 등급)
+# C > S > O — 여러 등급 사유가 섞이면 가장 높은 등급을 따름
+GRADE_PRIORITY = {"C": 3, "S": 2, "O": 1}
+
+# [bong][2026-12-09] 등급 이름 → 제9조 호수 '범위' 매핑
+#   => 지금 분류기는 C/S/O 등급만 판정하고, 1~8호 중 정확히 몇 호인지는 판정하지 않는다.
+#   => 예전에는 critical 은 무조건 '3호', secure 는 무조건 '6호' 로 적어서 근거를 지어냈다
+#      (국방 기밀 문서도 '3호 생명·신체·재산', 입찰 문서도 '6호 개인정보' 로 나감).
+#   => 그래서 확인된 정보인 '범위'만 돌려준다.
+GRADE_ITEM_RANGE = {
+    "critical": "1~4",   # 제9조 1~4호 (법령상 비밀, 국가안보·국방·외교, 생명·신체·재산, 재판·수사)
+    "secure": "5~8",     # 제9조 5~8호 (감사·입찰·인사·의사결정, 개인정보, 영업비밀, 부동산 투기)
+    "open": "O",         # 비공개 사유 해당 없음
+}
+
+
+#------------------------------------------------------------------
+# 등급 이름으로 제9조 호수 범위와 근거 한 줄을 만든다.
+# => 세부 호수(몇 호)는 판정하지 않으므로 범위만 적고, 그 사실을 문장에 밝힌다.
+# -in : grade = 'critical' | 'secure' | 'open'
+# -out: item_range:str = '1~4' | '5~8' | 'O' (모르는 등급이면 '')
+# -out: reason:str = 'critical 등급 — 제9조 1~4호 범위 (세부 호수는 판정하지 않음)'
+#------------------------------------------------------------------
+# [bong][2026-12-09] 등급별 한 줄 설명 (응답 근거 detail 에 쓰임) (L3)
+#   => 예전에는 같은 문구가 llm_classifier.py · app.py(이미지) · app.py(동영상) 세 곳에 복사돼 있었다.
+#------------------------------------------------------------------
+GRADE_DESCRIPTIONS = {
+    "critical": "법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보",
+    "secure": "감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보",
+    "open": "위 비공개 사유에 해당하지 않아 공개해도 되는 정보",
+}
+
+
+#------------------------------------------------------------------
+# 등급 설명 + 확률 분포(1% 이상) 문장을 만든다.
+# [bong][2026-12-09] 새로 추가 (L3) => 문서 · 이미지 · 동영상 근거가 같은 형식을 쓰도록
+# -in : grade:str = 'secure'
+# -in : probs:dict = {'critical':0.04, 'secure':0.87, 'open':0.09}
+# -out: detail:str = '감사·입찰계약·... (확률: critical: 4.0%, secure: 87.0%, open: 9.0%)'
+#------------------------------------------------------------------
+def build_grade_detail(grade:str, probs:dict) -> str:
+    detail = GRADE_DESCRIPTIONS.get(grade, "")
+
+    prob_parts:list = []
+    for grade_name, prob in (probs or {}).items():
+        if prob > 0.01:   # 1% 이상인 등급만 표시
+            prob_parts.append(f"{grade_name}: {prob*100:.1f}%")
+
+    if prob_parts:
+        detail += f" (확률: {', '.join(prob_parts)})"
+    return detail
+
+
+#------------------------------------------------------------------
+def build_policy_reason(grade:str):
+    assert grade, f'grade is empty'
+
+    item_range:str = GRADE_ITEM_RANGE.get(grade, "")   # 등급별 호수 범위
+    reason:str = ""
+
+    #-------------------------------------------------------------------
+    if grade == "open":
+        # 공개 : 비공개 사유가 없다는 뜻
+        reason = "open 등급 — 제9조 비공개 사유(1~8호)에 해당하지 않음"
+    #-------------------------------------------------------------------
+    elif item_range:
+        # critical / secure : 범위만 적고, 세부 호수는 판정하지 않았음을 밝힘
+        reason = f"{grade} 등급 — 제9조 {item_range}호 범위 (세부 호수는 판정하지 않음)"
+    #-------------------------------------------------------------------
+    else:
+        # 알 수 없는 등급
+        reason = f"{grade} 등급"
+
+    return item_range, reason
+
+
+#######################################################################################################
+class CsoPolicy:
+    """C/S/O 분류 기준 객체.
+
+    속성:
+      question  : 분류 질문 ("공공기관 정보공개 규정에 따르면...")
+      labels    : 라벨별 정보 dict
+                  {"critical": {"code": "C", "option_text": "...", "items": {...}},
+                   "secure":   {...},
+                   "open":     {...}}
+      rules     : 경계 판단 규칙 목록
+      label_order : 라벨 이름 순서 (프롬프트의 A/B/C 매핑 순서)
+    """
+
+    def __init__(self, policy_dict:dict):
+        # 질문 추출
+        self.question:str = policy_dict.get("QUESTION", "")
+
+        # 라벨 정보 추출
+        self.labels:Dict[str, dict] = {}
+        raw_labels:dict = policy_dict.get("LABELS", {})
+        for name, info in raw_labels.items():
+            self.labels[name] = {
+                "code": info.get("CODE", ""),
+                "option_text": info.get("OPTION_TEXT", ""),
+                "items": info.get("ITEMS", {}),
+            }
+
+        # 경계 판단 규칙
+        self.rules:List[str] = policy_dict.get("RULES", [])
+
+        # [bong][2026-12-08] 개인정보 감지 키워드 (VLM 이미지 분석 후처리용)
+        self.pii_keywords:List[str] = policy_dict.get("PII_KEYWORDS", [])
+
+        # [bong][2026-12-08] 이미지 판단 규칙 (VLM 직접 분류용)
+        self.image_rules:List[str] = policy_dict.get("IMAGE_RULES", [])
+
+        # 라벨 순서: critical, secure, open (A, B, C에 매핑될 순서)
+        self.label_order:List[str] = ["critical", "secure", "open"]
+
+    def get_option_text(self, label_name:str) -> str:
+        """라벨 이름으로 OPTION_TEXT를 반환한다."""
+        return self.labels.get(label_name, {}).get("option_text", "")
+
+    def get_code(self, label_name:str) -> str:
+        """라벨 이름으로 코드(C/S/O)를 반환한다."""
+        return self.labels.get(label_name, {}).get("code", "")
+
+    def get_label_from_code(self, code:str) -> str:
+        """코드로 라벨 이름을 반환한다."""
+        return CODE_TO_NAME.get(code, "unknown")
+
+    def get_items_text(self, label_name:str, item_key:str) -> str:
+        """라벨과 조문 호수로 항목 설명 텍스트를 반환한다."""
+        items = self.labels.get(label_name, {}).get("items", {})
+        return items.get(item_key, "")
+
+
+#------------------------------------------------------------------
+# cso_policy.yaml 파일을 읽어 CsoPolicy 객체를 반환한다.
+# -in : path = 'config/cso_policy.yaml' (yaml 파일 경로)
+# -out: Tuple[CsoPolicy, int] = (정책 객체, 에러코드)
+#        에러코드: 0=성공, 4001=파일 없음, 4002=파싱 실패, 4003=형식 오류
+#----------------------------------------------------------------------
+def load_policy(path:str = DEFAULT_POLICY_PATH) -> Tuple[CsoPolicy, int]:
+    """cso_policy.yaml을 읽어 CsoPolicy 객체를 반환한다."""
+    assert path, "path is empty"
+
+    # 파일 존재 확인
+    if not os.path.exists(path):
+        print(f"[error]load_policy=>파일 없음: {path}")
+        return None, 4001
+
+    # YAML 파싱
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            policy_dict = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        print(f"[error]load_policy=>YAML 파싱 실패: {e}")
+        return None, 4002
+    except Exception as e:
+        print(f"[error]load_policy=>{e}")
+        return None, 4002
+
+    # 필수 키 확인
+    if not isinstance(policy_dict, dict):
+        print(f"[error]load_policy=>형식 오류: dict가 아닙니다")
+        return None, 4003
+
+    # QUESTION, LABELS, RULES 키가 있는지 확인
+    required_keys = {"QUESTION", "LABELS", "RULES"}
+    missing_keys = required_keys - set(policy_dict.keys())
+    if missing_keys:
+        print(f"[error]load_policy=>필수 키 누락: {missing_keys}")
+        return None, 4003
+
+    # LABELS 내부 구조 확인
+    labels = policy_dict.get("LABELS", {})
+    for label_name in ["critical", "secure", "open"]:
+        if label_name not in labels:
+            print(f"[error]load_policy=>LABELS에 '{label_name}' 없음")
+            return None, 4003
+
+    # CsoPolicy 객체 생성
+    policy = CsoPolicy(policy_dict)
+    return policy, 0

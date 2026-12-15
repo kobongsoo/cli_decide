@@ -1,0 +1,33 @@
+#----------------------------------------------------------------------
+# moai_decide 의존성 패키지 목록
+# - 설치 : pip install -r requirements.txt
+# - 출처 : cli_decide/doc/design.md 13장 Phase 0-8
+#----------------------------------------------------------------------
+
+# ── 서버 ──────────────────────────────────────────────
+fastapi>=0.115.0          # 웹 프레임워크 (FastAPI)
+uvicorn>=0.30.0           # ASGI 서버 (FastAPI 실행)
+
+# ── 설정 ─────────────────────────────────────────────
+PyYAML>=6.0               # settings.yaml / cso_policy.yaml 파싱
+
+# ── 데이터 검증 ───────────────────────────────────────
+pydantic>=2.0             # JSON 스키마 검증 (입력/출력)
+
+# ── HTTP 요청 (내부 LLM/VLM 서버 호출) ────────────────
+# requests는 표준 라이브러리 urllib로 대체 가능하지만, 편의를 위해 포함
+requests>=2.31            # HTTP 클라이언트
+
+# ── 문서 파싱 (Struct-DocParse-OCR-rust 연동) ─────────
+# ctypes 래퍼는 별도 설치 불필요 (lib/ 폴더에 이미 포함)
+# subprocess로 sdp CLI를 호출하는 방식도 가능
+
+# ── 동영상 처리 (Phase 3에서 사용) ────────────────────
+# yt-dlp>=2024.0          # YouTube 다운로드
+# opencv-python>=4.8      # 프레임 추출
+# mlx-whisper>=0.4        # STT (Phase 3)
+
+# ── 임베딩 (Phase 5, 옵션) ────────────────────────────
+# sentence-transformers>=3.0  # bge-m3 임베딩
+# chromadb>=0.5              # 벡터 DB
+# faiss-cpu>=1.8             # 벡터 DB (대안)

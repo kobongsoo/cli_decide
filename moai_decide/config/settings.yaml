@@ -1,0 +1,98 @@
+#----------------------------------------------------------------------
+# moai_decide 서버 설정 파일
+# - 실행 : uvicorn src.server.app:app --host 0.0.0.0 --port 9100
+# - 출처 : cli_decide/doc/design.md 12절 (settings.yaml 초안)
+# - 모든 경로·포트·한계값을 여기서 관리한다. 코드에 하드코딩 금지.
+#----------------------------------------------------------------------
+
+# ── 서버 ──────────────────────────────────────────────
+SERVER:
+  HOST: "0.0.0.0"
+  PORT: 9100
+
+# ── AI 모델 서버 주소 ──────────────────────────────────
+MODELS:
+  LLM_BASE_URL: "http://localhost:8082"   # mlx_vlm 서버 (Qwen3.5-4B + C/S/O LoRA)
+  LLM_MODEL: "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit"  # LoRA가 적용된 모델 경로
+  VLM_BASE_URL: "http://localhost:8085"   # Qwen4.0 서버 (이미지·동영상 장면 이해)
+  STT_MODEL: "models/whisper-large-v3-turbo"
+  EMBEDDING_MODEL: "BAAI/bge-m3"
+
+# ── 분류 기준 ─────────────────────────────────────────
+POLICY:
+  PATH: "config/cso_policy.yaml"
+
+# ── 처리 한계값 ────────────────────────────────────────
+LIMITS:
+  MAX_PAGES: 20          # 문서 최대 페이지 수
+  MAX_DOC_CHARS: 1500    # LLM 입력 최대 글자 수 (초과 시 앞부분만)
+  MAX_FRAMES: 12         # 동영상 최대 장면 수
+  MAX_AUDIO_SEC: 1200    # STT 최대 전사 시간 (초)
+  MAX_DOWNLOAD_MB: 500   # URL 다운로드 최대 파일 크기 (MB) — 문서·이미지·동영상 모두 적용 ([bong][2026-12-09] 실제 반영)
+  MIN_DOC_CHARS: 20      # [bong][2026-12-09] 문서에서 뽑은 글이 이보다 짧으면 '글 없음' 오류 (예전 100자 고정 → 짧은 공문까지 거부)
+  MAX_BATCH_SIZE: 100    # [bong][2026-12-09] /classify/batch 한 번에 받을 최대 요청 수
+
+# ── 임베딩 (옵션, 기본 off) ─────────────────────────────
+EMBEDDING:
+  DB_PATH: "data/embedding_db"
+  TOP_K: 3               # 유사 문서 검색 수
+  USE_EMBEDDING: false   # 임베딩 보강 활성화 여부 (기본 off — C/S/O 분류는 문서 내용만으로 가능)
+
+# ── logit_bias ────────────────────────────────────────
+CLASSIFIER:
+  BIAS: 10.0             # 라벨 토큰 logit_bias (Decide/decide_common.py 참조)
+  # [bong][2026-12-09] 20 → 11 : mlx-lm 서버는 11 이하만 허용한다. 예전에는 이 값을 읽지 않고 코드 상수(11)를 썼다.
+  TOP_LOGPROBS: 11       # 서버에 요청할 후보 토큰 수 (mlx-lm 최대 11)
+  # [bong][2026-12-09] THRESHOLD 는 어디에서도 쓰지 않아 주석 처리 (판정은 세 등급 중 확률이 가장 높은 것)
+  # THRESHOLD: 0.5
+
+# ── 다운로드 (YouTube 등) ─────────────────────────────
+DOWNLOAD:
+  VIDEO_FORMAT: "bv*[height<=480][ext=mp4]"
+  AUDIO_FORMAT: "ba[abr<=128][ext=m4a]"
+  TMP_DIR: "/tmp/moai_decide"
+
+# ── 동영상 분류 (Phase 3) ──────────────────────────────
+# [bong][2026-12-08] 동영상 추출은 서버(Python 3.9)가 아니라
+#   Decide/samples/.venv (Python 3.12) 워커 subprocess 가 처리한다.
+#   (cv2/yt-dlp/mlx-whisper 가 3.9 에 없기 때문에)
+VIDEO:
+  WORKER_PYTHON: "/Volumes/데이터/project/Decide/samples/.venv/bin/python"  # 추출 워커 실행 파일
+  WORKER_SCRIPT: "src/worker/video_worker.py"                                # 서버 루트 기준 상대 경로
+  STT_MODEL_PATH: "/Volumes/데이터/project/Decide/models/whisper-large-v3-turbo"  # whisper 모델 (절대 경로)
+  TMP_DIR: "/tmp/moai_decide_video"          # 다운로드·장면·모자이크·JSON 저장 작업 폴더
+  STT_LANGUAGE: "None"                       # STT 언어 (None=자동감지, ko, en)
+  SCENE_INTERVAL_SEC: 1.0                    # 장면 검사 간격(초)
+  SCENE_THRESHOLD: 0.6                       # 장면 전환 기준 유사도 (낮을수록 자주 전환)
+  MIN_FRAMES: 6                              # 최소 장면 수
+  MAX_FRAMES: 12                             # 최대 장면 수 (LIMITS.MAX_FRAMES 와 동기화)
+  NO_SPEECH_THRESHOLD: 0.6                   # STT '말 아님' 임계값 (높을수록 잘 버림)
+  WORKER_TIMEOUT_SEC: 600                    # 워커 subprocess 최대 대기 시간(초)
+  KEEP_WORK_DIR: false                       # [bong][2026-12-09] true 면 분류 후에도 작업 폴더(장면 이미지 등)를 남김 (디버깅용)
+
+DOCPARSER:
+  # [bong][2026-12-08] 볼륨 이름이 중국어(数据)로 잘못 적혀 있던 것 수정 => /Volumes/데이터
+  LIB_DIR: "/Volumes/데이터/project/Struct-DocParse-OCR-rust/dist/struct_docparse-0.7.0-1feb569-macos-arm64/lib"
+  # macOS arm64용 release (v0.7.0)
+  # lib/ 안에 sdp CLI, libstruct_docparse.dylib, libpdfium.dylib, libonnxruntime.dylib, models/OCR
+  # ctypes 래퍼: ../bindings/python/struct_docparse.py
+  # sdp CLI 또는 ctypes 래퍼가 이 위치에서 동작한다.
+
+# ── 보안 ─────────────────────────────────────────────────
+# [bong][2026-12-09] 새로 추가 (src/server/security.py 참고)
+SECURITY:
+  API_KEY: ""                    # 비어 있으면 인증 안 함. 값을 넣으면 요청 헤더 'X-API-Key: <값>' 이 있어야 함 (/health 제외)
+  ALLOWED_LOCAL_DIRS:            # 로컬 파일은 이 폴더 아래만 분류 입력으로 허용 (빈 목록 [] 이면 제한 없음)
+    - "/Volumes/데이터"
+  BLOCK_PRIVATE_URLS: true       # true 면 내부망·localhost URL 을 막음 (서버가 사내 주소를 대신 요청하는 SSRF 방지)
+  INCLUDE_EXCERPT: true          # true 면 응답 근거에 추출 글·대사 앞 200자를 담음 (운영에서는 false 권장)
+
+# ── LLM 분류 서버 점검 ───────────────────────────────────
+# [bong][2026-12-09] 새로 추가 (src/classifier/llm_selfcheck.py 참고)
+#   => 8082 에 C/S/O LoRA 어댑터가 실제로 붙었는지, 정답이 분명한 문장 3개로 확인한다.
+#      (mlx_lm.server 로 띄우면 어댑터가 오류 없이 무시돼 원본 4B 로 판정했다)
+LLM_SELFCHECK:
+  ENABLED: true          # 점검할지
+  MIN_CONFIDENCE: 0.98   # 점검 문장마다 이 확신도 이상으로 맞혀야 통과 (LoRA 0.9998 이상, 원본 4B 는 오답 또는 0.95)
+  BLOCK_ON_FAIL: true    # true 면 점검 실패 동안 문서 분류를 MODEL_ERROR 로 막음 (잘못된 모델로 등급을 매기지 않도록)
+  RECHECK_SEC: 60        # 실패 · 미확인 상태에서 이 초가 지나면 다음 문서 요청 때 다시 점검

@@ -1,0 +1,346 @@
+#----------------------------------------------------------------------
+# LLM C/S/O 분류기 — logits(logprob) 방식으로 3등급 분류
+# - 설치 : pip install requests (또는 표준 라이브러리 urllib만 사용)
+# - 실행 : from src.classifier.llm_classifier import LlmClassifier
+# - 출처 : /project/Decide/decide_common.py + decide_multi.py
+#         cli_decide/doc/design.md 6-1절 (LLM 분류)
+#----------------------------------------------------------------------
+# 분류 방식:
+#   1) cso_policy.yaml의 QUESTION, OPTION_TEXT를 이용해 프롬프트 조립
+#   2) LLM 서버에 max_tokens=1, logprobs=true, top_logprobs=11(settings CLASSIFIER.TOP_LOGPROBS)으로 요청  [bong][2026-12-09] 주석 수정 (L4)
+#   3) 첫 토큰(A/B/C)의 logprob를 확률로 변환
+#   4) 등급 + 확률 + 근거 반환
+#
+# 프롬프트 구조:
+#   시스템: "You are a strict classifier..."
+#   사용자:
+#     Question: {QUESTION}
+#     Options:
+#     A. {critical OPTION_TEXT}
+#     B. {secure OPTION_TEXT}
+#     C. {open OPTION_TEXT}
+#     Input: {문서 텍스트}
+#     Answer with one letter (A/B/C):
+#----------------------------------------------------------------------
+
+import string
+from typing import Dict, List, Optional, Tuple
+
+from src.classifier.logits import (
+    DEFAULT_BASE_URL,
+    DEFAULT_BIAS,
+    TOP_LOGPROBS,
+    FirstToken,
+    Scores,
+    Vocab,
+    build_bias,
+    find_vocab,
+    first_token,
+    label_variants,
+    loaded_model,
+    score,
+)
+from src.policy.policy_loader import CsoPolicy
+# [bong][2026-12-09] 근거 조문을 고정값 대신 등급별 범위로 만들기 위해 추가
+from src.policy.policy_loader import build_policy_reason
+# [bong][2026-12-09] 등급 설명 문장 공통 함수 (L3)
+from src.policy.policy_loader import build_grade_detail
+
+# 전역 변수들 선언
+# ──────────────────────────────────────────────────────────────────────
+# 시스템 프롬프트: "선택지 기호 한 글자로만 답하라"가 핵심
+SYSTEM_PROMPT = (
+    "You are a strict classifier. Read the question, the options and the input, "
+    "then answer with exactly one option letter (for example: A). Do not explain."
+)
+
+# 등급 이름 → 기호 매핑 (A/B/C)
+# 프롬프트의 보기 순서와 동일: A=critical, B=secure, C=open
+GRADE_LETTERS = ["A", "B", "C"]
+
+# 기호 → 등급 이름 매핑
+LETTER_TO_GRADE = dict(zip(GRADE_LETTERS, ["critical", "secure", "open"]))
+
+
+#==============================================================
+# [bong][2026-12-09] '글 → A/B/C logits 분류' 공통 함수 (L3)
+#   => 예전에는 이 로직이 llm_classifier.classify · vlm_classifier.classify_text ·
+#      video_classifier._classify_text 세 곳에 따로 있었고, 서로 달랐다.
+#        - 시스템 프롬프트 : 문서만 LoRA 학습 때 쓴 문장, 이미지·동영상은 다른 짧은 문장
+#        - 글자 수 : 문서 1500(서버에서 자름) / 이미지 1500 고정 / 동영상 1500 고정 (M2 의 원인)
+#        - bias · top_logprobs : 문서만 설정값, 나머지는 10.0 · 코드 상수
+#   => 이제 세 곳 모두 아래 두 함수를 쓴다. 한 곳을 고치면 모두 고쳐진다.
+#==============================================================
+
+#------------------------------------------------------------------
+# 분류할 글을 채팅 메시지(시스템 + 사용자)로 조립한다.
+# -in : policy:CsoPolicy = 정책 (question, option_text, label_order 사용)
+# -in : text:str = 분류할 글
+# -option : max_chars:int = 글을 앞에서부터 이 글자 수까지만 넣음 (0=자르지 않음, default=0)
+# -out: messages:list = [{'role':'system',...}, {'role':'user',...}]
+#------------------------------------------------------------------
+def build_cso_messages(policy:CsoPolicy, text:str, max_chars:int=0) -> List[dict]:
+    assert policy is not None, f'policy is empty'
+
+    # 1) 글 자르기
+    input_text = text
+    if max_chars > 0:
+        input_text = text[:max_chars]
+
+    # 2) 보기 텍스트 조립 (A=critical, B=secure, C=open)
+    options_parts:list = []
+    for letter, grade_name in zip(GRADE_LETTERS, policy.label_order):
+        option_text = policy.get_option_text(grade_name)
+        options_parts.append(f"{letter}. {option_text}")
+    options_str = "\n".join(options_parts)
+
+    # 3) 사용자 메시지 (마지막 줄에 기호를 다시 적어 첫 토큰이 기호가 되도록 유도)
+    user_content = (
+        f"Question: {policy.question}\n\n"
+        f"Options:\n{options_str}\n\n"
+        f"Input:\n{input_text}\n\n"
+        f"Answer with one letter ({'/'.join(GRADE_LETTERS)}):"
+    )
+
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
+
+
+#------------------------------------------------------------------
+# 글을 LLM 에 보내 첫 토큰 logprobs 로 C/S/O 확률을 계산한다.
+# => 실패하면 예외(RuntimeError 등)를 그대로 올린다. 에러코드로 바꾸는 일은 호출자가 한다.
+# -in : policy:CsoPolicy = 정책
+# -in : text:str = 분류할 글
+# -in : base_url:str = 'http://localhost:8082'
+# -in : model:str = LLM 모델 id
+# -in : variants:dict = {'A':['A',' A'], ...} (label_variants 결과)
+# -option : logit_bias:dict = build_bias() 결과 (None 이면 보정 없음)
+# -option : top_logprobs:int = 후보 토큰 수 (default=11)
+# -option : max_chars:int = 글 최대 글자 수 (0=자르지 않음)
+# -option : timeout:float = 요청 제한 시간(초) (default=300)
+# -out: result:dict = {grade, code, letter, confidence, probs, first_token, elapsed_ms, usage, missing}
+#------------------------------------------------------------------
+def run_cso_logits(policy:CsoPolicy, text:str, base_url:str, model:str, variants:Dict[str, List[str]],
+                   logit_bias:Optional[Dict[int, float]]=None, top_logprobs:int=TOP_LOGPROBS,
+                   max_chars:int=0, timeout:float=300.0) -> dict:
+    assert text and text.strip(), f'text is empty'
+    assert model, f'model is empty'
+
+    # 1) 메시지 조립
+    messages = build_cso_messages(policy=policy, text=text, max_chars=max_chars)
+
+    # 2) LLM 서버에 요청 (첫 토큰 logprobs)
+    # => 요청 단계의 실패는 모두 RuntimeError 로 바꿔 올린다.
+    #    호출자(LlmClassifier.classify)가 RuntimeError=5001(서버 요청 실패), 그 외=5002(확률 계산 실패)로 구분하기 위해.
+    #    (서버가 꺼져 있으면 urllib 의 URLError 가 나는데, 이것도 '서버 요청 실패'로 분류돼야 한다)
+    try:
+        result:FirstToken = first_token(
+            base_url, model, messages,
+            logit_bias=logit_bias, timeout=timeout, top_logprobs=top_logprobs,
+        )
+    except RuntimeError:
+        raise
+    except Exception as e:
+        raise RuntimeError(f"LLM 서버 요청 실패 ({base_url}): {e}") from e
+
+    # 3) 후보 토큰 → 라벨(A/B/C) 확률
+    scores:Scores = score(result.top, variants)
+
+    # 4) 가장 높은 기호 → 등급
+    best_letter = scores.best()
+    best_grade = LETTER_TO_GRADE.get(best_letter, "unknown")
+    best_code = policy.get_code(best_grade)
+
+    # 등급별 확률 (등급 이름 → 확률)
+    probs:Dict[str, float] = {}
+    for letter, grade_name in zip(GRADE_LETTERS, policy.label_order):
+        probs[grade_name] = round(scores.probs.get(letter, 0.0), 4)
+
+    # 후보에 없어서 상한값(floor)으로 계산된 등급
+    missing_grades:list = []
+    for letter in scores.missing:
+        missing_grades.append(LETTER_TO_GRADE.get(letter, letter))
+
+    return {
+        "grade": best_grade,                                        # "critical"|"secure"|"open"
+        "code": best_code,                                          # "C"|"S"|"O"
+        "letter": best_letter,                                      # "A"|"B"|"C"
+        "confidence": round(scores.probs.get(best_letter, 0.0), 4),
+        "probs": probs,
+        "first_token": result.token,                                # 서버가 실제로 고른 첫 토큰
+        "elapsed_ms": round(result.elapsed * 1000, 2),
+        "usage": result.usage,
+        "missing": missing_grades,
+    }
+
+
+#######################################################################################################
+class LlmClassifier:
+    """LLM logits 기반 C/S/O 분류기.
+
+    사용법:
+      classifier = LlmClassifier(policy, base_url="http://localhost:8082")
+      result = classifier.classify("문서 텍스트")
+      # result = {"grade": "secure", "code": "S", "probs": {...}, "confidence": 0.87, ...}
+    """
+
+    def __init__(
+        self,
+        policy:CsoPolicy,
+        base_url:str = DEFAULT_BASE_URL,
+        model:Optional[str] = None,
+        bias:float = DEFAULT_BIAS,
+        top_logprobs:int = TOP_LOGPROBS,
+    ):
+        # 정책 객체 저장
+        self.policy = policy
+
+        # 서버 주소 (끝의 / 제거)
+        self.base_url = base_url.rstrip("/")
+
+        # 모델 지정: 없으면 서버에 지금 로드된 모델을 씀
+        if model:
+            self.model = model
+        else:
+            self.model = loaded_model(self.base_url)
+
+        # vocab.json 로드 (logit_bias용)
+        self.vocab = Vocab(find_vocab(self.model))
+
+        # 기호(A/B/C) 변형 토큰 목록 생성
+        # A/B/C는 대소문자 변형을 쓰지 않음 (소문자 'a'는 영어 관사와 겹침)
+        self.variants = {
+            letter: label_variants(letter, cases=False)
+            for letter in GRADE_LETTERS
+        }
+
+        # logit_bias 사전 생성
+        self.bias = build_bias(self.vocab, self.variants, bias)
+
+        # 요청 파라미터
+        self.top_logprobs = top_logprobs
+        self._bias_value = bias
+
+    def build_messages(self, text:str) -> List[dict]:
+        """분류할 텍스트를 채팅 메시지로 조립한다.
+
+        [bong][2026-12-09] 모듈 공통 함수 build_cso_messages() 로 위임 (L3)
+        """
+        return build_cso_messages(policy=self.policy, text=text)
+
+    def classify(self, text:str) -> Tuple[dict, int]:
+        """텍스트를 C/S/O로 분류한다.
+
+        -in : text = 분류할 문서 텍스트
+        -out: Tuple[dict, int] = (분류 결과 dict, 에러코드)
+               에러코드: 0=성공, 5001=서버 요청 실패, 5002=logprob 파싱 실패, 5003=빈 글 ([bong][2026-12-09] 추가)
+
+        분류 결과 dict:
+          {
+            "grade": "critical"|"secure"|"open",
+            "code": "C"|"S"|"O",
+            "letter": "A"|"B"|"C",
+            "confidence": 0.87,
+            "probs": {"critical": 0.04, "secure": 0.87, "open": 0.09},
+            "first_token": "B",
+            "elapsed_ms": 266.6,
+            "usage": {...},
+            "missing": [],  # top-N 에 없어서 상한값으로 계산된 등급 목록
+          }
+        """
+        # [bong][2026-12-09] 빈 글은 assert 대신 에러코드 5003 반환
+        #   => assert 는 서버 요청 하나를 HTTP 500 으로 죽이므로, 호출자가 오류 응답을 만들 수 있게 에러코드로 돌려준다.
+        if not text or not text.strip():
+            print(f"[error]LlmClassifier.classify=>분류할 글이 비어 있습니다")
+            return {}, 5003
+
+        # [bong][2026-12-09] 공통 함수 run_cso_logits() 로 교체 (L3) — 에러코드 구분은 그대로 유지
+        try:
+            classify_result = run_cso_logits(
+                policy=self.policy, text=text,
+                base_url=self.base_url, model=self.model, variants=self.variants,
+                logit_bias=self.bias, top_logprobs=self.top_logprobs,
+            )
+        except RuntimeError as e:
+            print(f"[error]LlmClassifier.classify=>서버 요청 실패: {e}")
+            return {}, 5001
+        except Exception as e:
+            print(f"[error]LlmClassifier.classify=>{e}")
+            return {}, 5002
+
+        return classify_result, 0
+
+    def classify_with_rationale(self, text:str) -> Tuple[dict, int]:
+        """텍스트를 분류하고 근거도 생성한다.
+
+        logits 분류만으로는 상세 근거를 알 수 없으므로,
+        분류 결과에 확률 기반으로 등급별 근거 조문 호수를 매핑한다.
+
+        -out: Tuple[dict, int] = (분류 결과 + 근거 dict, 에러코드)
+        """
+        # 기본 분류 실행
+        result, error = self.classify(text)
+        if error != 0:
+            return {}, error
+
+        # 근거 생성: 확률이 가장 높은 등급의 조문 호수 추출
+        grade = result["grade"]
+        probs = result["probs"]
+
+        # 등급별 확률이 높은 순으로 정렬
+        sorted_grades = sorted(probs.items(), key=lambda x: -x[1])
+
+        # 주 근거: 확률 1위 등급
+        primary_grade = sorted_grades[0][0]
+        primary_confidence = sorted_grades[0][1]
+
+        #==============================================================
+        # [bong][2026-12-09] 조문 호수 고정값(critical=3호, secure=6호) 제거
+        #   => 실제로 몇 호인지 판정하지 않으면서 '3호' '6호' 로 적어 근거를 지어냈다.
+        #   => 확인된 정보인 호수 '범위'(1~4 / 5~8 / O)만 적고, 세부 호수는 판정하지 않았음을 밝힌다.
+        #==============================================================
+        policy_item, primary_reason = build_policy_reason(grade=primary_grade)
+
+        # 근거 텍스트 생성
+        rationale = {
+            "primary_reason": primary_reason,
+            "detail": self._generate_rationale_detail(primary_grade, probs),
+            "policy_item": policy_item,
+            "keywords": self._extract_keywords(text),
+        }
+
+        # 결과에 근거 추가
+        result["rationale"] = rationale
+        return result, 0
+
+    def _generate_rationale_detail(self, grade:str, probs:dict) -> str:
+        """등급과 확률 분포로 근거 상세 텍스트를 생성한다.
+
+        [bong][2026-12-09] 공통 함수 build_grade_detail() 로 위임 (L3)
+        """
+        return build_grade_detail(grade=grade, probs=probs)
+
+    def _extract_keywords(self, text:str) -> List[str]:
+        """텍스트에서 핵심 키워드를 추출한다.
+
+        Phase 1에서는 간단한 키워드 매칭만 사용.
+        Phase 6에서 파인튜닝으로 개선 예정.
+        """
+        # 기본 키워드 목록 (cso_policy.yaml의 조문 내용에서 추출)
+        keyword_list = [
+            "비공개", "비밀", "대외비", "국가안보", "국방", "외교",
+            "수사", "재판", "개인정보", "주민등록번호", "계좌",
+            "영업비밀", "입찰", "감사", "인사", "부동산",
+            "보도자료", "공고", "공개",
+        ]
+
+        found = []
+        text_lower = text.lower()
+        for kw in keyword_list:
+            if kw in text_lower:
+                found.append(kw)
+
+        # 최대 10개만 반환
+        return found[:10]
