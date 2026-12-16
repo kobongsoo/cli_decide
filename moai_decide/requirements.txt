@@ -18,6 +18,9 @@ pydantic>=2.0             # JSON 스키마 검증 (입력/출력)
 # requests는 표준 라이브러리 urllib로 대체 가능하지만, 편의를 위해 포함
 requests>=2.31            # HTTP 클라이언트
 
+# ── 등급 라벨 (MD-002) ─────────────────────────────────
+pikepdf>=9.0              # [bong][2026-12-16] PDF 사본에 XMP 등급 속성 기록 (Office 사본은 표준 zipfile 만 씀)
+
 # ── 문서 파싱 (Struct-DocParse-OCR-rust 연동) ─────────
 # ctypes 래퍼는 별도 설치 불필요 (lib/ 폴더에 이미 포함)
 # subprocess로 sdp CLI를 호출하는 방식도 가능

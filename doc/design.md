@@ -560,6 +560,29 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `POST` | `/classify/batch` | 다건 일괄 분류 |
 | `GET` | `/health` | 서버 상태 확인 |
 | `GET` | `/models` | 로드된 모델 목록 |
+| `GET` | `/results` · `/results/{request_id}` | 저장된 결과 목록 · 하나 조회 |
+| `GET` | `/statistics` | 등급별 · 유형별 통계 |
+| `POST` | `/classify/async` | (2026-12-16, MD-001) 비동기 분류 접수 → 202 + job_id, 끝나면 서명된 콜백 |
+| `GET` | `/jobs` | (MD-001) 작업 목록 (status · doc_id · callback_status · 기간 필터) + 대기열 통계 |
+| `GET` | `/jobs/{job_id}` | (MD-001) 작업 상태 · 결과 (`result` 는 `/classify` 응답과 같은 형식) |
+| `POST` | `/jobs/{job_id}/callback/retry` | (MD-001) 콜백 다시 보내기 |
+| `GET` | `/label/{request_id}` | (2026-12-16, MD-002) 서명된 등급 라벨 묶음 `moai.label/v1` |
+| `GET` | `/label/by-hash/{sha256}` | (MD-002) 본문 sha256 으로 최신 라벨 다시 찾기 (없으면 404 재분류 필요) |
+| `POST` | `/label/verify` | (MD-002) 라벨 묶음 또는 파일 경로(꼬리표 · 사본 속성) 검증 |
+| `POST` | `/label/apply` | (MD-002) 사본에 등급 속성(docx·xlsx·pptx·pdf) 또는 보조 꼬리표(ADS · 사이드카), 원본 불변 |
+| `GET` | `/results?review_status=&review_reason=` | (2026-12-16, MD-003) 검토 대기 목록 (위험한 사유부터) |
+| `POST` | `/results/{request_id}/review` | (MD-003) 담당자 확정 · 등급 변경 (상향 즉시, 하향은 사유 필수 + 승인 대기) |
+| `POST` | `/results/{request_id}/approve` | (MD-003) 하향 변경 승인 · 반려 (요청자 본인 불가) |
+| `GET` | `/results/{request_id}/history` | (MD-003) 검토 이력 |
+| `GET` | `/triage/stats` | (MD-003) 사유별 대기 수 · 표본 점검 오분류율 · C 놓침률 |
+| `GET` | `/taxonomies` | (MD-004) 읽어 둔 고객 분류체계 목록 · 로드 오류 |
+| `GET` | `/taxonomies/{name}` | (MD-004) 분류체계 노드 · 자동 생성 설명 · 단계별 보기 (요청 `options.taxonomy` 를 주면 `/classify` 결과에 `taxonomy_result`) |
+| `GET` | `/policy/business-grades` | (MD-005) 업무 기본등급 매핑 · 경고 · 로드 오류 (요청 `options.business_code` · `dc_id` · `folder_path` → `final_grade = max(업무, 내용)`) |
+| `POST` | `/policy/reload` | (MD-005) 업무 기본등급 매핑 파일 다시 읽기 (오류면 409, 이전 매핑 유지) |
+
+> 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `doc/비동기분류API_사용설명서_20261216.md`.
+> 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `doc/등급라벨_사용설명서_20261216.md`.
+> 트리아지는 `TRIAGE.ENABLED: true`(기본) 면 분류 결과에 `review_status` 등을 붙인다. 규격은 `doc/트리아지검토_사용설명서_20261216.md`, 문턱 근거는 `doc/트리아지_보정_20261216.md`.
 
 ### 8-2. POST /classify 요청·응답 예시
 

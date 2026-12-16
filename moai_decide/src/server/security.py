@@ -7,6 +7,7 @@
 #     ALLOWED_LOCAL_DIRS : 로컬 파일은 이 폴더 아래만 허용. 빈 목록이면 제한 없음
 #     BLOCK_PRIVATE_URLS : true 면 내부망·localhost 주소(URL)를 막음 (SSRF 방지)
 #     INCLUDE_EXCERPT    : true 면 응답 근거(detail)에 추출 글·대사 일부를 담음
+#   [bong][2026-12-16] ASYNC.CALLBACK_ALLOW_HOSTS : 비동기 분류 콜백을 보낼 수 있는 호스트 목록 (is_callback_url_allowed)
 # - 만든 이유 :
 #     서버가 0.0.0.0 으로 열려 있고 인증이 없어서, 같은 망의 누구나
 #     ① 서버 컴퓨터의 아무 파일 경로나 넣어 분류시키고 (예: /Users/.../.ssh/...)
@@ -130,3 +131,70 @@ def is_api_key_valid(given_key:str, settings:dict) -> bool:
     # 같은 길이 비교 시간을 일정하게 해서 키를 한 글자씩 맞혀 보는 공격(타이밍 공격)을 막음
     import hmac
     return hmac.compare_digest(str(given_key or ""), str(expected_key))
+
+
+#------------------------------------------------------------------
+# 비동기 분류 콜백 주소(callback_url)가 허용되는지 검사한다.
+# [bong][2026-12-16] 새로 추가 (MD-001)
+#   => 콜백은 서버가 '남이 알려 준 주소'로 직접 요청을 보내는 것이라 SSRF 통로가 될 수 있다.
+#   => 그래서 BLOCK_PRIVATE_URLS 처럼 '내부망이면 막기'가 아니라,
+#      ASYNC.CALLBACK_ALLOW_HOSTS 에 적힌 호스트만 허용한다 (문서중앙화는 보통 사내 주소라 목록 방식이 맞다).
+#   => 목록이 비어 있으면 모든 콜백을 막는다.
+# -in : callback_url:str = 'https://dms.local/moai/callback'
+# -in : settings:dict = settings.yaml 전체 (ASYNC 섹션 사용)
+# -out: ok:bool = True 면 허용
+# -out: message:str = 막은 이유 (허용이면 "")
+#------------------------------------------------------------------
+def is_callback_url_allowed(callback_url:str, settings:dict) -> Tuple[bool, str]:
+    assert isinstance(settings, dict), f'settings must be dict'
+
+    if not callback_url or not callback_url.strip():
+        return False, "callback_url 이 비어 있습니다."
+
+    # 1) http · https 만 허용 (file:// · ftp:// 등 막음)
+    parsed_url = urllib.parse.urlparse(callback_url.strip())
+    scheme = (parsed_url.scheme or "").lower()
+    if scheme not in ["http", "https"]:
+        return False, f"callback_url 은 http 또는 https 만 허용합니다: {callback_url}"
+
+    # 2) 호스트 이름 꺼내기 ('https://DMS.local:8443/cb' → 'dms.local', urlparse 가 소문자로 바꿔 줌)
+    hostname = parsed_url.hostname or ""
+    if not hostname:
+        return False, f"callback_url 에서 호스트 이름을 찾을 수 없습니다: {callback_url}"
+
+    # 3) 허용 목록 비교 (대소문자 무시, 포트는 보지 않음)
+    allow_hosts = settings.get("ASYNC", {}).get("CALLBACK_ALLOW_HOSTS", []) or []
+    if not allow_hosts:
+        return False, "콜백 허용 호스트(ASYNC.CALLBACK_ALLOW_HOSTS)가 비어 있어 콜백을 보낼 수 없습니다."
+
+    for allow_host in allow_hosts:
+        if str(allow_host).strip().lower() == hostname.lower():
+            return True, ""
+
+    return False, f"허용되지 않은 콜백 호스트입니다: {hostname} (허용: {', '.join(str(host) for host in allow_hosts)})"
+
+
+#------------------------------------------------------------------
+# 출력 폴더(등급 라벨 사본을 쓸 곳)가 허용되는지 검사한다.
+# [bong][2026-12-16] 새로 추가 (MD-002 POST /label/apply)
+#   => 서버가 '파일을 쓰는' 곳이라 읽기와 같은 SECURITY.ALLOWED_LOCAL_DIRS 규칙을 적용한다 (URL 은 안 됨).
+# -in : output_dir:str = '/Volumes/데이터/라벨사본' 또는 'data/label_out'(서버 실행 폴더 기준)
+# -in : settings:dict = settings.yaml 전체
+# -out: ok:bool = True 면 허용
+# -out: message:str = 막은 이유 (허용이면 "")
+#------------------------------------------------------------------
+def is_output_dir_allowed(output_dir:str, settings:dict) -> Tuple[bool, str]:
+    assert isinstance(settings, dict), f'settings must be dict'
+
+    if not output_dir or not output_dir.strip():
+        return False, "출력 폴더가 비어 있습니다."
+
+    lower_dir = output_dir.lower()
+    if lower_dir.startswith("http://") or lower_dir.startswith("https://"):
+        return False, f"출력 폴더는 로컬 경로여야 합니다: {output_dir}"
+
+    # 입력 경로와 같은 규칙(허용 폴더 아래인지, '..' · 링크 풀어서 비교)
+    ok, message = validate_source_path(path=output_dir, settings=settings)
+    if not ok:
+        return False, message.replace("허용되지 않은 폴더의 파일입니다", "허용되지 않은 출력 폴더입니다")
+    return True, ""

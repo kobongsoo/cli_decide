@@ -1,0 +1,4 @@
+# [bong][2026-12-16] 개발 · 평가 도구 전용 의존성 (서버 실행에는 필요 없음)
+# - 설치 : pip install -r requirements-dev.txt
+-r requirements.txt
+openpyxl>=3.1    # tools/taxonomy_eval.py 정답지 xlsx 읽기 (MD-004)

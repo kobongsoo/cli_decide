@@ -58,6 +58,80 @@ CREATE INDEX IF NOT EXISTS idx_status ON classify_results(status);
 CREATE INDEX IF NOT EXISTS idx_label ON classify_results(label);
 """
 
+# [bong][2026-12-16] MD-001 비동기 분류 : 나중에 추가한 컬럼 (기존 DB 는 _init_db 에서 ALTER 로 붙임)
+#   => doc_id : 문서중앙화가 보낸 문서 고유 ID, job_id : 비동기 작업 ID (동기 /classify 결과는 둘 다 NULL)
+# [bong][2026-12-16] MD-002 등급 라벨 : content_sha256(본문 해시) · policy_version(정책 파일 해시) · engine_version(판정 엔진) 추가
+#   => 라벨 묶음은 '분류한 그때'의 정책 · 엔진 값을 담아야 해서 분류 때 함께 저장한다 (나중에 만들면 바뀐 값이 들어감).
+#   => content_sha256 은 로컬 파일 입력만 채움 (URL 입력 · 예전 행은 NULL)
+ADDED_COLUMNS = [
+    ("doc_id", "TEXT"),
+    ("job_id", "TEXT"),
+    ("content_sha256", "TEXT"),
+    ("policy_version", "TEXT"),
+    ("engine_version", "TEXT"),
+    # [bong][2026-12-16] MD-003 트리아지 · 사람 검토
+    #   => review_status : auto_confirmed | needs_review | reviewed | pending_approval (트리아지 전 결과는 NULL)
+    #   => review_reason : 검토로 보낸 이유 (사람이 검토한 뒤에도 남겨 표본 · 사유별 통계에 씀)
+    #   => provisional_grade : 검토 대기 중 잠정 등급 (판정 · 상향 위험 등급 중 높은 쪽)
+    #   => final_grade : 지금 최종 등급 (처음은 판정 등급, 사람이 바꾸면 그 등급)
+    #   => manual_override : 1 이면 사람이 정한 등급 (다시 자동 분류해도 덮어쓰지 않음, US3)
+    #   => pending_grade : 승인을 기다리는 하향 등급
+    ("review_status", "TEXT"),
+    ("review_reason", "TEXT"),
+    ("provisional_grade", "TEXT"),
+    ("final_grade", "TEXT"),
+    ("manual_override", "INTEGER DEFAULT 0"),
+    ("reviewer", "TEXT"),
+    ("reviewed_at", "TEXT"),
+    ("pending_grade", "TEXT"),
+    # [bong][2026-12-16] MD-004 택소노미 판정 결과 JSON (options.taxonomy 가 있을 때만)
+    ("taxonomy_json", "TEXT"),
+    # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade 는 MD-003 컬럼을 같이 씀)
+    ("grade_source", "TEXT"),
+    ("business_default", "TEXT"),
+    ("business_key_json", "TEXT"),
+    ("business_inferred_candidate_json", "TEXT"),
+]
+ADDED_INDEX_SQL = [
+    "CREATE INDEX IF NOT EXISTS idx_doc_id ON classify_results(doc_id)",
+    "CREATE INDEX IF NOT EXISTS idx_job_id ON classify_results(job_id)",
+    "CREATE INDEX IF NOT EXISTS idx_content_sha256 ON classify_results(content_sha256)",   # [bong][2026-12-16] 해시로 라벨 다시 찾기
+    "CREATE INDEX IF NOT EXISTS idx_review_status ON classify_results(review_status)",     # [bong][2026-12-16] 검토 대기 목록
+]
+
+# [bong][2026-12-16] MD-003 : 사람 검토 이력 (모든 검토 행위를 지우지 않고 쌓음, FR-005)
+#   => action : confirm | upgrade | downgrade | request_downgrade | approve | reject | override_kept
+#   => from_grade · to_grade : 행위 전후 최종 등급 (승인 요청은 to_grade 에 요청한 등급)
+CREATE_REVIEW_HISTORY_SQL = """
+CREATE TABLE IF NOT EXISTS review_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    from_grade TEXT,
+    to_grade TEXT,
+    from_status TEXT,
+    to_status TEXT,
+    reason TEXT,
+    actor TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""
+CREATE_REVIEW_HISTORY_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_review_history_request_id ON review_history(request_id)"
+
+# [bong][2026-12-16] GET /results?review_status=needs_review 를 위험한 사유부터 보이게 하는 순서
+#   => 상수 문자열만 쓰므로 SQL 에 그대로 넣어도 안전 (사용자 입력 아님)
+REVIEW_REASON_ORDER_SQL = (
+    "CASE review_reason "
+    "WHEN 'underclass_risk_c' THEN 0 WHEN 'underclass_risk_s' THEN 1 WHEN 'always_review_grade' THEN 2 "
+    "WHEN 'inferred_business_raise' THEN 3 "   # [bong][2026-12-16] MD-005
+    "WHEN 'low_confidence' THEN 4 WHEN 'low_margin' THEN 5 WHEN 'sample_audit' THEN 6 ELSE 7 END"
+)
+
+# 검토 상태가 바뀌는 사이 다른 요청이 먼저 바꿨을 때 (update_review 가 돌려주는 값)
+REVIEW_UPDATE_OK = 0
+REVIEW_UPDATE_CONFLICT = 1009
+REVIEW_UPDATE_ERROR = 1010
+
 
 #######################################################################################################
 # ResultStore 클래스 — SQLite 기반 결과 저장소
@@ -105,15 +179,52 @@ class ResultStore:
         for index_stmt in index_statements:
             cursor.execute(index_stmt)
 
+        #==============================================================
+        # [bong][2026-12-16] MD-001 : doc_id · job_id 컬럼이 없으면 추가 (기존 DB 자동 마이그레이션)
+        #   => 기존 행은 두 컬럼이 NULL 로 남아 예전 조회 결과와 똑같이 동작한다.
+        #==============================================================
+        self._add_missing_columns(cursor=cursor)
+
+        # [bong][2026-12-16] MD-003 : 검토 이력 테이블
+        cursor.execute(CREATE_REVIEW_HISTORY_SQL)
+        cursor.execute(CREATE_REVIEW_HISTORY_INDEX_SQL)
+
         conn.commit()
         conn.close()
 
         print(f"*ResultStore=>DB 초기화 완료: {self.db_path}")
 
     #######################################################################################################
+    # _add_missing_columns — 나중에 추가한 컬럼(doc_id · job_id)이 없으면 ALTER TABLE 로 붙인다
+    # [bong][2026-12-16] 새로 추가 (MD-001)
+    # -in : cursor = 열린 sqlite3 커서 (commit 은 부르는 쪽이 함)
+    #######################################################################################################
+    def _add_missing_columns(self, cursor):
+        # 1) 지금 테이블에 있는 컬럼 이름 목록
+        cursor.execute("PRAGMA table_info(classify_results)")
+        existing_columns:list = []
+        for column_row in cursor.fetchall():
+            existing_columns.append(column_row[1])   # table_info 결과 (cid, name, type, ...) 에서 name 만
+
+        # 2) 없는 컬럼만 추가 (컬럼 이름 · 형식은 위 상수라 f-string 으로 넣어도 안전 — 사용자 입력 아님)
+        for column_name, column_type in ADDED_COLUMNS:
+            if column_name not in existing_columns:
+                cursor.execute(f"ALTER TABLE classify_results ADD COLUMN {column_name} {column_type}")
+                print(f"*ResultStore=>컬럼 추가: {column_name}")
+
+        # 3) 새 컬럼 인덱스
+        for index_sql in ADDED_INDEX_SQL:
+            cursor.execute(index_sql)
+
+    #######################################################################################################
     # save_result — 분류 결과 저장
     #######################################################################################################
-    def save_result(self, response_dict:dict, batch_id:Optional[str] = None) -> int:
+    # [bong][2026-12-16] doc_id · job_id 인자 추가 (MD-001 비동기 분류에서 넘김, 기본 None 이라 기존 호출 그대로)
+    # [bong][2026-12-16] content_sha256 · policy_version · engine_version 인자 추가 (MD-002 등급 라벨)
+    def save_result(self, response_dict:dict, batch_id:Optional[str] = None,
+                    doc_id:Optional[str] = None, job_id:Optional[str] = None,
+                    content_sha256:Optional[str] = None, policy_version:Optional[str] = None,
+                    engine_version:Optional[str] = None, review:Optional[dict] = None) -> int:
         """
         분류 결과를 DB에 저장한다.
 
@@ -136,6 +247,14 @@ class ResultStore:
                  "timestamp": "2026-12-08T10:30:00Z"
              }
         -option : batch_id:Optional[str] = 배치 식별자 (기본값: None)
+        -option : doc_id:Optional[str] = 문서중앙화 문서 ID (비동기 요청만, 기본값: None)
+        -option : job_id:Optional[str] = 비동기 작업 ID (비동기 요청만, 기본값: None)
+        -option : content_sha256:Optional[str] = 입력 파일 본문 sha256 16진수 64자 (로컬 파일만, 기본값: None)
+        -option : policy_version:Optional[str] = 분류 기준 파일 해시 'sha256:…' (기본값: None)
+        -option : engine_version:Optional[str] = 판정 엔진 'moai_decide 0.1.0 / llm=… / vlm=…' (기본값: None)
+        -option : review:Optional[dict] = 트리아지 결과 (MD-003, 기본값: None → 검토 컬럼 NULL)
+             {"review_status":"needs_review", "review_reason":"low_confidence", "provisional_grade":"S",
+              "final_grade":"S", "manual_override":False, "reviewer":None, "reviewed_at":None}
         -out: int = 저장된 레코드의 id (실패 시 -1)
         """
         try:
@@ -183,19 +302,56 @@ class ResultStore:
             elapsed_ms = response_dict.get("elapsed_ms", 0)
             created_at = response_dict.get("timestamp", datetime.now().isoformat())
 
+            # [bong][2026-12-16] MD-004 : 택소노미 판정 결과 (없으면 NULL)
+            taxonomy_json = None
+            if result and result.get("taxonomy_result"):
+                taxonomy_json = json.dumps(result["taxonomy_result"], ensure_ascii=False)
+
+            # [bong][2026-12-16] MD-003 : 검토 컬럼 값 (없으면 NULL, manual_override 는 0)
+            if review is None:
+                review = {}
+            manual_override_value = 0
+            if review.get("manual_override"):
+                manual_override_value = 1
+
+            # [bong][2026-12-16] MD-005 : 업무 기본등급 칸은 응답 result 에서 읽음
+            #   => 트리아지가 꺼져 review 가 없어도 최종 등급(final_grade)은 저장
+            final_grade_value = review.get("final_grade")
+            grade_source_value = None
+            business_default_value = None
+            business_key_json = None
+            business_candidate_json = None
+            if result:
+                if final_grade_value is None:
+                    final_grade_value = result.get("final_grade")
+                grade_source_value = result.get("grade_source")
+                business_default_value = result.get("business_default")
+                if result.get("business_key"):
+                    business_key_json = json.dumps(result["business_key"], ensure_ascii=False)
+                if result.get("business_inferred_candidate"):
+                    business_candidate_json = json.dumps(result["business_inferred_candidate"], ensure_ascii=False)
+
             # INSERT 쿼리 실행
+            # [bong][2026-12-16] doc_id · job_id 컬럼 추가 (MD-001), 검토 컬럼 추가 (MD-003)
             insert_sql = """
             INSERT INTO classify_results (
                 request_id, batch_id, source_type, input_path, status,
                 label, code, confidence, probs_json, rationale_json, processing_json,
-                error_code, error_message, elapsed_ms, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                error_code, error_message, elapsed_ms, created_at, doc_id, job_id,
+                content_sha256, policy_version, engine_version,
+                review_status, review_reason, provisional_grade, final_grade, manual_override, reviewer, reviewed_at,
+                taxonomy_json, grade_source, business_default, business_key_json, business_inferred_candidate_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
 
             cursor.execute(insert_sql, (
                 request_id, batch_id, source_type, input_path, status,
                 label, code, confidence, probs_json, rationale_json, processing_json,
-                error_code, error_message, elapsed_ms, created_at
+                error_code, error_message, elapsed_ms, created_at, doc_id, job_id,
+                content_sha256, policy_version, engine_version,
+                review.get("review_status"), review.get("review_reason"), review.get("provisional_grade"),
+                final_grade_value, manual_override_value, review.get("reviewer"), review.get("reviewed_at"),
+                taxonomy_json, grade_source_value, business_default_value, business_key_json, business_candidate_json,
             ))
 
             conn.commit()
@@ -267,6 +423,12 @@ class ResultStore:
             result_dict.pop("rationale_json", None)
             result_dict.pop("processing_json", None)
 
+            # [bong][2026-12-16] MD-004 : 택소노미 결과 JSON → dict ('taxonomy_result')
+            taxonomy_text = result_dict.pop("taxonomy_json", None)
+            result_dict["taxonomy_result"] = json.loads(taxonomy_text) if taxonomy_text else None
+
+            _decode_business_columns(result_dict)   # [bong][2026-12-16] MD-005
+
             return result_dict
 
         except Exception as e:
@@ -276,12 +438,17 @@ class ResultStore:
     #######################################################################################################
     # list_results — 전체 결과 목록 조회 (페이지네이션)
     #######################################################################################################
-    def list_results(self, limit:int = 100, offset:int = 0) -> list[dict]:
+    # [bong][2026-12-16] review_status · review_reason 필터 추가 (MD-003 검토 대기 목록)
+    #   => 검토 상태로 거르면 위험한 사유(C 과소 분류 위험)부터, 같은 사유 안에서는 오래된 것부터 (먼저 온 것 먼저 검토)
+    def list_results(self, limit:int = 100, offset:int = 0,
+                     review_status:str = "", review_reason:str = "") -> list[dict]:
         """
         전체 결과 목록을 조회한다. (페이지네이션)
 
         -option : limit:int = 조회할 최대 개수 (기본값: 100)
         -option : offset:int = 건너뛸 레코드 수 (기본값: 0)
+        -option : review_status:str = 'needs_review' 등 (빈 값이면 거르지 않음)
+        -option : review_reason:str = 'underclass_risk_c' 등 (빈 값이면 거르지 않음)
         -out: list[dict] = 결과 목록. 각 항목은 get_result()와 동일한 형식.
         """
         try:
@@ -289,8 +456,13 @@ class ResultStore:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
 
-            select_sql = "SELECT * FROM classify_results ORDER BY created_at DESC LIMIT ? OFFSET ?"
-            cursor.execute(select_sql, (limit, offset))
+            where_sql, where_values = self._review_where(review_status=review_status, review_reason=review_reason)
+            if where_sql:
+                order_sql = f"{REVIEW_REASON_ORDER_SQL}, created_at ASC, id ASC"
+            else:
+                order_sql = "created_at DESC"
+            select_sql = f"SELECT * FROM classify_results {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"
+            cursor.execute(select_sql, tuple(where_values) + (limit, offset))
 
             rows = cursor.fetchall()
             conn.close()
@@ -312,6 +484,12 @@ class ResultStore:
                 result_dict.pop("rationale_json", None)
                 result_dict.pop("processing_json", None)
 
+                # [bong][2026-12-16] MD-004 : 택소노미 결과 JSON → dict
+                taxonomy_text = result_dict.pop("taxonomy_json", None)
+                result_dict["taxonomy_result"] = json.loads(taxonomy_text) if taxonomy_text else None
+
+                _decode_business_columns(result_dict)   # [bong][2026-12-16] MD-005
+
                 results.append(result_dict)
 
             return results
@@ -321,21 +499,314 @@ class ResultStore:
             return []
 
     #######################################################################################################
+    # find_by_hash — 본문 sha256 으로 성공한 분류 결과를 찾는다 (doc_id 마다 최신 1건, 최신 순)
+    # [bong][2026-12-16] 새로 추가 (MD-002 GET /label/by-hash)
+    #   => 같은 본문을 여러 문서(doc_id)가 공유할 수 있어(복사본) 목록으로 돌려주고, 가장 최근 판정을 맨 앞에 둔다.
+    #   => doc_id 가 없는 결과(동기 /classify)는 doc_id=None 한 묶음으로 본다.
+    # -in : content_sha256:str = 'a3f5…' (16진수 64자, 소문자)
+    # -out: results:list = get_result() 와 같은 모양의 dict 목록 (없으면 [])
+    #######################################################################################################
+    def find_by_hash(self, content_sha256:str) -> list:
+        assert content_sha256, f'content_sha256 is empty'
+
+        results:list = []
+        seen_doc_ids:list = []   # 이미 담은 doc_id (doc_id 마다 최신 1건만)
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT request_id, doc_id FROM classify_results "
+                "WHERE content_sha256 = ? AND status = 'success' ORDER BY created_at DESC, id DESC",
+                (content_sha256,),
+            ).fetchall()
+            conn.close()
+
+            for row in rows:
+                if row["doc_id"] in seen_doc_ids:
+                    continue   # 이 문서의 더 최근 결과를 이미 담음
+                seen_doc_ids.append(row["doc_id"])
+                result_dict = self.get_result(row["request_id"])
+                if result_dict is not None:
+                    results.append(result_dict)
+        except Exception as e:
+            print(f"[error]ResultStore.find_by_hash=>{e}")
+        return results
+
+    #######################################################################################################
     # count_results — 저장된 전체 결과 수
     # [bong][2026-12-09] 새로 추가 => GET /results 의 total 을 전체 건수로 돌려주기 위해
     # -out: count:int = 전체 결과 수 (실패하면 0)
     #######################################################################################################
-    def count_results(self) -> int:
+    # [bong][2026-12-16] review_status · review_reason 필터 추가 (MD-003) — list_results 와 같은 조건으로 셈
+    def count_results(self, review_status:str = "", review_reason:str = "") -> int:
         count:int = 0
         try:
             conn = sqlite3.connect(self.db_path)
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM classify_results")   # 전체 행 수
+            where_sql, where_values = self._review_where(review_status=review_status, review_reason=review_reason)
+            cursor.execute(f"SELECT COUNT(*) FROM classify_results {where_sql}", tuple(where_values))   # 조건에 맞는 행 수
             count = cursor.fetchone()[0]
             conn.close()
         except Exception as e:
             print(f"[error]ResultStore.count_results=>{e}")
         return count
+
+    #######################################################################################################
+    # _review_where — 검토 상태 · 사유 필터를 WHERE 절과 바인딩 값으로 만든다
+    # [bong][2026-12-16] 새로 추가 (MD-003)
+    # -out: where_sql:str = '' 또는 'WHERE review_status = ? AND review_reason = ?'
+    # -out: where_values:list = ['needs_review', ...] (값은 ? 바인딩 — SQL 인젝션 방지)
+    #######################################################################################################
+    def _review_where(self, review_status:str = "", review_reason:str = ""):
+        conditions:list = []
+        where_values:list = []
+        if review_status:
+            conditions.append("review_status = ?")
+            where_values.append(review_status)
+        if review_reason:
+            conditions.append("review_reason = ?")
+            where_values.append(review_reason)
+        if not conditions:
+            return "", []
+        return "WHERE " + " AND ".join(conditions), where_values
+
+    #######################################################################################################
+    # update_review — 검토 상태를 바꾸고 이력을 한 트랜잭션으로 남긴다
+    # [bong][2026-12-16] 새로 추가 (MD-003 POST /results/{id}/review · /approve)
+    #   => 읽은 뒤 다른 요청이 먼저 바꿨으면 바꾸지 않는다 (WHERE review_status IS ? 로 지금 상태를 함께 확인).
+    # -in : request_id:str = 결과 요청 ID
+    # -in : expected_status:str|None = 읽었을 때의 review_status (다르면 충돌)
+    # -in : plan:dict = triage.validate_review_action() 결과
+    #       {"history_action", "new_status", "final_grade", "pending_grade", "manual_override"}
+    # -in : actor:str = 검토자 · 승인자
+    # -in : from_grade:str = 행위 전 최종 등급
+    # -option : reason:str = 사유
+    # -option : set_reviewer:bool = True 면 reviewer · reviewed_at 를 이 사람 · 지금으로 (default=True)
+    # -out: history_id:int = 새 이력 id (실패면 -1)
+    # -out: error:int = 0 성공, 1009 충돌(다른 요청이 먼저 바꿈), 1010 DB 오류
+    #######################################################################################################
+    def update_review(self, request_id:str, expected_status, plan:dict, actor:str, from_grade:str,
+                      reason:str = "", set_reviewer:bool = True):
+        assert request_id, f'request_id is empty'
+        assert actor, f'actor is empty'
+        assert plan, f'plan is empty'
+
+        now_text = datetime.now().astimezone().isoformat()
+        manual_override_value = 0
+        if plan.get("manual_override"):
+            manual_override_value = 1
+
+        # 승인 요청이면 이력의 to_grade = 요청한 하향 등급, 그 밖에는 바뀐 최종 등급
+        to_grade = plan.get("final_grade")
+        if plan.get("pending_grade"):
+            to_grade = plan["pending_grade"]
+
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn.execute("BEGIN IMMEDIATE")   # 쓰기 잠금을 먼저 잡아 두 검토가 엇갈리지 않게
+
+            # 1) 지금 상태가 읽었을 때와 같을 때만 바꿈 (IS : NULL 끼리도 같다고 봄)
+            if set_reviewer:
+                update_sql = ("UPDATE classify_results SET review_status = ?, final_grade = ?, pending_grade = ?, "
+                              "manual_override = ?, reviewer = ?, reviewed_at = ?, provisional_grade = NULL "
+                              "WHERE request_id = ? AND review_status IS ?")
+                update_values = (plan["new_status"], plan["final_grade"], plan.get("pending_grade"),
+                                 manual_override_value, actor, now_text, request_id, expected_status)
+            else:
+                update_sql = ("UPDATE classify_results SET review_status = ?, final_grade = ?, pending_grade = ?, "
+                              "manual_override = ? WHERE request_id = ? AND review_status IS ?")
+                update_values = (plan["new_status"], plan["final_grade"], plan.get("pending_grade"),
+                                 manual_override_value, request_id, expected_status)
+            cursor = conn.execute(update_sql, update_values)
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return -1, REVIEW_UPDATE_CONFLICT
+
+            # 2) 이력
+            history_cursor = conn.execute(
+                "INSERT INTO review_history (request_id, action, from_grade, to_grade, from_status, to_status, "
+                "reason, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (request_id, plan["history_action"], from_grade, to_grade, expected_status, plan["new_status"],
+                 reason, actor, now_text),
+            )
+            history_id = history_cursor.lastrowid
+            conn.commit()
+            return history_id, REVIEW_UPDATE_OK
+
+        except Exception as e:
+            print(f"[error]ResultStore.update_review=>{e}")
+            if conn is not None:
+                conn.rollback()
+            return -1, REVIEW_UPDATE_ERROR
+        finally:
+            if conn is not None:
+                conn.close()
+
+    #######################################################################################################
+    # add_review_history — 이력 한 줄만 남긴다 (상태 변경 없이, 예 : 사람 확정 유지 override_kept)
+    # [bong][2026-12-16] 새로 추가 (MD-003)
+    # -out: history_id:int = 새 이력 id (실패면 -1)
+    #######################################################################################################
+    def add_review_history(self, request_id:str, action:str, actor:str, from_grade=None, to_grade=None,
+                           from_status=None, to_status=None, reason:str = "") -> int:
+        assert request_id, f'request_id is empty'
+        try:
+            now_text = datetime.now().astimezone().isoformat()
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            cursor = conn.execute(
+                "INSERT INTO review_history (request_id, action, from_grade, to_grade, from_status, to_status, "
+                "reason, actor, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (request_id, action, from_grade, to_grade, from_status, to_status, reason, actor, now_text),
+            )
+            history_id = cursor.lastrowid
+            conn.commit()
+            conn.close()
+            return history_id
+        except Exception as e:
+            print(f"[error]ResultStore.add_review_history=>{e}")
+            return -1
+
+    #######################################################################################################
+    # list_review_history — 결과 하나의 검토 이력 (오래된 것부터)
+    # [bong][2026-12-16] 새로 추가 (MD-003)
+    #######################################################################################################
+    def list_review_history(self, request_id:str) -> list:
+        history:list = []
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM review_history WHERE request_id = ? ORDER BY id ASC",
+                                (request_id,)).fetchall()
+            conn.close()
+            for row in rows:
+                history.append(dict(row))
+        except Exception as e:
+            print(f"[error]ResultStore.list_review_history=>{e}")
+        return history
+
+    #######################################################################################################
+    # find_manual_override — 같은 문서의 가장 최근 '사람이 정한 등급' 결과를 찾는다 (US3)
+    # [bong][2026-12-16] 새로 추가 (MD-003)
+    #   => 같은 문서 = doc_id 가 같음 (문서중앙화 문서 ID). doc_id 가 없으면 본문 sha256 이 같음.
+    #   => 승인 대기(pending_approval)도 이미 사람이 한 번 확정한 등급(manual_override=1)이 있으면 그 값을 씀.
+    # -option : doc_id:str = 'DOC-123'
+    # -option : content_sha256:str = 'a3f5…'
+    # -out: result:dict|None = get_result() 와 같은 모양 (없으면 None)
+    #######################################################################################################
+    def find_manual_override(self, doc_id:Optional[str] = None, content_sha256:Optional[str] = None) -> Optional[dict]:
+        if doc_id:
+            where_sql = "doc_id = ?"
+            where_value = doc_id
+        elif content_sha256:
+            where_sql = "content_sha256 = ?"
+            where_value = content_sha256
+        else:
+            return None
+
+        try:
+            conn = sqlite3.connect(self.db_path)
+            row = conn.execute(
+                f"SELECT request_id FROM classify_results WHERE {where_sql} AND manual_override = 1 "
+                "AND final_grade IS NOT NULL ORDER BY reviewed_at DESC, id DESC LIMIT 1",
+                (where_value,),
+            ).fetchone()
+            conn.close()
+            if row is None:
+                return None
+            return self.get_result(row[0])
+        except Exception as e:
+            print(f"[error]ResultStore.find_manual_override=>{e}")
+            return None
+
+    #######################################################################################################
+    # get_triage_stats — 트리아지 통계 (GET /triage/stats)
+    # [bong][2026-12-16] 새로 추가 (MD-003 US4)
+    # -out: stats:dict = {
+    #     "by_status": {"auto_confirmed": 950, "needs_review": 40, ...},
+    #     "pending_by_reason": {"underclass_risk_c": 12, ...},          # 지금 needs_review 인 것만
+    #     "pending_approval": 3,
+    #     "review_rate_excluding_sample": 0.04,                          # (표본 아닌 검토 대상) / 트리아지한 전체
+    #     "sample_audit": {"total": 50, "reviewed": 30, "by_grade": {"C": {"reviewed":10, "changed":1, "error_rate":0.1}, ...},
+    #                      "c_missed": 1, "c_miss_rate": 0.0333}
+    #   }
+    #######################################################################################################
+    def get_triage_stats(self) -> dict:
+        stats:dict = {}
+        try:
+            conn = sqlite3.connect(self.db_path)
+
+            # 1) 상태별 건수 (트리아지한 성공 결과만)
+            by_status:dict = {}
+            for status_value, count in conn.execute(
+                    "SELECT review_status, COUNT(*) FROM classify_results "
+                    "WHERE status = 'success' AND review_status IS NOT NULL GROUP BY review_status").fetchall():
+                by_status[status_value] = count
+            triaged_total = sum(by_status.values())
+
+            # 2) 지금 검토 대기의 사유별 건수
+            pending_by_reason:dict = {}
+            for reason_value, count in conn.execute(
+                    "SELECT review_reason, COUNT(*) FROM classify_results "
+                    "WHERE review_status = 'needs_review' GROUP BY review_reason").fetchall():
+                pending_by_reason[reason_value] = count
+
+            # 3) 검토로 보낸 비율 (표본 · 사람 확정 유지 제외, 이미 검토한 것도 포함 — 트리아지 당시 기준)
+            routed_count = conn.execute(
+                "SELECT COUNT(*) FROM classify_results WHERE status = 'success' AND review_status IS NOT NULL "
+                "AND review_reason IS NOT NULL AND review_reason NOT IN ('sample_audit', 'manual_override_kept')"
+            ).fetchone()[0]
+            review_rate = 0.0
+            if triaged_total:
+                review_rate = routed_count / triaged_total
+
+            # 4) 표본 점검 결과 : 판정(code)과 사람이 정한 최종 등급(final_grade) 비교
+            sample_total = conn.execute(
+                "SELECT COUNT(*) FROM classify_results WHERE review_reason = 'sample_audit'").fetchone()[0]
+            sample_rows = conn.execute(
+                "SELECT code, final_grade FROM classify_results "
+                "WHERE review_reason = 'sample_audit' AND review_status = 'reviewed' AND manual_override = 1"
+            ).fetchall()
+            conn.close()
+
+            by_grade:dict = {}
+            c_truth_count:int = 0
+            c_missed_count:int = 0
+            for judged_code, final_grade in sample_rows:
+                grade_stats = by_grade.setdefault(judged_code, {"reviewed": 0, "changed": 0, "error_rate": 0.0})
+                grade_stats["reviewed"] += 1
+                if final_grade != judged_code:
+                    grade_stats["changed"] += 1
+                # C 놓침 : 사람이 C 로 정했는데 판정은 S·O 였음
+                if final_grade == "C":
+                    c_truth_count += 1
+                    if judged_code != "C":
+                        c_missed_count += 1
+            for grade_stats in by_grade.values():
+                grade_stats["error_rate"] = round(grade_stats["changed"] / grade_stats["reviewed"], 4)
+
+            c_miss_rate = 0.0
+            if c_truth_count:
+                c_miss_rate = round(c_missed_count / c_truth_count, 4)
+
+            stats = {
+                "triaged_total": triaged_total,
+                "by_status": by_status,
+                "pending_by_reason": pending_by_reason,
+                "pending_approval": by_status.get("pending_approval", 0),
+                "review_rate_excluding_sample": round(review_rate, 4),
+                "sample_audit": {
+                    "total": sample_total,
+                    "reviewed": len(sample_rows),
+                    "by_grade": by_grade,
+                    "c_truth": c_truth_count,
+                    "c_missed": c_missed_count,
+                    "c_miss_rate": c_miss_rate,
+                },
+            }
+        except Exception as e:
+            print(f"[error]ResultStore.get_triage_stats=>{e}")
+        return stats
 
     #######################################################################################################
     # get_statistics — 통계 조회
@@ -388,6 +859,13 @@ class ResultStore:
             cursor.execute("SELECT AVG(elapsed_ms) FROM classify_results")
             avg_elapsed = cursor.fetchone()[0] or 0.0
 
+            # [bong][2026-12-16] MD-005 : 최종 등급 출처별 건수 · AI 추정 업무로 올라가 검토로 간 건수
+            #   => 잘못된 매핑이 전체를 올리거나 AI 추정이 검토 목록을 채우는지 감시 (plan 위험과 대책)
+            cursor.execute("SELECT grade_source, COUNT(*) FROM classify_results WHERE status = 'success' AND grade_source IS NOT NULL GROUP BY grade_source")
+            grade_source_counts = dict(cursor.fetchall())
+            cursor.execute("SELECT COUNT(*) FROM classify_results WHERE review_reason = ?", ("inferred_business_raise",))
+            inferred_raise_count = cursor.fetchone()[0]
+
             conn.close()
 
             statistics = {
@@ -396,7 +874,9 @@ class ResultStore:
                 "failed": failed,
                 "by_label": label_counts,
                 "by_source_type": source_type_counts,
-                "avg_elapsed_ms": round(avg_elapsed, 2)
+                "avg_elapsed_ms": round(avg_elapsed, 2),
+                "by_grade_source": grade_source_counts,              # [bong][2026-12-16] MD-005
+                "inferred_business_raise": inferred_raise_count,     # [bong][2026-12-16] MD-005
             }
 
             return statistics
@@ -404,6 +884,19 @@ class ResultStore:
         except Exception as e:
             print(f"[error]ResultStore.get_statistics=>{e}")
             return {}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-005 : 업무 기본등급 JSON 컬럼 → dict (조회 결과 하나를 제자리에서 바꿈)
+#------------------------------------------------------------------
+def _decode_business_columns(result_dict:dict):
+    key_text = result_dict.pop("business_key_json", None)
+    result_dict["business_key"] = json.loads(key_text) if key_text else None
+    candidate_text = result_dict.pop("business_inferred_candidate_json", None)
+    result_dict["business_inferred_candidate"] = json.loads(candidate_text) if candidate_text else None
+    # 사람이 등급을 정한 결과(MD-003 manual_override)는 출처가 사람
+    if result_dict.get("manual_override"):
+        result_dict["grade_source"] = "manual"
 
 
 #######################################################################################################

@@ -466,6 +466,7 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
             "used": used_sources,
             "format": file_format,
             "kind": kind,
+            "material_text": llm_text,   # [bong][2026-12-16] MD-004 택소노미 판정에 같은 글을 다시 씀 (추출 1회)
         }
         return outcome, "", ""
 

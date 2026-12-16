@@ -47,8 +47,8 @@ CLASSIFIER:
   BIAS: 10.0             # 라벨 토큰 logit_bias (Decide/decide_common.py 참조)
   # [bong][2026-12-09] 20 → 11 : mlx-lm 서버는 11 이하만 허용한다. 예전에는 이 값을 읽지 않고 코드 상수(11)를 썼다.
   TOP_LOGPROBS: 11       # 서버에 요청할 후보 토큰 수 (mlx-lm 최대 11)
-  # [bong][2026-12-09] THRESHOLD 는 어디에서도 쓰지 않아 주석 처리 (판정은 세 등급 중 확률이 가장 높은 것)
-  # THRESHOLD: 0.5
+  # [bong][2026-12-09] THRESHOLD 는 어디에서도 쓰지 않아 지움 (판정은 세 등급 중 확률이 가장 높은 것)
+  # [bong][2026-12-16] 확률 문턱은 아래 TRIAGE 섹션으로 옮김 (판정은 그대로, 사람 검토로 보낼지만 정함)
 
 # ── 다운로드 (YouTube 등) ─────────────────────────────
 DOWNLOAD:
@@ -129,3 +129,94 @@ CAD:
   RENDER_DPI: 120                            # 미리보기 해상도 (10인치 그림 → 1200px)
   MAX_RENDER_FACES: 60000                    # 3D 그림에 그릴 최대 삼각형 수 (넘으면 솎아 냄)
   KEEP_WORK_DIR: false                       # true 면 분류 후에도 작업 폴더(미리보기 그림 등)를 남김 (디버깅용)
+
+# ── 비동기 분류 (문서중앙화 연동) ──────────────────────────
+# [bong][2026-12-16] 새로 추가 (specs/MD-001, src/server/job_queue.py · callback.py 참고)
+#   => POST /classify/async 로 접수만 받고(202) 뒤에서 워커 스레드가 분류, 끝나면 callback_url 로 결과를 보낸다.
+#   => 작업은 결과 DB(data/moai_decide_results.db)의 classify_jobs 테이블에 저장 → 서버를 껐다 켜도 이어서 처리.
+ASYNC:
+  ENABLED: false                 # true 여야 /classify/async · /jobs 가 열림 (false 면 503)
+  WORKERS: 1                     # 동시에 분류할 작업 수 (LLM·VLM 서버가 각 1대라 1 권장)
+  MAX_QUEUE: 1000                # 대기(queued) 작업이 이 수 이상이면 새 요청을 429 로 거절
+  MAX_ATTEMPTS: 2                # 일시 오류(RETRY_ERROR_CODES)일 때 작업 최대 시도 횟수 (첫 시도 포함)
+  RETRY_DELAY_SEC: 30            # 일시 오류로 다시 대기열에 넣을 때 기다릴 초 (모델 서버가 살아날 시간)
+  RETRY_ERROR_CODES:             # 이 오류 코드로 끝나면 다시 시도 (그 외 오류는 바로 error 로 끝냄)
+    - "MODEL_ERROR"
+    - "INTERNAL_ERROR"
+  CALLBACK_SECRET: ""            # 콜백 서명(HMAC-SHA256) 비밀값. 비어 있으면 callback_url 요청을 400 으로 거절
+  CALLBACK_RETRIES: 3            # 콜백 최대 전송 횟수 (첫 전송 포함, 2xx 가 아니면 다시 보냄)
+  CALLBACK_BACKOFF_SEC: 2        # 재전송 대기 시작값(초) → 2, 4, 8 … 로 두 배씩 늘어남 (지수 백오프)
+  CALLBACK_TIMEOUT_SEC: 10       # 콜백 한 번의 최대 대기 시간(초)
+  CALLBACK_ALLOW_HOSTS: []       # 콜백을 보낼 수 있는 호스트 이름 목록 (예: ["dms.local", "10.0.0.5"]). 빈 목록이면 콜백 금지 (SSRF 방지)
+  URL_HEAD_TIMEOUT_SEC: 3        # URL 입력의 중복 확인용 HEAD 요청(ETag · 길이) 최대 시간(초)
+
+# ── 등급 라벨 (라벨 묶음 · 사본 기록 · 보조 꼬리표) ────────────
+# [bong][2026-12-16] 새로 추가 (specs/MD-002, src/label/ 참고)
+#   => 등급의 기준값은 DB(문서 ID · 본문 sha256)다. 파일에 붙이는 사본 속성 · ADS · 사이드카는 사라져도 되는 '힌트'.
+#   => 원본 본문은 절대 고치지 않는다 (사본은 OUTPUT_DIR 에, 꼬리표는 ADS 또는 원본 옆 사이드카 파일).
+LABEL:
+  ENABLED: false                 # true 여야 /label/* 가 열림 (false 면 503, 콜백 본문에도 label 을 넣지 않음)
+  ACTIVE_KEY_ID: "k1"            # 새 라벨을 서명할 키 id (KEYS 안에 있어야 함)
+  KEYS: {}                       # 서명 키 목록 {키id: 비밀값}. 예: {"k1": "env:MOAI_LABEL_KEY_K1"} → 'env:' 로 시작하면 환경변수에서 읽음
+                                 #   키를 바꿀 때는 새 키를 추가하고 ACTIVE_KEY_ID 만 바꾼다 (예전 키는 남겨 둬야 예전 라벨이 검증됨)
+  OUTPUT_DIR: "data/label_out"   # 사본을 만들 폴더 (서버 실행 폴더 기준 상대 경로 가능, SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함)
+  APPLY_FORMATS:                 # 사본에 등급 속성을 넣을 형식 (그 밖의 형식은 보조 꼬리표만)
+    - ".docx"
+    - ".xlsx"
+    - ".pptx"
+    - ".pdf"
+  TAG_MODE: "auto"               # 보조 꼬리표 방식 : auto=윈도우·NTFS 면 ADS, 아니면 사이드카 | ads | sidecar | off(꼬리표 안 만듦)
+  ADS_STREAM_NAME: "moai.label"  # NTFS 대체 데이터 스트림 이름 (<파일>:moai.label, 탐색기에 보이지 않음)
+  SIDECAR_SUFFIX: ".moai-label.json"   # 사이드카 파일 꼬리 (보고서.hwp → 보고서.hwp.moai-label.json, 원본 옆에 생김)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-16] MD-003 확률 기반 트리아지 · 사람 검토
+#   => 판정 등급은 바꾸지 않고, 분류 결과마다 review_status(auto_confirmed | needs_review)를 붙인다.
+#   => 과소 분류(실제 C 를 S·O 로)만 유출로 이어지므로 '판정보다 높은 등급일 확률'이 문턱 이상이면 검토로 보낸다.
+#   => 문턱 근거 : doc/트리아지_보정_20261216.md (tools/triage_calibrate.py)
+#----------------------------------------------------------------------
+TRIAGE:
+  ENABLED: true                       # false 면 review 필드를 붙이지 않음 (검토 API 는 그대로 열림)
+  AUTO_CONFIRM_THRESHOLD: 0.9         # 최고 확률이 이보다 낮으면 low_confidence (LOW_CONFIDENCE_SKIP_GRADES 등급 제외)
+  MIN_MARGIN: 0.2                     # 1위 - 2위 확률 차가 이보다 작으면 low_margin
+  C_RISK_THRESHOLD: 0.1               # S·O 판정인데 P(C) 가 이 이상이면 underclass_risk_c (낮출수록 C 놓침 ↓ 검토 ↑)
+  S_RISK_THRESHOLD: 0.2               # O 판정인데 P(S)+P(C) 가 이 이상이면 underclass_risk_s
+  LOW_CONFIDENCE_SKIP_GRADES: ["C"]   # 확신 · 여유 검사를 안 하는 등급 (C 끼리 애매함은 과잉 분류 쪽이라 안전)
+  ALWAYS_REVIEW_GRADES: []            # 늘 검토할 등급 (기관 규정이 대외비 사람 확정을 요구하면 ["C"])
+  SAMPLE_RATE: 0.05                   # 자동 확정 대상 중 표본 점검 비율 (request_id 해시로 정해 재현 가능)
+  SAMPLE_RATES: {}                    # 등급별 표본 비율, 예 {"C": 0.05, "S": 0.05, "O": 0.02} (있으면 SAMPLE_RATE 대신)
+  DOWNGRADE_NEEDS_APPROVAL: true      # true 면 하향 변경은 승인자 /approve 뒤에 반영 (상향은 바로)
+  REVIEW_INFERRED_RAISE: true          # [bong][2026-12-16] MD-005 : AI 추정 업무로 최종 등급이 올라간 결과를 검토 목록에 (inferred_business_raise)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-16] MD-004 택소노미(고객 분류체계) 자동 분류 PoC
+#   => 요청 options.taxonomy 에 이름을 주면 C/S/O 판정과 함께 그 분류체계의 dc_id 를 단계별로 판정한다 (VLM 8085).
+#   => 분류체계 파일 = 엠파워 DOC_CLASSIFICATION 내보내기 JSON (또는 단층 YAML). 고객 실데이터라 경로로만 둔다.
+#   => 고객 설명은 분류체계 파일 옆 '<이름>.descriptions.yaml' (dc_id → 설명) 이 있으면 씀
+#----------------------------------------------------------------------
+TAXONOMY:
+  ENABLED: true                       # false 면 taxonomy 옵션을 무시 (분류체계도 읽지 않음)
+  SETS: {}                            # {이름: 분류체계 파일 경로}, 예 {"empower": "/…/doc_classification_export.json"}
+  SYNONYMS_DIR: ""                    # 노드 설명에 쓸 유의어 사전 폴더 (doc_synonyms.core.yaml 등, 비면 별칭 없음)
+  INDUSTRY: []                        # 얹을 업종 사전, 예 ["public"]
+  MAX_ALIASES: 6                      # 노드 하나에 붙일 별칭 최대 수
+  PERMUTATIONS_BY_LEVEL: [2, 1]       # 단계별 보기 순서 섞기 횟수 (최상위 2, 그 아래 1) — 위치 편향 완화, 횟수만큼 VLM 호출
+  MIN_PROB: 0.35                      # 최상위 1위 확률이 이보다 낮으면 unassigned
+  STOP_PROB: 0.5                      # 아래 단계 1위 확률이 이보다 낮으면 부모에서 멈춤
+  SECOND_MIN_PROB: 0.15               # 2위 후보로 보일 최소 확률 (최종 확률 기준)
+  MAX_CHOICES: 10                     # 한 단계 보기 상한 (최상위는 '해당 없음' 포함, 넘으면 그 분류체계를 거부)
+  MAX_TEXT_CHARS: 1500                # 판정에 줄 본문 앞부분 최대 글자 수
+  MODE: "always"                      # always = 늘 VLM 판정 | fallback = 요청의 rule_candidates 가 있으면 VLM 생략
+  TIMEOUT_SEC: 60                     # VLM 요청 최대 시간
+
+#----------------------------------------------------------------------
+# [bong][2026-12-16] MD-005 업무 기본등급 상속과 내용 기반 상향 (N2SF 참조가이드 대응)
+#   => 최종 등급 = max(업무 기본등급, 내용 판정). 업무 정보는 요청 options.business_code · dc_id · folder_path 로 받음
+#   => 매핑은 기관마다 다르므로 기본은 꺼 둠. 매핑을 채운 뒤 ENABLED: true + 서버 재시작
+#----------------------------------------------------------------------
+BUSINESS_GRADE:
+  ENABLED: false                      # true 면 분류 결과에 final_grade · grade_source · business_* 를 채움
+  PATH: "config/business_grades.yaml" # 매핑 파일 (상대 경로는 moai_decide 기준). 바꾼 뒤 POST /policy/reload 로 다시 읽음
+  TAXONOMY: ""                        # dc_id 하위 분류 상속 · AI 추정에 쓸 분류체계 (TAXONOMY.SETS 의 이름, 예 "empower")
+  INFER: false                        # true 면 업무 정보가 없는 문서를 택소노미 판정(MD-004)으로 업무 추정해 상속
+  INFER_MIN_PROB: 0.8                 # AI 추정 확률이 이 이상일 때만 상속 (아래면 business_inferred_candidate 로만 남김)

@@ -13,8 +13,32 @@
 #   GET  /results               — 저장된 결과 목록 (total = 전체 건수)
 #   GET  /results/{request_id}  — 결과 하나 조회
 #   GET  /statistics            — 등급별 · 유형별 통계
+#   [bong][2026-12-16] MD-001 비동기 분류 (settings ASYNC.ENABLED=true 일 때만, 아니면 503)
+#   POST /classify/async                — 접수만 하고 바로 202 (뒤에서 워커가 분류, 끝나면 콜백)
+#   GET  /jobs                          — 작업 목록 (status · doc_id · callback_status · 기간 필터, 페이지) + 대기열 통계
+#   GET  /jobs/{job_id}                 — 작업 하나 (상태 · 결과)
+#   POST /jobs/{job_id}/callback/retry  — 콜백 다시 보내기
+#   [bong][2026-12-16] MD-002 등급 라벨 (settings LABEL.ENABLED=true 일 때만, 아니면 503)
+#   GET  /label/{request_id}            — 서명된 라벨 묶음 (moai.label/v1)
+#   GET  /label/by-hash/{sha256}        — 본문 해시로 최신 라벨 다시 찾기 (없으면 404 '재분류 필요')
+#   POST /label/verify                  — 라벨 묶음 또는 파일 경로(꼬리표 · 사본 속성) 검증
+#   POST /label/apply                   — 사본에 등급 속성 기록 또는 보조 꼬리표(ADS · 사이드카) — 원본 본문은 안 바꿈
+#   [bong][2026-12-16] MD-003 트리아지 · 검토 (TRIAGE.ENABLED 면 분류 결과에 review_status 가 붙음)
+#   GET  /results?review_status=needs_review&review_reason=… — 검토 대기 목록 (위험한 사유부터)
+#   POST /results/{request_id}/review   — 담당자 확정 · 등급 변경 (하향은 사유 필수, 승인 대기)
+#   POST /results/{request_id}/approve  — 하향 변경 승인 · 반려 (요청자 본인은 불가)
+#   GET  /results/{request_id}/history  — 검토 이력
+#   GET  /triage/stats                  — 사유별 대기 수 · 표본 점검 오분류율
+#   [bong][2026-12-16] MD-004 택소노미 (요청 options.taxonomy 가 있으면 result.taxonomy_result 에 dc_id 판정)
+#   GET  /taxonomies                    — 읽어 둔 분류체계 목록 · 로드 오류
+#   GET  /taxonomies/{name}             — 분류체계 노드 · 자동 생성 설명 · 단계별 보기
+#   [bong][2026-12-16] MD-005 업무 기본등급 (요청 options.business_code · dc_id · folder_path → final_grade = max(업무, 내용))
+#   GET  /policy/business-grades        — 업무 기본등급 매핑 · 경고 · 로드 오류
+#   POST /policy/reload                 — 매핑 파일을 다시 읽음 (서버 재시작 없이)
 #----------------------------------------------------------------------
 
+import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
+import json  # [bong][2026-12-16] 비동기 작업의 options 를 다시 ClassifyOptions 로 만들 때
 import os
 import shutil  # [bong][2026-12-09] 동영상 작업 폴더 삭제용
 import urllib.request  # [bong][2026-12-09] /models 에서 모델 서버가 실제로 응답하는지 확인용
@@ -29,6 +53,7 @@ import yaml  # pip install PyYAML
 from fastapi import FastAPI, HTTPException  # pip install fastapi
 # [bong][2026-12-09] API 키 검사(전역 의존성)용
 from fastapi import Depends, Request
+from fastapi import Header   # [bong][2026-12-16] MD-003 검토자 X-Reviewer 헤더
 from fastapi.responses import JSONResponse
 
 from src.server.schemas import (
@@ -48,6 +73,23 @@ from src.server.schemas import (
     BatchClassifyRequest,
     BatchClassifyResponse,
     BatchItemResult,
+    # [bong][2026-12-16] MD-001 비동기 분류 스키마
+    ClassifyOptions,
+    AsyncClassifyRequest,
+    AsyncAcceptResponse,
+    JobResponse,
+    JobListResponse,
+    # [bong][2026-12-16] MD-002 등급 라벨 스키마
+    LabelBundle,
+    LabelByHashResponse,
+    LabelVerifyRequest,
+    LabelVerifyResult,
+    LabelApplyRequest,
+    LabelApplyResult,
+    # [bong][2026-12-16] MD-003 트리아지 · 검토 스키마
+    ReviewRequest,
+    ApproveRequest,
+    ReviewResponse,
 )
 from src.loader.doc_loader import load_document, is_url, is_youtube_url
 from src.loader.image_loader import load_image, to_data_uri
@@ -75,6 +117,28 @@ from src.classifier.llm_selfcheck import LlmSelfCheck
 from src.server.result_store import get_result_store
 # [bong][2026-12-09] 보안 검사 (입력 경로 제한 · API 키)
 from src.server.security import validate_source_path, is_api_key_valid
+# [bong][2026-12-16] MD-001 비동기 분류 : 작업 큐 · 콜백 · 콜백 주소 검사
+from src.server.security import is_callback_url_allowed
+from src.server.job_queue import JobStore, JobWorker, compute_source_hash
+from src.server.callback import CallbackSender
+# [bong][2026-12-16] MD-002 등급 라벨 : 묶음 · 사본 · 보조 꼬리표, 출력 폴더 검사
+from src.server.security import is_output_dir_allowed
+from src.label.bundle import build_label_bundle, verify_bundle, load_label_keys, file_sha256
+from src.label.writer import write_copy, detect_protected, read_copy_properties
+# [bong][2026-12-16] MD-003 트리아지 · 검토
+from src.label.bundle import effective_grade
+from src.server.triage import (
+    decide_review_status, merge_triage_settings, validate_review_action, validate_approve_action,
+    REVIEW_STATUSES, REVIEW_REASONS_BY_RISK, REVIEW_REVIEWED, REASON_OVERRIDE_KEPT,
+)
+from src.server.result_store import REVIEW_UPDATE_OK, REVIEW_UPDATE_CONFLICT
+# [bong][2026-12-16] MD-004 택소노미
+from src.policy.taxonomy_describe import prepare_taxonomy
+from src.classifier.taxonomy_classifier import TaxonomyClassifier
+# [bong][2026-12-16] MD-005 업무 기본등급
+from src.policy.business_grades import (load_business_grades, resolve_business, decide_final_grade,
+                                        business_reason_text, SOURCE_INFERRED, SOURCE_MANUAL)
+from src.label.tag import choose_tag_mode, write_tag, read_tag
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -108,7 +172,9 @@ def _verify_api_key(request:Request):
 @asynccontextmanager
 async def _lifespan(fastapi_app:FastAPI):
     startup_event()       # 설정 · 정책 · 분류기 준비
+    start_async_jobs()    # [bong][2026-12-16] 비동기 분류 작업 큐 · 워커 시작 (ASYNC.ENABLED 일 때만)
     yield
+    stop_async_jobs()     # [bong][2026-12-16] 워커 종료 (처리 중 작업은 다음 시작 때 복구)
     close_all_parsers()   # 열어 둔 문서 파서(DocParser) 닫기
     print("*서버 종료: 문서 파서 정리 완료")
 
@@ -135,6 +201,20 @@ _g_video_classifier:Optional[VideoClassifier] = None
 _g_llm_selfcheck:Optional[LlmSelfCheck] = None
 # [bong][2026-12-15] 세부 호수 추정기 (settings ITEM_ESTIMATE.ENABLED 일 때만 만듦)
 _g_item_estimator:Optional[ItemEstimator] = None
+# [bong][2026-12-16] MD-004 택소노미 : 이름 → 단계별 분류기, 로드 오류 · 경고 (서버 시작 때 _load_taxonomies 가 채움)
+_g_taxonomy_classifiers:dict = {}
+_g_taxonomy_errors:dict = {}
+_g_taxonomy_warnings:dict = {}
+# [bong][2026-12-16] MD-005 업무 기본등급 매핑 (서버 시작 · POST /policy/reload 때 _load_business_grades 가 채움)
+_g_business_table = None
+_g_business_error:str = ""
+_g_business_warnings:list = []
+# [bong][2026-12-16] MD-001 비동기 분류 : 작업 저장소 · 워커 · 콜백 전송기 (start_async_jobs 에서 만듦, 꺼져 있으면 None)
+_g_job_store:Optional[JobStore] = None
+_g_job_worker:Optional[JobWorker] = None
+_g_callback_sender:Optional[CallbackSender] = None
+# [bong][2026-12-16] MD-002 : 분류 기준 파일 해시 'sha256:…' (startup_event 에서 계산, 라벨의 policy_version)
+_g_policy_version:Optional[str] = None
 
 
 #------------------------------------------------------------------
@@ -151,6 +231,11 @@ def _load_settings() -> dict:
 
     # 설정 파일 경로 확인
     settings_path = os.path.abspath(SETTINGS_PATH)
+    # [bong][2026-12-16] MD-004 : 환경변수 MOAI_DECIDE_SETTINGS 가 있으면 그 파일을 씀
+    #   => 고객 분류체계 경로(TAXONOMY.SETS)처럼 저장소에 넣지 않을 설정을 저장소 밖 파일로 둘 수 있게
+    settings_override = os.environ.get("MOAI_DECIDE_SETTINGS", "").strip()
+    if settings_override:
+        settings_path = os.path.abspath(settings_override)
     if not os.path.exists(settings_path):
         # 대안: 현재 작업 디렉터리에서 찾기
         settings_path = os.path.abspath("config/settings.yaml")
@@ -173,6 +258,7 @@ def _load_settings() -> dict:
 def startup_event():
     """서버 시작 시 초기화."""
     global _g_policy, _g_classifier, _g_vlm_classifier, _g_video_classifier, _g_llm_selfcheck, _g_item_estimator   # [bong][2026-12-15] 세부 호수 추정기
+    global _g_policy_version   # [bong][2026-12-16] MD-002 라벨 정책 버전
 
     print("=" * 80)
     print("moai_decide 서버 시작")
@@ -196,6 +282,11 @@ def startup_event():
     else:
         _g_policy = policy
         print(f"*정책 로드 완료: {policy_path}")
+        # [bong][2026-12-16] MD-002 : 정책 파일 내용 해시 = 라벨의 policy_version (기준이 바뀌면 값이 달라짐)
+        policy_sha256 = file_sha256(policy_path)
+        if policy_sha256:
+            _g_policy_version = "sha256:" + policy_sha256
+            print(f"*정책 버전: {_g_policy_version[:19]}…")
 
     # 3) LLM 분류기 초기화
     llm_base_url = settings.get("MODELS", {}).get("LLM_BASE_URL", "http://localhost:8082")
@@ -285,6 +376,12 @@ def startup_event():
         print(f"*허용 로컬 폴더: {security.get('ALLOWED_LOCAL_DIRS')}")
     print(f"*내부망 URL 차단: {security.get('BLOCK_PRIVATE_URLS', True)}")
 
+    # [bong][2026-12-16] MD-004 택소노미 미리 읽기 (분류 요청마다 파일을 읽지 않게)
+    _load_taxonomies(settings=settings)
+
+    # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (택소노미 뒤 : dc_id 조상 상속에 분류체계 트리를 씀)
+    _load_business_grades(settings=settings)
+
     print("=" * 80)
     print("서버 준비 완료")
     print("=" * 80)
@@ -336,9 +433,14 @@ def classify(request:ClassifyRequest):
 #   => 이 함수는 예외를 밖으로 던지지 않고 항상 ClassifyResponse 를 돌려준다.
 # -in : request:ClassifyRequest = 분류 요청
 # -option : batch_id:str = 일괄 처리 id (단일 요청이면 None)
+# -option : doc_id:str = 문서중앙화 문서 ID (비동기 작업만, default=None)  [bong][2026-12-16] MD-001
+# -option : job_id:str = 비동기 작업 ID (비동기 작업만, default=None)      [bong][2026-12-16] MD-001
+# -option : content_sha256:str = 이미 계산한 본문 해시 (default=None → 로컬 파일이면 여기서 계산)  [bong][2026-12-16] MD-002
 # -out: response:ClassifyResponse = 분류 결과 (오류여도 status=error 응답)
 #------------------------------------------------------------------
-def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None) -> ClassifyResponse:
+def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
+                       doc_id:Optional[str]=None, job_id:Optional[str]=None,
+                       content_sha256:Optional[str]=None) -> ClassifyResponse:
     # 요청 시간 기록, request_id 생성
     start_time = time.time()
     request_id = str(uuid4())
@@ -367,10 +469,52 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None) -> 
             code="INTERNAL_ERROR", message=f"분류 중 예상하지 못한 오류: {e}",
         )
 
+    # [bong][2026-12-16] MD-004 : 택소노미를 요청했는데 문서 · CAD 가 아니라 판정하지 않았으면 그 사실을 남김
+    _mark_taxonomy_skipped(request=request, response=response)
+
+    # [bong][2026-12-16] MD-005 : 업무 기본등급 상속 → final_grade · grade_source (성공 결과만, 트리아지보다 먼저)
+    _apply_business_grade(request=request, response=response)
+
     # 4) 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
     result_store = get_result_store()
     response_dict = response.model_dump(mode="json")   # mode="json" : Enum 을 'success' 같은 문자열로 바꿔서 저장
-    result_store.save_result(response_dict, batch_id=batch_id)
+    #==============================================================
+    # [bong][2026-12-16] MD-002 : 분류에 성공한 로컬 파일은 본문 sha256 · 정책 버전 · 엔진 버전을 함께 저장
+    #   => 라벨 묶음 · 해시 조회(GET /label/by-hash)의 기준값. URL 입력은 원본 파일이 없어 NULL.
+    #==============================================================
+    saved_content_sha256 = None
+    is_success = response_dict.get("status") == "success"
+    if is_success:
+        saved_content_sha256 = _content_sha256_of(path=request.path, known_sha256=content_sha256)
+
+    #==============================================================
+    # [bong][2026-12-16] MD-003 : 저장 직전 트리아지 (성공 결과만) → 응답 · 저장에 review 필드
+    #   => 같은 문서를 사람이 이미 정했으면 그 등급을 유지하고 새 판정은 참고로만 남김 (US3)
+    #==============================================================
+    review = None
+    override_source = None
+    if is_success:
+        review, override_source = _triage_for_save(response=response, request_id=request_id,
+                                                   doc_id=doc_id, content_sha256=saved_content_sha256)
+        if review is not None:
+            _apply_review_to_response(response=response, response_dict=response_dict, review=review)
+        # [bong][2026-12-16] MD-005 : 사람 확정 등급을 이어받았으면 출처는 사람 (업무 상속보다 우선, plan 결정 6)
+        if override_source is not None:
+            response.result.grade_source = SOURCE_MANUAL
+            response_dict["result"]["grade_source"] = SOURCE_MANUAL
+
+    result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
+                             content_sha256=saved_content_sha256, policy_version=_g_policy_version,
+                             engine_version=_engine_version(), review=review)
+
+    # [bong][2026-12-16] 사람 확정을 이어받았으면 이력에 남김 (누가 언제 정한 등급인지 추적)
+    if override_source is not None:
+        result_store.add_review_history(
+            request_id=request_id, action="override_kept", actor="system",
+            from_grade=response_dict["result"]["code"], to_grade=review["final_grade"],
+            from_status=None, to_status=review["review_status"],
+            reason=f"같은 문서의 사람 확정 등급 유지 (request_id={override_source['request_id']})",
+        )
 
     return response
 
@@ -490,6 +634,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
             probs=outcome["probs"],
             rationale=rationale,
             processing=processing,
+            taxonomy_result=_run_taxonomy(request=request, text=outcome.get("material_text", "")),   # [bong][2026-12-16] MD-004
         ),
         error=None,
         elapsed_ms=elapsed_ms,
@@ -718,9 +863,10 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
             probs=classify_result["probs"],
             rationale=rationale,
             processing=processing,
+            taxonomy_result=_run_taxonomy(request=request, text=doc_text),   # [bong][2026-12-16] MD-004 (추출한 글 재사용)
         ),
         error=None,
-        elapsed_ms=elapsed_ms,
+        elapsed_ms=int((time.time() - start_time) * 1000),   # [bong][2026-12-16] 택소노미 판정 시간까지 포함
     )
 
 
@@ -1381,8 +1527,10 @@ def classify_batch(request:BatchClassifyRequest):
 #----------------------------------------------------------------------
 # [bong][2026-12-08] Phase 4: GET /results — 저장된 결과 조회
 #----------------------------------------------------------------------
+# [bong][2026-12-16] MD-003 : review_status · review_reason 필터 (검토 대기 목록, FR-006)
+#   => 거르면 위험한 사유(underclass_risk_c)부터, 같은 사유 안에서는 오래된 것부터 나온다.
 @app.get("/results")
-def get_results(limit:int = 100, offset:int = 0):
+def get_results(limit:int = 100, offset:int = 0, review_status:str = "", review_reason:str = ""):
     """
     저장된 분류 결과 목록을 조회한다.
 
@@ -1411,12 +1559,20 @@ def get_results(limit:int = 100, offset:int = 0):
            ]
          }
     """
+    # [bong][2026-12-16] 필터 값 검사 (모르는 값이면 400 — 오타로 빈 목록을 '대기 없음'으로 오해하지 않게)
+    if review_status and review_status not in REVIEW_STATUSES:
+        raise HTTPException(status_code=400, detail=f"review_status 는 {REVIEW_STATUSES} 중 하나여야 합니다: {review_status}")
+    if review_reason and review_reason not in REVIEW_REASONS_BY_RISK:
+        raise HTTPException(status_code=400, detail=f"review_reason 는 {REVIEW_REASONS_BY_RISK} 중 하나여야 합니다: {review_reason}")
+
     result_store = get_result_store()
-    results = result_store.list_results(limit=limit, offset=offset)
+    results = result_store.list_results(limit=limit, offset=offset,
+                                        review_status=review_status, review_reason=review_reason)
 
     # [bong][2026-12-09] total 을 '이번 페이지 건수'가 아니라 'DB 전체 건수'로 고침 (M6)
     #   => 예전에는 3건 저장 후 limit=1 로 조회하면 total=1 이 나와 페이지를 나눌 수 없었다.
-    total_count = result_store.count_results()
+    # [bong][2026-12-16] 필터가 있으면 그 조건에 맞는 건수
+    total_count = result_store.count_results(review_status=review_status, review_reason=review_reason)
 
     return {
         "total": total_count,        # DB 에 저장된 전체 결과 수
@@ -1492,3 +1648,1215 @@ def get_statistics():
     statistics = result_store.get_statistics()
 
     return statistics
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-001 비동기 분류 API (문서중앙화 연동)
+#   => 접수(POST /classify/async, 바로 202)와 처리(워커 스레드)를 나눈다.
+#   => 워커는 동기 /classify 와 같은 _classify_and_save() 를 불러 결과 형식 · 저장 방식이 똑같다.
+#   => 자세한 규격 : specs/MD-001-async-classify-api, doc/비동기분류API_사용설명서_20261216.md
+#######################################################################################################
+
+# 목록 조회의 status 값 (US3 의 'failed' 는 error 와 같은 뜻으로 받음)
+JOB_STATUS_VALUES = ["queued", "running", "done", "error"]
+JOB_STATUS_ALIASES = {"failed": "error"}
+CALLBACK_STATUS_VALUES = ["none", "pending", "sent", "failed"]
+
+
+#------------------------------------------------------------------
+# 지금 설정을 돌려준다. (워커 · 콜백 전송기가 부를 때마다 최신 값을 읽도록 함수로 넘김)
+# => _load_settings 를 이름으로 찾아 부르므로, 시험에서 app._load_settings 를 바꿔도 그대로 반영된다.
+# -out: settings:dict = settings.yaml 전체
+#------------------------------------------------------------------
+def _current_settings() -> dict:
+    return _load_settings()
+
+
+#------------------------------------------------------------------
+# 비동기 분류 작업 큐 · 워커 · 콜백 전송기를 준비하고 시작한다. (서버 시작 때 _lifespan 이 부름)
+# => ASYNC.ENABLED 가 false 면 아무것도 하지 않음 (엔드포인트는 503)
+# => 순서 : 작업 테이블 준비 → running 작업 복구 → 워커 시작 → 못 보낸 콜백 다시 보내기
+#------------------------------------------------------------------
+def start_async_jobs():
+    global _g_job_store, _g_job_worker, _g_callback_sender
+
+    settings = _load_settings()
+    async_settings = settings.get("ASYNC", {}) or {}
+    if not async_settings.get("ENABLED", False):
+        print("*비동기 분류: 꺼짐 (ASYNC.ENABLED=false)")
+        return
+
+    # 1) 작업 저장소 (결과 DB 와 같은 파일)
+    result_db_path = get_result_store().db_path
+    _g_job_store = JobStore(db_path=result_db_path)
+
+    # 2) 지난번 서버가 처리 도중 꺼졌으면 running 작업을 queued 로 되돌림 (SC-002)
+    _g_job_store.recover_running()
+
+    # 3) 콜백 전송기 · 워커 (작업이 끝나면 콜백 전송기를 부름)
+    # [bong][2026-12-16] MD-002 : 콜백 본문에 라벨 묶음 포함 (LABEL.ENABLED 일 때)
+    _g_callback_sender = CallbackSender(job_store=_g_job_store, settings_getter=_current_settings,
+                                        label_builder=_label_for_callback)
+    _g_job_worker = JobWorker(
+        job_store=_g_job_store,
+        classify_func=_run_async_job,
+        settings_getter=_current_settings,
+        on_finished=_g_callback_sender.dispatch,
+    )
+    _g_job_worker.start()
+
+    # 4) 처리는 끝났는데 콜백을 못 보낸 채 꺼진 작업 → 다시 보냄
+    pending_job_ids = _g_job_store.list_pending_callbacks()
+    for pending_job_id in pending_job_ids:
+        _g_callback_sender.dispatch(pending_job_id)
+    if pending_job_ids:
+        print(f"*비동기 분류: 못 보낸 콜백 {len(pending_job_ids)}건 다시 보냄")
+
+    # 5) 설정 경고
+    if not async_settings.get("CALLBACK_SECRET", ""):
+        print("[warn]startup=>ASYNC.CALLBACK_SECRET 이 비어 있어 callback_url 이 있는 요청은 400 으로 거절합니다.")
+    if not async_settings.get("CALLBACK_ALLOW_HOSTS", []):
+        print("[warn]startup=>ASYNC.CALLBACK_ALLOW_HOSTS 가 비어 있어 콜백을 보낼 수 없습니다 (폴링 GET /jobs/{id} 만 가능).")
+    print(f"*비동기 분류: 켜짐 (대기 작업 {_g_job_store.count_queued()}건)")
+
+
+#------------------------------------------------------------------
+# 워커를 멈춘다. (서버 종료 때 _lifespan 이 부름)
+# => 처리 중 작업이 5초 안에 안 끝나면 그대로 두고 종료 → running 으로 남아 다음 시작 때 복구
+#------------------------------------------------------------------
+def stop_async_jobs():
+    global _g_job_worker
+    if _g_job_worker is not None:
+        _g_job_worker.stop(timeout_sec=5)
+        _g_job_worker = None
+
+
+#------------------------------------------------------------------
+# 비동기 작업 하나를 분류한다. (워커가 부르는 분류 함수)
+# => 저장된 작업(dict)을 ClassifyRequest 로 되돌려 동기 /classify 와 같은 _classify_and_save() 를 부름 (FR-003)
+# -in : job:dict = JobStore 의 작업 {'job_id', 'doc_id', 'source_type', 'path', 'options', ...}
+# -out: response:ClassifyResponse = 분류 결과 (오류여도 status=error 응답)
+#------------------------------------------------------------------
+def _run_async_job(job:dict) -> ClassifyResponse:
+    options = ClassifyOptions(**(job.get("options") or {}))
+    classify_request = ClassifyRequest(source_type=job["source_type"], path=job["path"], options=options)
+    # [bong][2026-12-16] MD-002 : 접수 때 계산한 해시('sha256:…')를 넘겨 다시 계산하지 않음
+    known_sha256 = None
+    file_hash = job.get("file_hash") or ""
+    if file_hash.startswith("sha256:"):
+        known_sha256 = file_hash[len("sha256:"):]
+    return _classify_and_save(request=classify_request, batch_id=None, doc_id=job["doc_id"], job_id=job["job_id"],
+                              content_sha256=known_sha256)
+
+
+#------------------------------------------------------------------
+# 작업 저장소를 돌려준다. 비동기 분류가 꺼져 있으면 503.
+# -out: job_store:JobStore
+#------------------------------------------------------------------
+def _require_job_store() -> JobStore:
+    if _g_job_store is None:
+        raise HTTPException(status_code=503,
+                            detail="비동기 분류가 꺼져 있습니다. settings.yaml 의 ASYNC.ENABLED 를 true 로 바꾸고 서버를 다시 시작하세요.")
+    return _g_job_store
+
+
+#------------------------------------------------------------------
+# 작업 dict 를 JobResponse 로 바꾼다.
+# -in : job:dict = JobStore 의 작업
+# -out: job_response:JobResponse
+#------------------------------------------------------------------
+def _job_to_response(job:dict) -> JobResponse:
+    result_response = None
+    if job.get("result"):
+        result_response = ClassifyResponse(**job["result"])   # 저장해 둔 결과를 /classify 응답 형식으로 되돌림
+
+    return JobResponse(
+        job_id=job["job_id"],
+        doc_id=job["doc_id"],
+        source_type=job["source_type"],
+        path=job["path"],
+        status=job["status"],
+        priority=job.get("priority", 5),
+        attempts=job.get("attempts", 0),
+        request_id=job.get("request_id"),
+        result=result_response,
+        error_message=job.get("error_message") or "",
+        callback_url=job.get("callback_url"),
+        callback_status=job.get("callback_status") or "none",
+        callback_attempts=job.get("callback_attempts", 0),
+        callback_error=job.get("callback_error") or "",
+        created_at=job["created_at"],
+        started_at=job.get("started_at"),
+        finished_at=job.get("finished_at"),
+    )
+
+
+#----------------------------------------------------------------------
+# POST /classify/async — 분류 접수 (바로 202, 뒤에서 처리)
+# -in : request:AsyncClassifyRequest = {
+#         "doc_id":"DOC-123", "source_type":"document", "path":"/data/a.hwpx",
+#         "options":{}, "callback_url":"https://dms.local/moai/callback", "priority":5 }
+# -out: 202 AsyncAcceptResponse = {"job_id":"j_…", "status":"queued", "doc_id":"DOC-123", "deduplicated":false}
+#       400 = 경로 · 콜백 주소 · 파일 문제, 429 = 대기열 가득, 503 = 비동기 분류 꺼짐
+#----------------------------------------------------------------------
+@app.post("/classify/async", response_model=AsyncAcceptResponse, status_code=202)
+def classify_async(request:AsyncClassifyRequest):
+    """분류 요청을 접수만 하고 바로 job_id 를 돌려준다. 결과는 GET /jobs/{job_id} 또는 콜백으로 받는다."""
+    # 1) 비동기 분류가 켜져 있는지
+    job_store = _require_job_store()
+    settings = _load_settings()
+    async_settings = settings.get("ASYNC", {}) or {}
+
+    # 2) 입력 경로 검사 (동기 /classify 와 같은 validate_source_path — 허용 폴더 · 내부망 URL 차단)
+    path_ok, path_message = validate_source_path(path=request.path, settings=settings)
+    if not path_ok:
+        raise HTTPException(status_code=400, detail=f"PATH_NOT_ALLOWED: {path_message}")
+
+    # 3) 콜백 주소 검사 (허용 호스트 목록 · 서명 비밀값)
+    if request.callback_url:
+        if not async_settings.get("CALLBACK_SECRET", ""):
+            raise HTTPException(status_code=400,
+                                detail="CALLBACK_NOT_ALLOWED: 서버에 ASYNC.CALLBACK_SECRET 이 없어 콜백을 받을 수 없습니다.")
+        callback_ok, callback_message = is_callback_url_allowed(callback_url=request.callback_url, settings=settings)
+        if not callback_ok:
+            raise HTTPException(status_code=400, detail=f"CALLBACK_NOT_ALLOWED: {callback_message}")
+
+    # 4) 파일 해시 (멱등 키) — 로컬 파일이 없으면 여기서 바로 400
+    head_timeout_sec = float(async_settings.get("URL_HEAD_TIMEOUT_SEC", 3))
+    file_hash, hash_message = compute_source_hash(path=request.path, head_timeout_sec=head_timeout_sec)
+    if not file_hash:
+        raise HTTPException(status_code=400, detail=f"PATH_NOT_FOUND: {hash_message}")
+
+    # 5) 작업 저장 (같은 doc_id + 같은 파일이면 기존 작업)
+    job, deduplicated, error = job_store.enqueue(
+        doc_id=request.doc_id,
+        source_type=request.source_type.value,
+        path=request.path,
+        file_hash=file_hash,
+        options=request.options.model_dump(mode="json"),
+        callback_url=request.callback_url,
+        priority=request.priority,
+        max_queue=int(async_settings.get("MAX_QUEUE", 1000)),
+    )
+    if error == 1001:
+        raise HTTPException(status_code=429, detail="대기 중인 작업이 너무 많습니다 (ASYNC.MAX_QUEUE). 잠시 뒤 다시 보내세요.")
+    if error != 0:
+        raise HTTPException(status_code=500, detail="작업을 저장하지 못했습니다. 서버 로그를 확인하세요.")
+
+    # 6) 새 작업이면 워커를 깨움 (기다리지 않고 바로 처리 시작)
+    if not deduplicated and _g_job_worker is not None:
+        _g_job_worker.wake()
+
+    return AsyncAcceptResponse(job_id=job["job_id"], status=job["status"], doc_id=job["doc_id"], deduplicated=deduplicated)
+
+
+#----------------------------------------------------------------------
+# GET /jobs — 작업 목록 + 대기열 통계 (US3)
+# -option : status = queued / running / done / error (failed 도 error 로 받음)
+# -option : doc_id · callback_status(none/pending/sent/failed)
+# -option : created_from · created_to = 접수 시각 범위 (ISO, 예: 2026-12-16 · 2026-12-16T09:00)
+# -option : limit(1~500, 기본 100) · offset
+# -out: JobListResponse = {"total", "count", "limit", "offset", "jobs":[...], "stats":{...}}
+#----------------------------------------------------------------------
+@app.get("/jobs", response_model=JobListResponse)
+def list_jobs(status:str = "", doc_id:str = "", callback_status:str = "",
+              created_from:str = "", created_to:str = "", limit:int = 100, offset:int = 0):
+    """비동기 작업 목록과 대기 길이 · 평균 처리 시간을 조회한다."""
+    job_store = _require_job_store()
+
+    # 1) status 값 확인 ('failed' → 'error')
+    normalized_status = JOB_STATUS_ALIASES.get(status, status)
+    if normalized_status and normalized_status not in JOB_STATUS_VALUES:
+        raise HTTPException(status_code=400, detail=f"status 는 {', '.join(JOB_STATUS_VALUES)} 중 하나여야 합니다: {status}")
+    if callback_status and callback_status not in CALLBACK_STATUS_VALUES:
+        raise HTTPException(status_code=400, detail=f"callback_status 는 {', '.join(CALLBACK_STATUS_VALUES)} 중 하나여야 합니다: {callback_status}")
+
+    # 2) 목록 · 통계 조회
+    jobs, total = job_store.list_jobs(status=normalized_status, doc_id=doc_id, callback_status=callback_status,
+                                      created_from=created_from, created_to=created_to, limit=limit, offset=offset)
+    stats = job_store.get_stats()
+
+    # 3) 응답 만들기
+    job_responses:list = []
+    for job in jobs:
+        job_responses.append(_job_to_response(job))
+
+    return JobListResponse(total=total, count=len(job_responses), limit=limit, offset=offset,
+                           jobs=job_responses, stats=stats)
+
+
+#----------------------------------------------------------------------
+# GET /jobs/{job_id} — 작업 하나 조회 (상태 · 결과 · 콜백 상태)
+# -in : job_id:str = 'j_...'
+# -out: JobResponse (없으면 404)
+#----------------------------------------------------------------------
+@app.get("/jobs/{job_id}", response_model=JobResponse)
+def get_job(job_id:str):
+    """비동기 작업 하나의 상태와 결과를 조회한다."""
+    job_store = _require_job_store()
+    job = job_store.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"작업 ID {job_id} 를 찾을 수 없습니다.")
+    return _job_to_response(job)
+
+
+#----------------------------------------------------------------------
+# POST /jobs/{job_id}/callback/retry — 콜백 다시 보내기 (US2)
+# => 처리가 끝난(done/error) 작업만, 지금 보내는 중이 아닐 때만. 뒤에서 보내고 바로 202.
+# -in : job_id:str = 'j_...'
+# -out: 202 JobResponse (callback_status=pending), 404 = 작업 없음, 409 = 아직 처리 중 · 콜백 주소 없음 · 보내는 중
+#----------------------------------------------------------------------
+@app.post("/jobs/{job_id}/callback/retry", response_model=JobResponse, status_code=202)
+def retry_job_callback(job_id:str):
+    """끝난 작업의 결과 콜백을 다시 보낸다."""
+    job_store = _require_job_store()
+
+    # 1) 작업 확인
+    job = job_store.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"작업 ID {job_id} 를 찾을 수 없습니다.")
+
+    is_finished = job["status"] in ["done", "error"]
+    has_callback_url = bool(job.get("callback_url"))
+    if not has_callback_url:
+        raise HTTPException(status_code=409, detail="콜백 주소(callback_url)가 없는 작업입니다.")
+    if not is_finished:
+        raise HTTPException(status_code=409, detail=f"아직 처리가 끝나지 않은 작업입니다 (status={job['status']}).")
+    if _g_callback_sender is None or _g_callback_sender.is_in_flight(job_id):
+        raise HTTPException(status_code=409, detail="지금 콜백을 보내는 중입니다. 잠시 뒤 GET /jobs/{job_id} 로 확인하세요.")
+
+    # 2) pending 으로 표시하고 뒤에서 전송
+    job_store.update_callback(job_id=job_id, callback_status="pending")
+    _g_callback_sender.dispatch(job_id)
+
+    return _job_to_response(job_store.get_job(job_id))
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-002 등급 라벨 (라벨 묶음 · 해시 조회 · 검증 · 사본/꼬리표 기록)
+#   => 등급의 기준값은 DB(결과 저장소의 request_id · 본문 sha256)다. 파일에 붙이는 것은 모두 '힌트'.
+#   => 원본 본문은 절대 고치지 않는다. 자세한 규격 : specs/MD-002-label-writeback, doc/등급라벨_사용설명서_20261216.md
+#######################################################################################################
+
+SHA256_HEX_PATTERN = "^[0-9a-f]{64}$"   # 본문 해시 형식 (16진수 64자)
+
+
+#------------------------------------------------------------------
+# 분류 입력의 본문 sha256 을 구한다. (로컬 파일만, URL 이면 None)
+# -in : path:str = '/Volumes/데이터/a.hwp'
+# -option : known_sha256:str = 이미 계산한 값 (있으면 그대로 씀, default=None)
+# -out: sha256_hex:Optional[str] = 16진수 64자 또는 None
+#------------------------------------------------------------------
+def _content_sha256_of(path:str, known_sha256:Optional[str]=None) -> Optional[str]:
+    if known_sha256:
+        return known_sha256
+    if is_url(path):
+        return None   # 다운로드한 임시 파일은 이미 지워져 원본 해시를 알 수 없음
+    if not os.path.isfile(path):
+        return None
+    sha256_hex = file_sha256(path)
+    if not sha256_hex:
+        return None
+    return sha256_hex
+
+
+#------------------------------------------------------------------
+# 판정 엔진 이름 (라벨의 engine_version)
+# -out: engine_version:str = 'moai_decide 0.1.0 / llm=Qwen3.5-4B-MLX-4bit / vlm=qwen4-35b-a3b-reap25-ssd'
+#------------------------------------------------------------------
+def _engine_version() -> str:
+    models = _load_settings().get("MODELS", {}) or {}
+    llm_name = os.path.basename(str(models.get("LLM_MODEL", "") or "").rstrip("/"))
+    vlm_name = os.path.basename(str(models.get("VLM_MODEL", "") or "").rstrip("/"))
+    if not llm_name:
+        llm_name = "auto"
+    if not vlm_name:
+        vlm_name = "auto"
+    return f"moai_decide {app.version} / llm={llm_name} / vlm={vlm_name}"
+
+
+#------------------------------------------------------------------
+# 라벨 기능 설정 · 서명 키를 돌려준다. 꺼져 있거나 키가 없으면 503.
+# -out: label_settings:dict = settings['LABEL']
+# -out: keys:dict = {키id: 비밀값} (예전 키 포함)
+# -out: active_key_id:str = 새 라벨을 서명할 키 id
+#------------------------------------------------------------------
+def _require_label():
+    label_settings = _load_settings().get("LABEL", {}) or {}
+    if not label_settings.get("ENABLED", False):
+        raise HTTPException(status_code=503,
+                            detail="등급 라벨이 꺼져 있습니다. settings.yaml 의 LABEL.ENABLED 를 true 로 바꾸고 서버를 다시 시작하세요.")
+
+    keys = load_label_keys(label_settings)
+    active_key_id = str(label_settings.get("ACTIVE_KEY_ID", "") or "")
+    if active_key_id not in keys:
+        raise HTTPException(status_code=503,
+                            detail=f"서명 키가 없습니다. LABEL.KEYS 에 ACTIVE_KEY_ID('{active_key_id}') 의 비밀값을 넣으세요 (env: 환경변수도 확인).")
+    return label_settings, keys, active_key_id
+
+
+#------------------------------------------------------------------
+# 결과 저장소에서 '분류에 성공한' 결과를 찾는다. 없으면 404, 실패한 분류면 409.
+# -in : request_id:str = 요청 ID
+# -out: result:dict = ResultStore.get_result() 결과
+#------------------------------------------------------------------
+def _get_success_result(request_id:str) -> dict:
+    result = get_result_store().get_result(request_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"요청 ID {request_id} 에 해당하는 결과를 찾을 수 없습니다.")
+    if result.get("status") != "success":
+        raise HTTPException(status_code=409,
+                            detail=f"분류에 실패한 결과라 라벨이 없습니다 (error_code={result.get('error_code')}).")
+    return result
+
+
+#------------------------------------------------------------------
+# 분류 결과로 서명된 라벨 묶음을 만든다.
+# -in : result:dict = 성공한 분류 결과
+# -in : keys:dict · active_key_id:str = _require_label() 결과
+# -out: bundle:dict
+#------------------------------------------------------------------
+def _make_label(result:dict, keys:dict, active_key_id:str) -> dict:
+    return build_label_bundle(result=result, key_id=active_key_id, secret=keys[active_key_id])
+
+
+#------------------------------------------------------------------
+# 콜백 본문에 넣을 라벨을 만든다. (CallbackSender 가 부름, MD-002 FR-003)
+# => 라벨이 꺼져 있거나 만들 수 없으면 None (콜백은 라벨 없이 그대로 보냄)
+# -in : request_id:str = 요청 ID
+# -out: bundle:Optional[dict]
+#------------------------------------------------------------------
+def _label_for_callback(request_id:str) -> Optional[dict]:
+    try:
+        label_settings, keys, active_key_id = _require_label()
+        result = _get_success_result(request_id)
+        return _make_label(result=result, keys=keys, active_key_id=active_key_id)
+    except HTTPException:
+        return None   # 라벨 꺼짐 · 키 없음 · 결과 없음 → 라벨 없이
+
+
+#------------------------------------------------------------------
+# 같은 본문 해시의 DB 최신 판정과 라벨을 비교한다. (DB 가 기준)
+# -in : bundle:dict = 서명이 맞는 라벨 묶음
+# -out: stale:bool = True 면 DB 최신 등급이 라벨과 다름
+# -out: db_grade:Optional[str] · db_request_id:Optional[str] = DB 최신 판정 (없으면 None)
+#------------------------------------------------------------------
+def _compare_with_db(bundle:dict):
+    content_sha256 = bundle.get("content_sha256")
+    if not content_sha256:
+        return False, None, None
+
+    db_results = get_result_store().find_by_hash(content_sha256)
+    if not db_results:
+        return False, None, None
+
+    # 같은 doc_id 의 최신 판정을 우선, 없으면 전체 최신
+    chosen_result = db_results[0]
+    for db_result in db_results:
+        if db_result.get("doc_id") == bundle.get("doc_id"):
+            chosen_result = db_result
+            break
+
+    db_grade = effective_grade(chosen_result)   # [bong][2026-12-16] MD-003 사람이 정한 등급 우선
+    stale = db_grade != bundle.get("grade")
+    return stale, db_grade, chosen_result.get("request_id")
+
+
+#----------------------------------------------------------------------
+# GET /label/by-hash/{sha256} — 본문 해시로 최신 라벨 다시 찾기 (US4, FR-007)
+# => 꼬리표가 사라진 파일도 본문이 그대로면 등급을 복원한다. 'sha256:' 앞머리는 붙여도 되고 대소문자 무시.
+# -in : sha256:str = 'a3f5…' (16진수 64자)
+# -out: LabelByHashResponse = {content_sha256, count, labels:[라벨 묶음, …]} (최근 판정이 맨 앞, doc_id 마다 1건)
+#       400 = 해시 형식 틀림, 404 = 없음 ('재분류 필요')
+#----------------------------------------------------------------------
+@app.get("/label/by-hash/{sha256}", response_model=LabelByHashResponse)
+def get_label_by_hash(sha256:str):
+    """본문 sha256 으로 저장된 최신 등급 라벨을 찾는다."""
+    label_settings, keys, active_key_id = _require_label()
+
+    # 1) 해시 형식 정리 · 확인
+    content_sha256 = sha256.strip().lower()
+    if content_sha256.startswith("sha256:"):
+        content_sha256 = content_sha256[len("sha256:"):]
+    if re.match(SHA256_HEX_PATTERN, content_sha256) is None:
+        raise HTTPException(status_code=400, detail=f"sha256 은 16진수 64자여야 합니다: {sha256}")
+
+    # 2) 조회
+    results = get_result_store().find_by_hash(content_sha256)
+    if not results:
+        raise HTTPException(status_code=404,
+                            detail="재분류 필요 : 이 본문 해시로 분류한 결과가 없습니다 (내용이 한 바이트라도 바뀌면 해시가 달라집니다).")
+
+    # 3) 라벨 묶음 목록
+    labels:list = []
+    for result in results:
+        labels.append(_make_label(result=result, keys=keys, active_key_id=active_key_id))
+
+    return JSONResponse(content={"content_sha256": content_sha256, "count": len(labels), "labels": labels})
+
+
+#----------------------------------------------------------------------
+# GET /label/{request_id} — 서명된 라벨 묶음 (US1, FR-001 · FR-002)
+# -in : request_id:str = 분류 결과 요청 ID
+# -out: LabelBundle (moai.label/v1), 404 = 결과 없음, 409 = 분류 실패한 결과, 503 = 라벨 꺼짐 · 키 없음
+#----------------------------------------------------------------------
+@app.get("/label/{request_id}", response_model=LabelBundle)
+def get_label(request_id:str):
+    """분류 결과의 등급 라벨 묶음(서명 포함)을 돌려준다."""
+    label_settings, keys, active_key_id = _require_label()
+    result = _get_success_result(request_id)
+    bundle = _make_label(result=result, keys=keys, active_key_id=active_key_id)
+    # JSONResponse 로 그대로 : pydantic 이 숫자 형식을 바꾸면 서명 대상 바이트가 달라질 수 있어서
+    return JSONResponse(content=bundle)
+
+
+#----------------------------------------------------------------------
+# POST /label/verify — 라벨 묶음 또는 파일 경로 검증 (US1 · US3, FR-002)
+# -in : LabelVerifyRequest = {"bundle": {...}} 또는 {"path": "/a/보고서.hwp"} (둘 중 하나)
+# -out: LabelVerifyResult = {valid, reason, source, content_check, actual_content_sha256, stale, db_grade, db_request_id, bundle}
+#   reason : ok · bad_schema · unknown_key · signature_mismatch · content_mismatch(다른 파일의 꼬리표) · no_tag(꼬리표 없음)
+#   stale  : 서명은 맞지만 DB 최신 등급이 다름 → DB 값을 따를 것
+#----------------------------------------------------------------------
+@app.post("/label/verify", response_model=LabelVerifyResult)
+def verify_label(request:LabelVerifyRequest):
+    """라벨 묶음의 서명, (경로면) 본문 해시, DB 최신 판정과의 일치를 검사한다."""
+    label_settings, keys, active_key_id = _require_label()
+
+    has_bundle = request.bundle is not None
+    has_path = bool(request.path)
+    if has_bundle == has_path:
+        raise HTTPException(status_code=400, detail="bundle 과 path 중 하나만 보내세요.")
+
+    #==============================================================
+    # 1) 묶음을 직접 받은 경우 : 서명 → DB 비교
+    #==============================================================
+    if has_bundle:
+        valid, reason = verify_bundle(bundle=request.bundle, keys=keys)
+        verify_result = LabelVerifyResult(valid=valid, reason=reason, source="bundle", bundle=request.bundle)
+        if valid:
+            verify_result.stale, verify_result.db_grade, verify_result.db_request_id = _compare_with_db(request.bundle)
+        return verify_result
+
+    #==============================================================
+    # 2) 파일 경로 : 꼬리표(ADS → 사이드카) 또는 사본 속성 읽기 → 서명 → 본문 해시 → DB 비교
+    #==============================================================
+    settings = _load_settings()
+    path_ok, path_message = validate_source_path(path=request.path, settings=settings)
+    if not path_ok or is_url(request.path):
+        raise HTTPException(status_code=400, detail=f"PATH_NOT_ALLOWED: {path_message or 'URL 은 검사할 수 없습니다'}")
+    if not os.path.isfile(request.path):
+        raise HTTPException(status_code=404, detail=f"파일을 찾을 수 없습니다: {request.path}")
+
+    stream_name = label_settings.get("ADS_STREAM_NAME", "moai.label")
+    sidecar_suffix = label_settings.get("SIDECAR_SUFFIX", ".moai-label.json")
+    actual_sha256 = file_sha256(request.path)
+
+    # 2-1) 꼬리표 읽기, 없으면 사본 속성(MoaiLabelJson)
+    bundle, source = read_tag(path=request.path, stream_name=stream_name, sidecar_suffix=sidecar_suffix)
+    if bundle is None:
+        copy_properties = read_copy_properties(request.path)
+        if copy_properties.get("MoaiLabelJson"):
+            try:
+                bundle = json.loads(copy_properties["MoaiLabelJson"])
+                source = "copy"
+            except Exception:
+                bundle = None
+
+    if bundle is None:
+        # 꼬리표가 없으면 해시로 찾아볼 수 있게 DB 값만 알려 줌
+        no_tag_result = LabelVerifyResult(valid=False, reason="no_tag", source="", actual_content_sha256=actual_sha256)
+        db_results = get_result_store().find_by_hash(actual_sha256) if actual_sha256 else []
+        if db_results:
+            no_tag_result.db_grade = effective_grade(db_results[0])   # [bong][2026-12-16] MD-003 사람이 정한 등급 우선
+            no_tag_result.db_request_id = db_results[0].get("request_id")
+        return no_tag_result
+
+    # 2-2) 서명
+    valid, reason = verify_bundle(bundle=bundle, keys=keys)
+    verify_result = LabelVerifyResult(valid=valid, reason=reason, source=source,
+                                      actual_content_sha256=actual_sha256, bundle=bundle)
+    if not valid:
+        return verify_result
+
+    # 2-3) 본문 해시 (사본은 원래 내용이 달라 비교하지 않음 — 라벨의 해시는 '원본' 해시)
+    if source == "copy":
+        verify_result.content_check = "skipped_copy"
+    elif not bundle.get("content_sha256"):
+        verify_result.content_check = "not_applicable"
+    elif bundle["content_sha256"] == actual_sha256:
+        verify_result.content_check = "match"
+    else:
+        verify_result.content_check = "mismatch"
+        verify_result.valid = False
+        verify_result.reason = "content_mismatch"   # 다른 파일의 꼬리표를 붙였거나, 꼬리표를 붙인 뒤 내용이 바뀜
+        return verify_result
+
+    # 2-4) DB 비교
+    verify_result.stale, verify_result.db_grade, verify_result.db_request_id = _compare_with_db(bundle)
+    return verify_result
+
+
+#----------------------------------------------------------------------
+# POST /label/apply — 사본에 등급 속성 기록 또는 보조 꼬리표 (US2 · US3, FR-004 ~ FR-006)
+# => 원본 본문은 절대 고치지 않는다. 작업 전후 원본 sha256 을 비교해 결과에 남긴다.
+# -in : LabelApplyRequest = {"request_id": "…", "copy": true, "output_dir": "/Volumes/데이터/라벨사본"(선택)}
+# -out: LabelApplyResult = {mode: copy|ads|sidecar|off, output_path, fallback_reason, original_unchanged, …}
+#       404 = 결과 · 원본 없음, 409 = 분류 실패 · URL 입력 · 원본이 분류 뒤 바뀜, 400 = 경로 · 출력 폴더 불허
+#----------------------------------------------------------------------
+@app.post("/label/apply", response_model=LabelApplyResult)
+def apply_label(request:LabelApplyRequest):
+    """분류 결과의 등급을 사본 속성 또는 보조 꼬리표로 기록한다."""
+    label_settings, keys, active_key_id = _require_label()
+    settings = _load_settings()
+
+    # 1) 결과 · 원본 확인
+    result = _get_success_result(request.request_id)
+    source_path = result.get("input_path", "")
+    if is_url(source_path):
+        raise HTTPException(status_code=409, detail="URL 로 분류한 결과라 기록할 원본 파일이 없습니다.")
+    path_ok, path_message = validate_source_path(path=source_path, settings=settings)
+    if not path_ok:
+        raise HTTPException(status_code=400, detail=f"PATH_NOT_ALLOWED: {path_message}")
+    if not os.path.isfile(source_path):
+        raise HTTPException(status_code=404, detail=f"원본 파일을 찾을 수 없습니다: {source_path}")
+
+    # 2) 원본이 분류한 뒤 바뀌지 않았는지 (바뀌었으면 이 라벨은 지금 파일의 등급이 아님)
+    sha256_before = file_sha256(source_path)
+    classified_sha256 = result.get("content_sha256")
+    if classified_sha256 and classified_sha256 != sha256_before:
+        raise HTTPException(status_code=409, detail="재분류 필요 : 원본 파일 내용이 분류한 뒤 바뀌었습니다.")
+
+    bundle = _make_label(result=result, keys=keys, active_key_id=active_key_id)
+    extension = os.path.splitext(source_path)[1].lower()
+    apply_formats = []
+    for format_extension in label_settings.get("APPLY_FORMATS", []) or []:
+        apply_formats.append(str(format_extension).lower())   # 설정 확장자를 소문자로 맞춤
+
+    mode:str = ""; output_path:str = ""; fallback_reason:str = ""; copy_sha256:str = ""; message:str = ""
+
+    #==============================================================
+    # 3) 사본 : 지원 형식이고 copy=true 이고 보호(DRM · 암호화)되지 않았을 때
+    #==============================================================
+    wants_copy = request.copy_file and extension in apply_formats
+    if wants_copy:
+        is_protected, protected_reason = detect_protected(source_path)
+        if is_protected:
+            fallback_reason = f"사본 대신 꼬리표 : {protected_reason}"
+        else:
+            # 출력 폴더 확인
+            output_dir = request.output_dir or label_settings.get("OUTPUT_DIR", "data/label_out")
+            dir_ok, dir_message = is_output_dir_allowed(output_dir=output_dir, settings=settings)
+            if not dir_ok:
+                raise HTTPException(status_code=400, detail=f"OUTPUT_DIR_NOT_ALLOWED: {dir_message}")
+
+            # 사본 이름 : 보고서.docx → 보고서.S.25b8eec0.docx (등급 · 요청 ID 앞 8자리)
+            stem = os.path.splitext(os.path.basename(source_path))[0]
+            output_path = os.path.join(output_dir, f"{stem}.{bundle['grade']}.{request.request_id[:8]}{extension}")
+            copy_ok, copy_message = write_copy(source_path=source_path, output_path=output_path, bundle=bundle)
+            if copy_ok:
+                mode = "copy"
+                copy_sha256 = file_sha256(output_path)
+            else:
+                output_path = ""
+                fallback_reason = f"사본 대신 꼬리표 : {copy_message}"
+
+    #==============================================================
+    # 4) 보조 꼬리표 : 사본을 만들지 않았으면 (지원 안 하는 형식 · copy=false · 보호 · 사본 실패)
+    #==============================================================
+    if mode != "copy":
+        chosen_mode, choose_reason = choose_tag_mode(tag_mode=label_settings.get("TAG_MODE", "auto"), path=source_path)
+        reasons:list = []
+        for reason_text in [fallback_reason, choose_reason]:
+            if reason_text:
+                reasons.append(reason_text)
+        tag_result = write_tag(
+            path=source_path, bundle=bundle, mode=chosen_mode,
+            stream_name=label_settings.get("ADS_STREAM_NAME", "moai.label"),
+            sidecar_suffix=label_settings.get("SIDECAR_SUFFIX", ".moai-label.json"),
+            fallback_reason=" / ".join(reasons),
+        )
+        if tag_result["mode"] == "failed":
+            raise HTTPException(status_code=500, detail=f"꼬리표를 쓰지 못했습니다: {tag_result['message']}")
+        mode = tag_result["mode"]
+        output_path = tag_result["output_path"]
+        fallback_reason = tag_result["fallback_reason"]
+        message = tag_result["message"]
+
+    # 5) 원본 본문이 그대로인지 (FR-005)
+    sha256_after = file_sha256(source_path)
+    original_unchanged = sha256_before == sha256_after
+    if not original_unchanged:
+        print(f"[error]apply_label=>원본 해시가 바뀜! {source_path} ({sha256_before} → {sha256_after})")
+
+    return LabelApplyResult(
+        request_id=request.request_id,
+        source_path=source_path,
+        mode=mode,
+        output_path=output_path,
+        fallback_reason=fallback_reason,
+        original_sha256_before=sha256_before,
+        original_sha256_after=sha256_after,
+        original_unchanged=original_unchanged,
+        copy_sha256=copy_sha256,
+        message=message,
+        bundle=bundle,
+    )
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-003 확률 기반 트리아지와 검토 · 승인 API
+#   => 저장 직전에 review_status 를 계산하고(_classify_and_save), 담당자 검토 · 승인 · 대기 목록 · 통계 API 를 연다.
+#   => 판정 등급(code)은 절대 바꾸지 않는다. 사람이 정한 등급은 final_grade 에 따로 둔다.
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 저장할 결과의 검토 상태를 정한다.
+# -in : response:ClassifyResponse = 성공한 분류 응답
+# -in : request_id:str = 요청 ID (표본 선택에 씀)
+# -in : doc_id:str|None · content_sha256:str|None = 같은 문서의 사람 확정을 찾는 열쇠
+# -out: review:dict|None = save_result(review=…) 에 넘길 값 (TRIAGE 꺼짐 · 오류면 None)
+# -out: override_source:dict|None = 이어받은 사람 확정 결과 (없으면 None)
+#------------------------------------------------------------------
+def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[str],
+                     content_sha256:Optional[str]):
+    try:
+        triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
+        if not triage_settings.get("ENABLED"):
+            return None, None
+
+        judged_code = response.result.code
+        judged_probs = response.result.probs
+
+        # [bong][2026-12-16] MD-005 : 업무 기본등급을 반영한 최종 등급 (없으면 판정 등급)
+        final_code = response.result.final_grade or judged_code
+        inferred_raise = response.result.grade_source == SOURCE_INFERRED
+
+        # 1) 같은 문서를 사람이 이미 정했으면 그 등급 유지 (FR-007, US3)
+        override_source = get_result_store().find_manual_override(doc_id=doc_id, content_sha256=content_sha256)
+        if override_source is not None:
+            review = {
+                "review_status": REVIEW_REVIEWED,
+                "review_reason": REASON_OVERRIDE_KEPT,
+                "provisional_grade": None,
+                "final_grade": override_source["final_grade"],
+                "manual_override": True,
+                "reviewer": override_source.get("reviewer"),
+                "reviewed_at": override_source.get("reviewed_at"),
+            }
+            return review, override_source
+
+        # 2) 규칙대로 트리아지 (US1 · US4)
+        decided = decide_review_status(code=judged_code, probs=judged_probs, request_id=request_id,
+                                       triage_settings=triage_settings,
+                                       final_code=final_code, inferred_raise=inferred_raise)   # [bong][2026-12-16] MD-005
+        review = dict(decided)
+        review["final_grade"] = final_code         # 처음 최종 등급 = 판정 등급 ([bong][2026-12-16] MD-005 : 업무 상속 반영)
+        review["manual_override"] = False
+        review["reviewer"] = None
+        review["reviewed_at"] = None
+        return review, None
+
+    except Exception as e:
+        # 트리아지가 실패해도 분류 결과 저장은 해야 함 → 검토 필드만 비움
+        print(f"[error]_triage_for_save=>{e}")
+        traceback.print_exc()
+        return None, None
+
+
+#------------------------------------------------------------------
+# 검토 필드를 응답 객체 · 저장용 dict 양쪽에 넣는다.
+#------------------------------------------------------------------
+def _apply_review_to_response(response:ClassifyResponse, response_dict:dict, review:dict):
+    response_fields = ["review_status", "review_reason", "provisional_grade", "final_grade", "manual_override"]
+    for field_name in response_fields:
+        setattr(response.result, field_name, review.get(field_name))
+        response_dict["result"][field_name] = review.get(field_name)
+
+
+#------------------------------------------------------------------
+# 검토자 이름 : 본문 값이 있으면 그것, 없으면 X-Reviewer 헤더 (둘 다 없으면 400)
+#   => 1단계는 헤더로 받고 인증 연동은 MD-001 연동 계약에 따름 (spec Edge Cases)
+#------------------------------------------------------------------
+def _resolve_actor(body_value:str, header_value:Optional[str], field_name:str) -> str:
+    actor = (body_value or "").strip()
+    if not actor:
+        actor = (header_value or "").strip()
+    if not actor:
+        raise HTTPException(status_code=400, detail=f"{field_name} 가 필요합니다 (본문 {field_name} 또는 X-Reviewer 헤더).")
+    return actor
+
+
+#------------------------------------------------------------------
+# 검토할 결과를 꺼낸다. 없으면 404, 분류 실패면 409.
+#------------------------------------------------------------------
+def _get_reviewable_result(request_id:str) -> dict:
+    result = get_result_store().get_result(request_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"요청 ID {request_id}에 해당하는 결과를 찾을 수 없습니다.")
+    if result.get("status") != "success":
+        raise HTTPException(status_code=409, detail=f"분류에 실패한 결과는 검토할 수 없습니다 (error_code={result.get('error_code')}).")
+    return result
+
+
+#------------------------------------------------------------------
+# 'BAD_REQUEST: …' · 'CONFLICT: …' 오류 글을 HTTP 400 · 409 로 바꿔 던진다.
+#------------------------------------------------------------------
+def _raise_rule_error(error_text:str):
+    if error_text.startswith("CONFLICT:"):
+        raise HTTPException(status_code=409, detail=error_text[len("CONFLICT:"):].strip())
+    raise HTTPException(status_code=400, detail=error_text.replace("BAD_REQUEST:", "", 1).strip())
+
+
+#------------------------------------------------------------------
+# 검토 계획을 DB 에 반영하고 응답을 만든다. (review · approve 공통)
+#------------------------------------------------------------------
+def _commit_review(result:dict, plan:dict, actor:str, reason:str, set_reviewer:bool) -> ReviewResponse:
+    result_store = get_result_store()
+    request_id = result["request_id"]
+    history_id, error = result_store.update_review(
+        request_id=request_id, expected_status=result.get("review_status"), plan=plan, actor=actor,
+        from_grade=effective_grade(result), reason=reason, set_reviewer=set_reviewer,
+    )
+    if error == REVIEW_UPDATE_CONFLICT:
+        raise HTTPException(status_code=409, detail="다른 검토가 먼저 반영됐습니다. 결과를 다시 읽고 시도하세요.")
+    if error != REVIEW_UPDATE_OK:
+        raise HTTPException(status_code=500, detail="검토 결과를 저장하지 못했습니다.")
+
+    updated = result_store.get_result(request_id)
+    return ReviewResponse(
+        request_id=request_id,
+        review_status=updated["review_status"],
+        review_reason=updated.get("review_reason"),
+        judged_grade=updated["code"],
+        final_grade=effective_grade(updated),
+        pending_grade=updated.get("pending_grade"),
+        manual_override=bool(updated.get("manual_override")),
+        reviewer=updated.get("reviewer"),
+        reviewed_at=updated.get("reviewed_at"),
+        history_id=history_id,
+        history=result_store.list_review_history(request_id),
+    )
+
+
+#----------------------------------------------------------------------
+# POST /results/{request_id}/review — 담당자 확인 · 등급 변경 (US2, FR-003 · FR-004)
+# => confirm : 지금 등급 확정 / change : 상향은 바로 반영, 하향은 사유 필수 + (설정이면) 승인 대기
+# -in : request_id:str, ReviewRequest {action, new_grade, reason, reviewer}, 헤더 X-Reviewer
+# -out: ReviewResponse (400 사유 없음 · 잘못된 값, 404 없음, 409 분류 실패 · 승인 대기 중 · 동시 변경)
+#----------------------------------------------------------------------
+@app.post("/results/{request_id}/review", response_model=ReviewResponse)
+def review_result(request_id:str, request:ReviewRequest, x_reviewer:Optional[str] = Header(default=None)):
+    reviewer = _resolve_actor(body_value=request.reviewer, header_value=x_reviewer, field_name="reviewer")
+    result = _get_reviewable_result(request_id)
+
+    triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
+    new_grade = None
+    if request.new_grade:
+        new_grade = request.new_grade.strip().upper()   # 's' 도 받음
+
+    plan, error_text = validate_review_action(
+        current_status=result.get("review_status"), current_grade=effective_grade(result),
+        action=request.action.strip().lower(), new_grade=new_grade, reason=request.reason,
+        downgrade_needs_approval=bool(triage_settings.get("DOWNGRADE_NEEDS_APPROVAL")),
+    )
+    if error_text:
+        _raise_rule_error(error_text)
+
+    return _commit_review(result=result, plan=plan, actor=reviewer, reason=request.reason, set_reviewer=True)
+
+
+#----------------------------------------------------------------------
+# POST /results/{request_id}/approve — 하향 변경 승인 · 반려 (US2 시나리오 3)
+# -in : request_id:str, ApproveRequest {approve, approver, reason}, 헤더 X-Reviewer
+# -out: ReviewResponse (400 요청자 본인 승인, 404 없음, 409 승인 대기 아님)
+#----------------------------------------------------------------------
+@app.post("/results/{request_id}/approve", response_model=ReviewResponse)
+def approve_result(request_id:str, request:ApproveRequest, x_reviewer:Optional[str] = Header(default=None)):
+    approver = _resolve_actor(body_value=request.approver, header_value=x_reviewer, field_name="approver")
+    result = _get_reviewable_result(request_id)
+
+    plan, error_text = validate_approve_action(
+        current_status=result.get("review_status"), current_grade=effective_grade(result),
+        pending_grade=result.get("pending_grade"), approve=request.approve,
+        approver=approver, requester=result.get("reviewer") or "",
+    )
+    if error_text:
+        _raise_rule_error(error_text)
+
+    # 승인 · 반려한 사람이 최종 확정자가 됨
+    return _commit_review(result=result, plan=plan, actor=approver, reason=request.reason, set_reviewer=True)
+
+
+#----------------------------------------------------------------------
+# GET /results/{request_id}/history — 검토 이력 (FR-005)
+#----------------------------------------------------------------------
+@app.get("/results/{request_id}/history")
+def get_review_history(request_id:str):
+    result_store = get_result_store()
+    if result_store.get_result(request_id) is None:
+        raise HTTPException(status_code=404, detail=f"요청 ID {request_id}에 해당하는 결과를 찾을 수 없습니다.")
+    history = result_store.list_review_history(request_id)
+    return {"request_id": request_id, "count": len(history), "history": history}
+
+
+#----------------------------------------------------------------------
+# GET /triage/stats — 사유별 검토 대기 수 · 표본 점검 오분류율 (US4, FR-002b)
+#----------------------------------------------------------------------
+@app.get("/triage/stats")
+def get_triage_stats():
+    stats = get_result_store().get_triage_stats()
+    triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
+    stats["settings"] = {
+        "ENABLED": triage_settings.get("ENABLED"),
+        "AUTO_CONFIRM_THRESHOLD": triage_settings.get("AUTO_CONFIRM_THRESHOLD"),
+        "MIN_MARGIN": triage_settings.get("MIN_MARGIN"),
+        "C_RISK_THRESHOLD": triage_settings.get("C_RISK_THRESHOLD"),
+        "S_RISK_THRESHOLD": triage_settings.get("S_RISK_THRESHOLD"),
+        "SAMPLE_RATE": triage_settings.get("SAMPLE_RATE"),
+    }
+    return stats
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-004 택소노미(고객 분류체계) 자동 분류 PoC
+#   => options.taxonomy 이름이 있으면 C/S/O 판정에 쓴 글을 다시 써서 그 분류체계의 dc_id 를 단계별로 판정한다.
+#   => 분류체계는 서버 시작 때 TAXONOMY.SETS 에서 미리 읽는다 (로드 실패는 /taxonomies 에 이유와 함께 보임).
+#######################################################################################################
+
+#------------------------------------------------------------------
+# TAXONOMY.SETS 의 분류체계를 모두 읽어 분류기를 만든다.
+# -in : settings:dict = settings.yaml 전체
+#------------------------------------------------------------------
+def _load_taxonomies(settings:dict):
+    global _g_taxonomy_classifiers, _g_taxonomy_errors, _g_taxonomy_warnings
+    _g_taxonomy_classifiers = {}
+    _g_taxonomy_errors = {}
+    _g_taxonomy_warnings = {}
+
+    taxonomy_settings = settings.get("TAXONOMY") or {}
+    if not taxonomy_settings.get("ENABLED", False):
+        print("*택소노미: 꺼짐 (TAXONOMY.ENABLED=false)")
+        return
+
+    vlm_base_url = settings.get("MODELS", {}).get("VLM_BASE_URL", "http://localhost:8085")
+    vlm_model = settings.get("MODELS", {}).get("VLM_MODEL", "")
+    for name, path in (taxonomy_settings.get("SETS") or {}).items():
+        taxonomy, warnings, error = prepare_taxonomy(
+            path=str(path), name=str(name),
+            synonyms_dir=str(taxonomy_settings.get("SYNONYMS_DIR") or ""),
+            industries=list(taxonomy_settings.get("INDUSTRY") or []),
+            max_choices=int(taxonomy_settings.get("MAX_CHOICES", 10)),
+            max_aliases=int(taxonomy_settings.get("MAX_ALIASES", 6)),
+        )
+        _g_taxonomy_warnings[name] = warnings
+        if taxonomy is None:
+            _g_taxonomy_errors[name] = error
+            print(f"[error]택소노미 '{name}' 로드 실패 => {error}")
+            continue
+        _g_taxonomy_classifiers[name] = TaxonomyClassifier(
+            taxonomy=taxonomy, vlm_base_url=vlm_base_url, vlm_model=vlm_model, settings=taxonomy_settings,
+        )
+        summary = taxonomy.summary()
+        print(f"*택소노미 '{name}' 로드 : 노드 {summary['node_count']}개 (사용 {summary['active_count']}), "
+              f"한 단계 보기 최대 {summary['max_choices_per_level']}개")
+        for warning in warnings:
+            print(f"[warn]택소노미 '{name}' => {warning}")
+
+
+#------------------------------------------------------------------
+# 요청의 택소노미 판정을 한다. (문서 · CAD 공통)
+# -in : request:ClassifyRequest = options.taxonomy · rule_candidates 를 봄
+# -in : text:str = C/S/O 판정에 쓴 글 (추출 1회 재사용, US4)
+# -out: taxonomy_result:dict|None = options.taxonomy 가 없으면 None
+#------------------------------------------------------------------
+def _run_taxonomy(request:ClassifyRequest, text:str) -> Optional[dict]:
+    taxonomy_name = _taxonomy_name_for(request=request)   # [bong][2026-12-16] MD-005 : 업무 추정에 필요하면 그 분류체계로
+    if not taxonomy_name:
+        return None
+
+    taxonomy_settings = _load_settings().get("TAXONOMY") or {}
+    if not taxonomy_settings.get("ENABLED", False):
+        return {"status": "skipped", "taxonomy": taxonomy_name, "error": "TAXONOMY.ENABLED 가 false 라 판정하지 않았습니다."}
+
+    classifier = _g_taxonomy_classifiers.get(taxonomy_name)
+    if classifier is None:
+        reason = _g_taxonomy_errors.get(taxonomy_name) or f"알 수 없는 분류체계입니다 (TAXONOMY.SETS 에 없음): {taxonomy_name}"
+        return {"status": "error", "taxonomy": taxonomy_name, "error": reason}
+
+    # 규칙 엔진 후보 (FR-009) : 문자열만, 공백 정리
+    rule_candidates:list = []
+    for candidate in request.options.rule_candidates or []:
+        candidate_text = str(candidate).strip()
+        if candidate_text:
+            rule_candidates.append(candidate_text)
+    unknown_candidates:list = []
+    for candidate in rule_candidates:
+        if candidate not in classifier.taxonomy.nodes:
+            unknown_candidates.append(candidate)   # 분류체계에 없는 dc_id (오타 · 다른 판 체계)
+
+    # MODE=fallback 이고 규칙 후보가 있으면 VLM 을 건너뜀 (규칙이 못 정한 문서만 VLM 으로)
+    is_fallback_mode = str(taxonomy_settings.get("MODE", "always")).lower() == "fallback"
+    if is_fallback_mode and rule_candidates:
+        first_candidate = rule_candidates[0]
+        path:list = []
+        path_text = ""
+        if first_candidate in classifier.taxonomy.nodes:
+            path = classifier.taxonomy.path_ids(first_candidate)
+            path_text = classifier.taxonomy.path_text(first_candidate)
+        return {"status": "success", "source": "rule", "taxonomy": taxonomy_name, "dc_id": first_candidate,
+                "path": path, "path_text": path_text, "prob": None, "levels": [], "second": None,
+                "stopped_at_level": None, "unassigned": False, "rule_candidates": rule_candidates,
+                "rule_candidates_unknown": unknown_candidates,
+                "rationale": "규칙 엔진 후보를 그대로 씀 (MODE=fallback, VLM 판정 생략)", "vlm_calls": 0, "elapsed_sec": 0.0}
+
+    file_name = os.path.basename(request.path.split("?")[0])
+    taxonomy_result = classifier.classify(text=text, file_name=file_name)
+    taxonomy_result["source"] = "vlm"
+    if rule_candidates:
+        taxonomy_result["rule_candidates"] = rule_candidates
+        taxonomy_result["rule_candidates_unknown"] = unknown_candidates
+    return taxonomy_result
+
+
+#------------------------------------------------------------------
+# 이미지 · 동영상처럼 PoC 가 지원하지 않는 입력에 택소노미를 요청했으면 'skipped' 를 남긴다.
+#------------------------------------------------------------------
+def _mark_taxonomy_skipped(request:ClassifyRequest, response:ClassifyResponse):
+    if response is None or response.result is None:
+        return
+    taxonomy_name = (request.options.taxonomy or "").strip()   # 요청이 직접 달라고 한 경우만 '건너뜀' 을 남김
+    if taxonomy_name and response.result.taxonomy_result is None:
+        response.result.taxonomy_result = {
+            "status": "skipped", "taxonomy": taxonomy_name,
+            "error": f"택소노미 PoC 는 문서 · CAD 만 판정합니다 (source_type={request.source_type.value}).",
+        }
+
+
+#----------------------------------------------------------------------
+# GET /taxonomies — 읽어 둔 분류체계 목록
+#----------------------------------------------------------------------
+@app.get("/taxonomies")
+def list_taxonomies():
+    loaded:list = []
+    for name, classifier in _g_taxonomy_classifiers.items():
+        summary = classifier.taxonomy.summary()
+        summary["warnings"] = _g_taxonomy_warnings.get(name, [])
+        loaded.append(summary)
+    return {"count": len(loaded), "taxonomies": loaded, "errors": _g_taxonomy_errors}
+
+
+#----------------------------------------------------------------------
+# GET /taxonomies/{name} — 노드 · 자동 생성 설명 · 단계별 보기 (US2 시나리오 1)
+#----------------------------------------------------------------------
+@app.get("/taxonomies/{name}")
+def get_taxonomy(name:str):
+    classifier = _g_taxonomy_classifiers.get(name)
+    if classifier is None:
+        if name in _g_taxonomy_errors:
+            raise HTTPException(status_code=409, detail=f"분류체계 '{name}' 로드 실패: {_g_taxonomy_errors[name]}")
+        raise HTTPException(status_code=404, detail=f"분류체계 '{name}' 가 없습니다 (TAXONOMY.SETS 확인).")
+
+    taxonomy = classifier.taxonomy
+    nodes:list = []
+    for dc_id in taxonomy.nodes:
+        node_dict = taxonomy.nodes[dc_id].to_dict()
+        node_dict["path_text"] = taxonomy.path_text(dc_id)
+        node_dict["choices"] = taxonomy.choices_under(dc_id)   # 이 노드를 고른 뒤 다음 단계 보기
+        nodes.append(node_dict)
+
+    summary = taxonomy.summary()
+    summary["warnings"] = _g_taxonomy_warnings.get(name, [])
+    summary["top_choices"] = taxonomy.choices_under(None)
+    summary["description_counts"] = getattr(taxonomy, "description_counts", {})
+    summary["nodes"] = nodes
+    return summary
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-005 업무 기본등급 상속과 내용 기반 상향
+#   => 최종 등급 = max(업무 기본등급, 내용 판정). 내용 판정(label · code · probs)은 그대로 두고
+#      final_grade · grade_source · business_default · business_key 를 따로 준다.
+#   => 저장 직전 한 곳(_classify_and_save)에서 모든 입력 유형(문서 · 이미지 · 동영상 · CAD)에 적용한다 (plan 결정 1).
+#######################################################################################################
+
+#------------------------------------------------------------------
+# BUSINESS_GRADE 설정 (빠진 키는 기본값)
+#------------------------------------------------------------------
+def _business_settings() -> dict:
+    business_settings = {"ENABLED": False, "PATH": "config/business_grades.yaml", "TAXONOMY": "",
+                         "INFER": False, "INFER_MIN_PROB": 0.8}
+    for key, value in (_load_settings().get("BUSINESS_GRADE") or {}).items():
+        if value is not None:
+            business_settings[key] = value
+    return business_settings
+
+
+#------------------------------------------------------------------
+# 매핑 파일을 읽는다. (서버 시작 · POST /policy/reload)
+#   => 잘못된 등급(C/S/O 외)이면 오류를 남기고 업무 상속을 끈다 (분류는 내용 판정만으로 계속)
+# -in : settings:dict = settings.yaml 전체
+#------------------------------------------------------------------
+def _load_business_grades(settings:dict):
+    global _g_business_table, _g_business_error, _g_business_warnings
+    _g_business_table = None
+    _g_business_error = ""
+    _g_business_warnings = []
+
+    business_settings = _business_settings()
+    if not business_settings.get("ENABLED"):
+        print("*업무 기본등급: 꺼짐 (BUSINESS_GRADE.ENABLED=false)")
+        return
+
+    # 1) 매핑 경로 (상대 경로면 moai_decide 기준 — cso_policy 와 같은 방식)
+    mapping_path = str(business_settings.get("PATH") or "")
+    if not os.path.isabs(mapping_path):
+        base_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+        mapping_path = os.path.normpath(os.path.join(base_dir, "..", mapping_path))
+
+    # 2) dc_id 조상 상속에 쓸 분류체계 (MD-004 에서 이미 읽어 둔 것)
+    taxonomy = None
+    taxonomy_name = str(business_settings.get("TAXONOMY") or "").strip()
+    if taxonomy_name:
+        classifier = _g_taxonomy_classifiers.get(taxonomy_name)
+        if classifier is not None:
+            taxonomy = classifier.taxonomy
+        else:
+            _g_business_warnings.append(f"BUSINESS_GRADE.TAXONOMY '{taxonomy_name}' 가 TAXONOMY.SETS 에 없거나 로드 실패 — 하위 분류 상속 · AI 추정을 못 합니다.")
+
+    table, warnings, error = load_business_grades(path=mapping_path, taxonomy=taxonomy)
+    _g_business_warnings.extend(warnings)
+    if table is None:
+        _g_business_error = error
+        print(f"[error]업무 기본등급 매핑 로드 실패 => {error}")
+        return
+
+    _g_business_table = table
+    print(f"*업무 기본등급 매핑: 코드 {len(table.by_code)} · dc_id {len(table.by_dc_id)} · 폴더 {len(table.by_folder)} ({mapping_path})")
+    for warning in _g_business_warnings:
+        print(f"[warn]업무 기본등급 => {warning}")
+
+
+#------------------------------------------------------------------
+# 시스템이 준 업무 정보가 하나라도 있는지 (business_code · dc_id · folder_path)
+#------------------------------------------------------------------
+def _has_system_business_info(request:ClassifyRequest) -> bool:
+    options = request.options
+    for value in [options.business_code, options.dc_id, options.folder_path]:
+        if value and str(value).strip():
+            return True
+    return False
+
+
+#------------------------------------------------------------------
+# 이번 요청에 쓸 택소노미 이름
+#   => 요청이 options.taxonomy 를 주면 그것 (MD-004)
+#   => 안 줬어도 업무를 AI 로 추정해야 하면(BUSINESS_GRADE.INFER, 업무 정보 없음) BUSINESS_GRADE.TAXONOMY (MD-005 US3)
+# -out: name:str ('' 이면 택소노미 판정 안 함)
+#------------------------------------------------------------------
+def _taxonomy_name_for(request:ClassifyRequest) -> str:
+    requested_name = (request.options.taxonomy or "").strip()
+    if requested_name:
+        return requested_name
+
+    business_settings = _business_settings()
+    needs_inference = (business_settings.get("ENABLED") and business_settings.get("INFER")
+                       and _g_business_table is not None and not _has_system_business_info(request))
+    if needs_inference:
+        return str(business_settings.get("TAXONOMY") or "").strip()
+    return ""
+
+
+#------------------------------------------------------------------
+# 분류 결과에 업무 기본등급을 적용한다. (성공 결과만)
+#   => result.final_grade · grade_source · business_default · business_key · business_inferred_candidate 를 채우고
+#      근거(rationale)에 기본등급 출처 · 상향 사유를 적는다 (FR-004).
+# -in : request:ClassifyRequest · response:ClassifyResponse
+#------------------------------------------------------------------
+def _apply_business_grade(request:ClassifyRequest, response:Optional[ClassifyResponse]):
+    try:
+        if response is None or response.result is None or response.status != Status.SUCCESS:
+            return
+        business_settings = _business_settings()
+        if not business_settings.get("ENABLED"):
+            return
+
+        start_time = time.perf_counter()
+        options = request.options
+        content_grade = response.result.code
+
+        # 1) 업무 찾기 (code > dc_id > folder > AI 추정)
+        decision = resolve_business(
+            table=_g_business_table,
+            business_code=options.business_code or "", dc_id=options.dc_id or "", folder_path=options.folder_path or "",
+            taxonomy_result=response.result.taxonomy_result,
+            infer=bool(business_settings.get("INFER")),
+            infer_min_prob=float(business_settings.get("INFER_MIN_PROB", 0.8)),
+        )
+
+        # 2) 최종 등급 = max(업무, 내용)
+        final_grade, grade_source = decide_final_grade(content_grade=content_grade, decision=decision)
+        result = response.result
+        result.final_grade = final_grade
+        result.grade_source = grade_source
+        result.business_default = decision["business_default"]
+        result.business_key = decision["business_key"]
+        result.business_inferred_candidate = decision["business_inferred_candidate"]
+
+        # 3) 근거 : 업무가 등급에 관여했으면 주 근거로, 아니면 상세에 덧붙임
+        rationale = result.rationale
+        if rationale is not None:
+            content_reason = rationale.primary_reason
+            reason_text = business_reason_text(content_grade=content_grade, final_grade=final_grade,
+                                               decision=decision, content_reason=content_reason)
+            if decision["business_default"]:
+                rationale.primary_reason = reason_text
+                rationale.detail = f"내용 판정 근거: {content_reason} | {rationale.detail}".rstrip(" |")
+            else:
+                rationale.detail = f"{rationale.detail} | {reason_text}".lstrip(" |")
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        if elapsed_ms > 5:
+            print(f"[warn]_apply_business_grade=>매핑 적용 {elapsed_ms:.1f}ms (목표 5ms 미만)")
+
+    except Exception as e:
+        # 업무 상속이 실패해도 내용 판정 결과는 저장해야 함
+        print(f"[error]_apply_business_grade=>{e}")
+        traceback.print_exc()
+
+
+#----------------------------------------------------------------------
+# GET /policy/business-grades — 현재 매핑 (US2)
+#----------------------------------------------------------------------
+@app.get("/policy/business-grades")
+def get_business_grades():
+    business_settings = _business_settings()
+    response = {
+        "enabled": bool(business_settings.get("ENABLED")),
+        "infer": bool(business_settings.get("INFER")),
+        "infer_min_prob": float(business_settings.get("INFER_MIN_PROB", 0.8)),
+        "taxonomy": business_settings.get("TAXONOMY") or None,
+        "error": _g_business_error or None,
+        "warnings": _g_business_warnings,
+        "mapping": None,
+    }
+    if _g_business_table is not None:
+        response["mapping"] = _g_business_table.to_dict()
+    return response
+
+
+#----------------------------------------------------------------------
+# POST /policy/reload — 매핑 파일을 다시 읽음 (US2)
+#   => 매핑 파일(business_grades.yaml)만 다시 읽는다. settings.yaml 자체를 바꿨으면 서버 재시작.
+#   => 새 매핑에 오류가 있으면 이전 매핑을 그대로 두고 409
+#----------------------------------------------------------------------
+@app.post("/policy/reload")
+def reload_business_grades():
+    global _g_business_table, _g_business_error, _g_business_warnings
+    previous = (_g_business_table, _g_business_error, list(_g_business_warnings))
+
+    _load_business_grades(settings=_load_settings())
+    if _g_business_error:
+        failed_error = _g_business_error
+        _g_business_table, _g_business_error, _g_business_warnings = previous   # 이전 매핑 유지
+        raise HTTPException(status_code=409, detail=f"매핑 다시 읽기 실패 (이전 매핑 유지): {failed_error}")
+    return {"reloaded": True, **get_business_grades()}
