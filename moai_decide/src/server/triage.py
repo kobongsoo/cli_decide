@@ -44,7 +44,12 @@ REASON_INFERRED_RAISE = "inferred_business_raise"
 REASON_LOW_RES_PREVIEW = "low_resolution_preview"
 # [bong][2026-12-16] MD-010 : CAD 표시(대외비 · ITAR 등)가 가리키는 등급이 최종 등급보다 높음 — 표시만으로 올리지 않은 결과 (과소 분류 위험)
 REASON_MARKING_NOT_SUPPORTED = "marking_not_supported"
+# [bong][2026-12-16] MD-011 : 컨테이너(압축 · 메일) 안 일부를 못 봄(깊이 · 개수 · 총량 · 압축비 상한, 경로 탈출) / 암호로 못 봄
+#   => 못 본 내용을 O 로 자동 확정하지 않는다 (과소 분류 위험 원칙, spec FR-005b)
+REASON_CONTAINER_PARTIAL = "container_partial"
+REASON_CONTAINER_ENCRYPTED = "container_encrypted"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
+                          REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_ALWAYS_REVIEW, REASON_LOW_RES_PREVIEW,
                           REASON_INFERRED_RAISE,
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
@@ -364,3 +369,72 @@ def validate_approve_action(current_status:Optional[str], current_grade:str, pen
         plan = {"history_action": "reject", "new_status": REVIEW_REVIEWED, "final_grade": current_grade,
                 "pending_grade": None, "manual_override": True}
     return plan, ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-011 : 컨테이너(압축 · 메일) 결과의 검토 상태를 하위 항목 · partial · 암호까지 보고 정한다. (FR-005b)
+#   후보 사유를 모두 모은 뒤 REVIEW_REASONS_BY_RISK 순서로 가장 위험한 것 하나를 review_reason 으로 쓴다.
+#     ① 컨테이너 자신(합친 noisy-OR 확률)의 트리아지가 needs_review 면 그 사유
+#     ② 하위 항목 중 needs_review 가 있으면 그 사유 (표본 점검 sample_audit 은 올리지 않음 — 우연히 뽑힌 것이라)
+#     ③ 암호 항목이 있으면 container_encrypted   ④ partial 이면 container_partial
+#   잠정 등급(provisional_grade)은 후보들의 잠정 등급과 최종 등급 중 가장 높은 등급.
+#   => 하위 사유와 항목 이름은 review_reason 에 섞지 않고 review_children 으로 따로 돌려준다
+#      (review_reason 은 GET /results?review_reason= 필터 · 위험 순서 정렬 키라 값이 정해진 이름이어야 함).
+# -in : review:dict = decide_review_status 결과 (컨테이너 자신)
+# -in : final_code:str = 컨테이너 최종 등급 'C'·'S'·'O'
+# -in : child_reviews:list = [{"path_in_container":'a.jpg', "review_reason":'underclass_risk_c', "provisional_grade":'C'}, …]
+#                            (needs_review 인 하위 항목만)
+# -option : partial:bool = 못 본 항목이 있는지 (default=False)
+# -option : encrypted:bool = 암호 항목이 있는지 (default=False)
+# -out: merged:dict = {"review_status", "review_reason", "provisional_grade", "review_children":[…]}
+#------------------------------------------------------------------
+def merge_container_review(review:dict, final_code:str, child_reviews:list,
+                           partial:bool=False, encrypted:bool=False) -> dict:
+    assert isinstance(review, dict), f'review must be dict'
+    assert final_code in GRADE_RANK, f'final_code is wrong: {final_code}'
+
+    # 1) 후보 사유 모으기 [(사유, 잠정 등급)]
+    candidates:list = []
+    own_needs_review = review.get("review_status") == REVIEW_NEEDS_REVIEW
+    if own_needs_review:
+        candidates.append((review.get("review_reason"), review.get("provisional_grade") or final_code))
+
+    review_children:list = []
+    for child_review in child_reviews or []:
+        child_reason = child_review.get("review_reason")
+        if not child_reason or child_reason == REASON_SAMPLE_AUDIT:
+            continue
+        candidates.append((child_reason, child_review.get("provisional_grade") or final_code))
+        review_children.append({"path_in_container": child_review.get("path_in_container", ""),
+                                "review_reason": child_reason,
+                                "provisional_grade": child_review.get("provisional_grade")})
+
+    if encrypted:
+        candidates.append((REASON_CONTAINER_ENCRYPTED, final_code))
+    if partial:
+        candidates.append((REASON_CONTAINER_PARTIAL, final_code))
+
+    # 2) 후보가 없으면 컨테이너 자신의 결과 그대로
+    if not candidates:
+        merged = dict(review)
+        merged["review_children"] = []
+        return merged
+
+    # 3) 가장 위험한 사유 고르기 (목록에 없는 사유는 맨 뒤)
+    def reason_rank(candidate:tuple) -> int:
+        reason = candidate[0]
+        if reason in REVIEW_REASONS_BY_RISK:
+            return REVIEW_REASONS_BY_RISK.index(reason)
+        return len(REVIEW_REASONS_BY_RISK)
+
+    sorted_candidates = sorted(candidates, key=reason_rank)
+    chosen_reason = sorted_candidates[0][0]
+
+    # 4) 잠정 등급 = 후보 잠정 등급과 최종 등급 중 가장 높은 것
+    provisional_grade = final_code
+    for candidate in candidates:
+        if candidate[1] in GRADE_RANK:
+            provisional_grade = higher_grade(provisional_grade, candidate[1])
+
+    return {"review_status": REVIEW_NEEDS_REVIEW, "review_reason": chosen_reason,
+            "provisional_grade": provisional_grade, "review_children": review_children}

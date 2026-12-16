@@ -100,7 +100,7 @@ moai_decide/
 
 ```json
 {
-  "source_type": "document | image | video | cad",
+  "source_type": "document | image | video | cad",   // [2026-12-16 MD-011] zip · 7z · eml · msg 도 document 로 보냄
   "path": "/local/path/to/file  |  http(s)://example.com/file",
   "options": {
     "max_pages": 20,
@@ -128,6 +128,29 @@ moai_decide/
 | HTTP/HTTPS URL | HTTP GET으로 다운로드 후 임시 저장 |
 | YouTube URL (`https://www.youtube.com/...`) | `yt-dlp`로 화면·소리 별도 다운로드 (`Decide/samples/youtube_av_classify.ipynb` 방식 참조) |
 | CAD URL (`https://.../part.step`) | 요청마다 만드는 CAD 작업 폴더로 내려받고, 분류가 끝나면 폴더째 삭제 (확장자는 유지) |
+| 컨테이너 URL (`https://.../a.zip` · `.7z` · `.eml` · `.msg`) | [2026-12-16 MD-011] 요청별 컨테이너 작업 폴더(`CONTAINER.TMP_DIR`)로 내려받아 풀고, 끝나면 폴더째 삭제 |
+
+### 4-3. 컨테이너 입력 (압축파일 · 이메일, MD-011, 2026-12-16)
+
+`source_type` 은 `document`(또는 `image` · `cad`)로 보내면 된다. 서버가 확장자 · 매직 바이트로 컨테이너를 알아보고, 안의 항목을 하나씩 분류해 **하위 최고 등급(C > S > O)** 을 겉 등급으로 승계한다. 겉 확률은 하위 확률의 **noisy-OR** (`1 − Π(1 − P_i)`)이고, MD-003 트리아지는 이 합친 확률로 계산한다.
+
+| 형식 | 감지 | 처리 | 필요한 것 |
+|------|------|------|-----------|
+| zip (`.zip`, 확장자가 달라도 매직 `PK`) | 매직 + **문서 표지 없음** | 안전 해제 → 항목마다 재귀 분류 | 표준 라이브러리 |
+| 7z (`.7z`) | 매직 `7z\xBC\xAF\x27\x1C` | 같은 방어 규칙 | `py7zr` (2단계) |
+| eml (`.eml`) | 확장자 | 본문(제목 · 보낸이 · 본문 글) 1건 + 첨부, 첨부 메일(`message/rfc822`)은 깊이 +1 | 표준 라이브러리 |
+| msg (`.msg`) | 확장자 + OLE 매직 | eml 과 같음 (msg 안 msg 는 깊이 +1) | 자체 모듈 `src/loader/msg_reader.py` (olefile, BSD — GPL 인 extract-msg 는 2026-12-16 뺌) |
+| winmail.dat (TNEF, 메일 첨부) | 첨부 이름 · `application/ms-tnef` | 풀어서 안의 첨부를 **같은 깊이** 항목으로 (포장일 뿐) | `tnefparse` |
+| rar | — | **지원 안 함** (unrar 라이선스 제약) | — |
+
+- **zip 형식 문서는 컨테이너가 아님** : zip 맨 위에 `[Content_Types].xml`(docx · xlsx · pptx) · `mimetype`(hwpx · odt · ods · odp · epub) · `Document.xml`(FCStd) · `3D/3dmodel.model`(3MF)이 있으면 문서 (`CONTAINER.DOCUMENT_ZIP_MARKERS`). 이름 목록만 읽어 판별하므로 빠르고 압축 폭탄 영향이 없다. `.zip` 인데 표지가 있으면(확장자만 바꾼 docx) 문서로 분류하고 근거에 "확장자와 내용 형식 불일치"를 적는다.
+- **안전 해제** : 푼 파일 이름은 서버가 정한 `0001.docx` 같은 이름(원래 이름은 기록만) → 작업 폴더 밖에 쓸 수 없음. 그래도 절대 경로 · `..` · 드라이브 문자 이름(zip slip)과 심볼릭 링크 항목은 건너뛰고 경고. 상한 : 깊이 `MAX_DEPTH`(2) · 항목 수 `MAX_ITEMS`(200) · 해제 총량 `MAX_TOTAL_MB`(500, 실제 바이트를 세며 넘으면 멈춤) · 항목 압축비 `MAX_RATIO`(200, `RATIO_MIN_KB` 이상 항목만).
+- **못 본 내용은 자동 확정하지 않음** : 상한 · 안전 검사로 건너뛴 항목이 있으면 `partial:true` → 검토 사유 `container_partial`. 암호 항목은 `ENCRYPTED_AS`(기본 `needs_review` → `container_encrypted`, `S` 간주, `error`). 하위 항목 하나라도 검토 필요면 컨테이너도 검토(사유는 가장 위험한 것, 항목 이름은 `container.review_children`).
+- **같은 내용은 한 번만** : 요청 안에서 sha256 이 같은 항목은 한 번만 분류하고 `dedup_of` 로 원본 항목을 가리킨다.
+- **메일 인라인 이미지** : 본문이 `cid:` 로 참조하거나 inline 인 그림이 `INLINE_IMAGE_MIN_KB`(20) 미만이면 `skipped: inline_small` (서명 로고).
+- **라벨** : 겉 파일 결과 하나만 저장하므로 라벨도 겉 파일에만 (꼬리표 ADS · 사이드카). 압축 안을 고쳐 다시 묶지 않는다.
+- **동기 상한** : 바깥 항목 수가 `SYNC_MAX_ITEMS`(10)를 넘고 `ASYNC.ENABLED` 면 `/classify` 가 202 + `/classify/async` 안내. 비동기가 꺼져 있으면 `MAX_ITEMS` 까지 동기 처리.
+- 사용법 · 응답 예시는 `doc/압축메일분류_사용설명서_20261216.md`.
 
 ---
 

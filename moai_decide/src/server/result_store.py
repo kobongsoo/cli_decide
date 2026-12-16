@@ -99,6 +99,8 @@ ADDED_COLUMNS = [
     ("models_json", "TEXT"),
     ("policy_loaded_at", "TEXT"),
     ("options_json", "TEXT"),
+    # [bong][2026-12-16] MD-011 컨테이너(압축 · 메일) 결과 {children, partial, probs_combined, container} — 컨테이너만, 그 밖은 NULL
+    ("container_json", "TEXT"),
 ]
 # [bong][2026-12-16] MD-006 등급 변경 원인
 CAUSE_POLICY_CHANGE = "policy_change"     # 판정 구성 요소(정책 · 문턱 · 매핑 · 택소노미) 지문이 직전과 다름
@@ -194,7 +196,9 @@ CREATE_REVIEW_HISTORY_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_review_history
 #   => 상수 문자열만 쓰므로 SQL 에 그대로 넣어도 안전 (사용자 입력 아님)
 REVIEW_REASON_ORDER_SQL = (
     "CASE review_reason "
-    "WHEN 'underclass_risk_c' THEN 0 WHEN 'underclass_risk_s' THEN 1 WHEN 'always_review_grade' THEN 2 "
+    "WHEN 'underclass_risk_c' THEN 0 WHEN 'underclass_risk_s' THEN 1 "
+    "WHEN 'container_encrypted' THEN 1 WHEN 'container_partial' THEN 1 "   # [bong][2026-12-16] MD-011 못 본 내용 (과소 분류 위험)
+    "WHEN 'always_review_grade' THEN 2 "
     "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
     "WHEN 'inferred_business_raise' THEN 4 "   # [bong][2026-12-16] MD-005
     "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 WHEN 'sample_audit' THEN 7 ELSE 8 END"
@@ -390,6 +394,17 @@ class ResultStore:
             if result and result.get("taxonomy_result"):
                 taxonomy_json = json.dumps(result["taxonomy_result"], ensure_ascii=False)
 
+            # [bong][2026-12-16] MD-011 : 컨테이너 결과 (하위 항목 목록 등, 컨테이너가 아니면 NULL)
+            container_json = None
+            if result and result.get("container"):
+                container_value = {
+                    "children": result.get("children"),
+                    "partial": result.get("partial"),
+                    "probs_combined": result.get("probs_combined"),
+                    "container": result.get("container"),
+                }
+                container_json = json.dumps(container_value, ensure_ascii=False)
+
             # [bong][2026-12-16] MD-003 : 검토 컬럼 값 (없으면 NULL, manual_override 는 0)
             if review is None:
                 review = {}
@@ -438,8 +453,8 @@ class ResultStore:
                 content_sha256, policy_version, engine_version,
                 review_status, review_reason, provisional_grade, final_grade, manual_override, reviewer, reviewed_at,
                 taxonomy_json, grade_source, business_default, business_key_json, business_inferred_candidate_json,
-                policy_components_json, models_json, policy_loaded_at, options_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                policy_components_json, models_json, policy_loaded_at, options_json, container_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
 
             cursor.execute(insert_sql, (
@@ -451,6 +466,7 @@ class ResultStore:
                 final_grade_value, manual_override_value, review.get("reviewer"), review.get("reviewed_at"),
                 taxonomy_json, grade_source_value, business_default_value, business_key_json, business_candidate_json,
                 policy_components_json, models_json, policy_loaded_at, options_json,
+                container_json,   # [bong][2026-12-16] MD-011
             ))
 
             last_id = cursor.lastrowid
@@ -540,6 +556,7 @@ class ResultStore:
             result_dict["taxonomy_result"] = json.loads(taxonomy_text) if taxonomy_text else None
 
             _decode_business_columns(result_dict)   # [bong][2026-12-16] MD-005
+            _decode_container_column(result_dict)   # [bong][2026-12-16] MD-011
 
             return result_dict
 
@@ -601,6 +618,7 @@ class ResultStore:
                 result_dict["taxonomy_result"] = json.loads(taxonomy_text) if taxonomy_text else None
 
                 _decode_business_columns(result_dict)   # [bong][2026-12-16] MD-005
+                _decode_container_column(result_dict)   # [bong][2026-12-16] MD-011
 
                 results.append(result_dict)
 
@@ -1256,6 +1274,11 @@ class ResultStore:
             # [bong][2026-12-16] MD-010 : CAD 표시는 있는데 최종 등급이 더 낮아 검토로 간 건수 (템플릿 표시로 검토가 폭증하는지 감시)
             cursor.execute("SELECT COUNT(*) FROM classify_results WHERE review_reason = ?", ("marking_not_supported",))
             marking_not_supported_count = cursor.fetchone()[0]
+            # [bong][2026-12-16] MD-011 : 컨테이너 일부 · 암호를 못 봐 검토로 간 건수 (noisy-OR · partial 로 검토가 폭증하는지 감시)
+            container_review_counts:dict = {}
+            for container_reason in ["container_partial", "container_encrypted"]:
+                cursor.execute("SELECT COUNT(*) FROM classify_results WHERE review_reason = ?", (container_reason,))
+                container_review_counts[container_reason] = cursor.fetchone()[0]
 
             # [bong][2026-12-16] MD-006 : 정책 묶음 지문별 · 구성 요소 지문별 결과 수 (지문 없는 옛 결과는 '(없음)')
             policy_version_counts:dict = {}
@@ -1285,6 +1308,7 @@ class ResultStore:
                 "by_grade_source": grade_source_counts,              # [bong][2026-12-16] MD-005
                 "inferred_business_raise": inferred_raise_count,     # [bong][2026-12-16] MD-005
                 "marking_not_supported": marking_not_supported_count,   # [bong][2026-12-16] MD-010
+                "container_review": container_review_counts,            # [bong][2026-12-16] MD-011 {사유: 건수}
                 "by_policy_version": policy_version_counts,          # [bong][2026-12-16] MD-006
                 "by_policy_component": component_counts,             # [bong][2026-12-16] MD-006 {이름: {지문: 건수}}
                 "no_policy_components": no_fingerprint_count,        # [bong][2026-12-16] MD-006 지문 없는 옛 결과
@@ -1321,6 +1345,22 @@ def diff_names(old_map:dict, new_map:dict) -> list:
         if old_map.get(name) != new_map.get(name):
             names.append(name)
     return names
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-011 : 컨테이너 JSON 컬럼 → children · partial · probs_combined · container 키 (컨테이너가 아니면 키를 만들지 않음)
+#------------------------------------------------------------------
+def _decode_container_column(result_dict:dict):
+    container_text = result_dict.pop("container_json", None)
+    if not container_text:
+        return
+    try:
+        container_value = json.loads(container_text)
+    except Exception as e:
+        print(f"[error]_decode_container_column=>{e}")
+        return
+    for key in ["children", "partial", "probs_combined", "container"]:
+        result_dict[key] = container_value.get(key)
 
 
 #------------------------------------------------------------------

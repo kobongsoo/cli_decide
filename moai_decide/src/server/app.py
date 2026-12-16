@@ -41,9 +41,14 @@
 #   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
 #   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
 #   GET  /statistics/changes            — 기간별 등급 변경 리포트
+#   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (CONTAINER.ENABLED)
+#   POST /classify 에 zip · 7z · eml · msg 를 넣으면 안의 항목을 하나씩 분류해 최고 등급을 승계 (result.children)
+#     => 항목이 CONTAINER.SYNC_MAX_ITEMS 보다 많고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
 #----------------------------------------------------------------------
 
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
+import tempfile   # [bong][2026-12-16] MD-011 컨테이너 요청별 작업 폴더
+import urllib.parse   # [bong][2026-12-16] MD-011 URL 경로의 확장자로 컨테이너인지 볼 때
 import json  # [bong][2026-12-16] 비동기 작업의 options 를 다시 ClassifyOptions 로 만들 때
 import os
 import shutil  # [bong][2026-12-09] 동영상 작업 폴더 삭제용
@@ -153,6 +158,14 @@ from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_n
 from src.server.reclassify import (validate_criteria, select_targets, enqueue_targets, split_reclassify_mark)
 from src.server.result_store import CAUSE_RECLASSIFY
 from src.server.schemas import ReclassifyRequest
+# [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류
+from src.loader.doc_loader import download_url
+from src.loader.container_loader import (detect_container, merge_container_settings, count_top_level_items,
+                                         ContainerExpander, CONTAINER_EXTENSIONS, CONTAINER_EML, CONTAINER_MSG)
+from src.server.container_merge import (combine_noisy_or, combined_to_probs, pick_deciding_child,
+                                        build_inherit_reason, build_container_detail)
+from src.server.triage import merge_container_review, CODE_TO_LABEL, GRADE_RANK, REVIEW_NEEDS_REVIEW
+from src.server.security import is_path_inside_dir
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -448,6 +461,10 @@ def _error_response(request:ClassifyRequest, request_id:str, start_time:float,
 @app.post("/classify", response_model=ClassifyResponse)
 def classify(request:ClassifyRequest):
     """문서/이미지/동영상을 C/S/O로 분류한다."""
+    # [bong][2026-12-16] MD-011 : 항목이 많은 컨테이너는 동기로 오래 붙잡지 않고 비동기 경로를 안내 (202)
+    redirect_response = _container_sync_redirect(request=request)
+    if redirect_response is not None:
+        return redirect_response
     return _classify_and_save(request=request, batch_id=None)
 
 
@@ -564,8 +581,21 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
 # -in : start_time:float = 요청 시작 시각
 # -out: response:ClassifyResponse = 분류 결과
 #------------------------------------------------------------------
-def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float) -> ClassifyResponse:
+# [bong][2026-12-16] MD-011 : allow_container 인자 추가 — 컨테이너 하위 항목을 분류할 때는 False (이미 풀었으므로 다시 감지하지 않음)
+def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float,
+                       allow_container:bool=True) -> ClassifyResponse:
     source_type = request.source_type
+
+    #==============================================================
+    # [bong][2026-12-16] MD-011 압축파일 · 이메일 : zip · 7z · eml · msg 면 풀어서 항목마다 다시 이 함수로 분류
+    #   => zip 매직이어도 문서 표지가 있으면(docx · hwpx · FCStd …) 컨테이너가 아님 (지금 동작 그대로)
+    #   => 확장자만 .zip 으로 바꾼 docx 는 문서로 분류하고 근거에 '확장자와 내용 형식 불일치' 를 적음
+    #==============================================================
+    if allow_container and source_type != SourceType.VIDEO:
+        container_route = _detect_container_route(request=request)
+        if container_route is not None:
+            return _classify_container(request=request, request_id=request_id, start_time=start_time,
+                                       detection=container_route)
 
     #==============================================================
     # [bong][2026-12-15] CAD 파일 : source_type=cad 이거나, 문서 · 이미지로 보냈어도 확장자가 CAD 면 CAD 블록으로
@@ -2405,6 +2435,18 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        low_resolution=_is_low_resolution_preview(response),   # [bong][2026-12-16] MD-008
                                        marking_grade=_marking_review_grade(response))          # [bong][2026-12-16] MD-010
         review = dict(decided)
+        #==============================================================
+        # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
+        #==============================================================
+        container_info = response.result.container
+        if container_info:
+            merged_review = merge_container_review(review=review, final_code=final_code,
+                                                   child_reviews=container_info.get("review_children") or [],
+                                                   partial=bool(response.result.partial),
+                                                   encrypted=bool(container_info.get("encrypted_review")))
+            review["review_status"] = merged_review["review_status"]
+            review["review_reason"] = merged_review["review_reason"]
+            review["provisional_grade"] = merged_review["provisional_grade"]
         review["final_grade"] = final_code         # 처음 최종 등급 = 판정 등급 ([bong][2026-12-16] MD-005 : 업무 상속 반영)
         review["manual_override"] = False
         review["reviewer"] = None
@@ -3239,3 +3281,492 @@ def _marking_review_grade(response:ClassifyResponse) -> Optional[str]:
     if review_grade in ("C", "S"):
         return review_grade
     return None
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류
+#   흐름 : 감지(_detect_container_route) → 요청별 작업 폴더에 안전하게 풀기(ContainerExpander)
+#          → 항목마다 _classify_dispatch 재귀 호출(같은 sha256 은 한 번만) → 최고 등급 승계 · noisy-OR 확률
+#          → 저장 직전 트리아지에서 하위 검토 · partial · 암호를 검토로 올림 (_triage_for_save)
+#   => 하위 항목은 결과 저장소에 따로 저장하지 않는다 (겉 파일 결과 하나만 저장 → 라벨도 겉 파일에만, FR-009).
+#######################################################################################################
+
+ENCRYPTED_AS_VALUES = ["needs_review", "S", "error"]   # 암호 항목 처리 정책 값
+CONTAINER_LABELS = {"zip": "압축파일", "7z": "압축파일", "eml": "메일", "msg": "메일"}   # 근거 문장에 쓸 이름
+
+
+#------------------------------------------------------------------
+# 요청이 컨테이너(또는 확장자만 바뀐 zip 형식 문서)인지 본다.
+# -in : request:ClassifyRequest
+# -out: detection:dict 또는 None (None 이면 지금 동작 그대로)
+#       => {"container_type", "document_ext", "mismatch", "note", "is_url"}
+#------------------------------------------------------------------
+def _detect_container_route(request:ClassifyRequest) -> Optional[dict]:
+    container_settings = merge_container_settings(_load_settings().get("CONTAINER"))
+    if not container_settings.get("ENABLED"):
+        return None
+
+    path = request.path
+
+    # 1) URL : 경로의 확장자가 컨테이너 확장자일 때만 (내려받은 뒤 다시 감지)
+    if is_url(path):
+        url_path = urllib.parse.urlparse(path).path
+        url_extension = os.path.splitext(url_path)[1].lower()
+        if url_extension in CONTAINER_EXTENSIONS:
+            return {"container_type": CONTAINER_EXTENSIONS[url_extension], "document_ext": "", "mismatch": False,
+                    "note": "", "is_url": True}
+        return None
+
+    # 2) 로컬 파일 : 확장자 + 매직 + zip 문서 표지
+    if not os.path.isfile(path):
+        return None
+    detection = detect_container(path=path, container_settings=container_settings)
+    detection["is_url"] = False
+    if detection["container_type"] or detection["mismatch"]:
+        return detection
+    return None
+
+
+#------------------------------------------------------------------
+# 동기 /classify 로 온 컨테이너의 항목이 SYNC_MAX_ITEMS 보다 많으면 202 와 비동기 경로 안내를 돌려준다.
+#   => ASYNC 가 꺼져 있으면 안내하지 않고 MAX_ITEMS 까지 동기로 처리한다 (spec Edge Cases).
+# -in : request:ClassifyRequest
+# -out: response:JSONResponse(202) 또는 None (None 이면 그대로 동기 처리)
+#------------------------------------------------------------------
+def _container_sync_redirect(request:ClassifyRequest):
+    settings = _load_settings()
+    container_settings = merge_container_settings(settings.get("CONTAINER"))
+    async_enabled = bool((settings.get("ASYNC") or {}).get("ENABLED"))
+    if not container_settings.get("ENABLED") or not async_enabled:
+        return None
+    if request.source_type == SourceType.VIDEO or is_url(request.path):
+        return None   # URL 은 내려받기 전에 항목 수를 모름 → 동기 처리 (MAX_ITEMS 상한은 그대로)
+
+    # 허용되지 않은 경로면 여기서 판단하지 않음 → 원래 흐름이 PATH_NOT_ALLOWED 오류를 냄
+    path_ok, _ = validate_source_path(path=request.path, settings=settings)
+    if not path_ok or not os.path.isfile(request.path):
+        return None
+
+    detection = detect_container(path=request.path, container_settings=container_settings)
+    container_type = detection["container_type"]
+    if not container_type:
+        return None
+
+    item_count = count_top_level_items(path=request.path, container_type=container_type)
+    sync_max_items = int(container_settings.get("SYNC_MAX_ITEMS", 10))
+    if item_count <= sync_max_items:
+        return None
+
+    content = {
+        "status": "use_async",
+        "message": f"컨테이너 항목이 {item_count}건으로 동기 처리 상한({sync_max_items}건)을 넘습니다. "
+                   f"POST /classify/async 로 보내 주세요 (doc_id · callback_url 지정).",
+        "container_type": container_type,
+        "items": item_count,
+        "sync_max_items": sync_max_items,
+        "async_endpoint": "/classify/async",
+        "input_path": request.path,
+    }
+    return JSONResponse(status_code=202, content=content)
+
+
+#------------------------------------------------------------------
+# 컨테이너를 분류한다. (작업 폴더 만들기 → URL 이면 내려받기 → 풀기 → 하위 분류 → 합치기 → 작업 폴더 지우기)
+# -in : request:ClassifyRequest = 원본 요청
+# -in : request_id:str = 요청 id
+# -in : start_time:float = 요청 시작 시각
+# -in : detection:dict = _detect_container_route 결과
+# -out: response:ClassifyResponse
+#------------------------------------------------------------------
+def _classify_container(request:ClassifyRequest, request_id:str, start_time:float, detection:dict) -> ClassifyResponse:
+    settings = _load_settings()
+    container_settings = merge_container_settings(settings.get("CONTAINER"))
+
+    # 1) 요청별 작업 폴더 (FR-002) — 이 폴더 밖에는 아무것도 쓰지 않음
+    tmp_dir = str(container_settings.get("TMP_DIR") or "/tmp/moai_decide/container")
+    os.makedirs(tmp_dir, exist_ok=True)
+    work_dir = os.path.realpath(tempfile.mkdtemp(prefix=f"{request_id[:8]}_", dir=tmp_dir))
+    keep_work_dir = bool(container_settings.get("KEEP_WORK_DIR"))
+
+    try:
+        # 2) URL 이면 작업 폴더 안 '_src' 하위 폴더에 내려받고 다시 감지
+        source_path = request.path
+        if detection.get("is_url"):
+            download_dir = os.path.join(work_dir, "_src")
+            max_download_bytes = int((settings.get("LIMITS") or {}).get("MAX_DOWNLOAD_MB", 500)) * 1024 * 1024
+            local_path, _file_size, download_error = download_url(request.path, tmp_dir=download_dir,
+                                                                  max_bytes=max_download_bytes)
+            if download_error != 0:
+                return _error_response(request=request, request_id=request_id, start_time=start_time,
+                                       code="DL_ERROR", message=f"컨테이너 다운로드 실패 (code={download_error})")
+            source_path = local_path
+            url_type = detection["container_type"]
+            detection = detect_container(path=source_path, container_settings=container_settings)
+            if not detection["container_type"] and not detection["mismatch"]:
+                detection["container_type"] = url_type   # URL 확장자를 믿고 열어 봄 (못 열면 오류)
+
+        # 3) 확장자만 바뀐 zip 형식 문서 → 문서 확장자로 복사해 문서로 분류 (수용 시나리오 6)
+        if detection["mismatch"]:
+            return _classify_mismatched_document(request=request, request_id=request_id, start_time=start_time,
+                                                 source_path=source_path, detection=detection, work_dir=work_dir)
+
+        # 4) 풀기 (바깥 컨테이너를 못 열면 오류 응답)
+        container_type = detection["container_type"]
+        expander = ContainerExpander(container_settings=container_settings, work_dir=work_dir)
+        try:
+            expander.expand(path=source_path, container_type=container_type)
+        except Exception as e:
+            print(f"[error]_classify_container=>{e}")
+            return _error_response(request=request, request_id=request_id, start_time=start_time,
+                                   code="EXTRACTION_ERROR", message=f"컨테이너({container_type})를 열 수 없습니다: {e}")
+
+        # 5) 하위 항목 분류 (같은 내용은 한 번만)
+        children, child_stats = _classify_container_children(request=request, request_id=request_id,
+                                                             expander=expander, work_dir=work_dir)
+
+        # 6) 합치기 → 응답
+        return _build_container_response(request=request, request_id=request_id, start_time=start_time,
+                                         container_type=container_type, expander=expander,
+                                         children=children, child_stats=child_stats,
+                                         container_settings=container_settings)
+    finally:
+        # 7) 작업 폴더 지우기 (FR-007, KEEP_WORK_DIR 예외)
+        if keep_work_dir:
+            print(f"*컨테이너 작업 폴더 남김(KEEP_WORK_DIR): {work_dir}")
+        else:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+#------------------------------------------------------------------
+# 확장자와 내용이 다른 zip 형식 문서(.zip 인 docx 등)를 문서로 분류한다. (수용 시나리오 6)
+#   => 문서 파서는 확장자로 형식을 고르므로 작업 폴더에 올바른 확장자로 복사해서 분류한다 (원본은 그대로).
+# -in : request · request_id · start_time = 원본 요청 정보
+# -in : source_path:str = 실제 파일 (로컬 원본 또는 내려받은 파일)
+# -in : detection:dict = {"document_ext":'.docx', "note":'확장자와 내용 형식 불일치…'}
+# -in : work_dir:str = 요청별 작업 폴더
+# -out: response:ClassifyResponse (input_path · source_type 은 원본 요청 값)
+#------------------------------------------------------------------
+def _classify_mismatched_document(request:ClassifyRequest, request_id:str, start_time:float,
+                                  source_path:str, detection:dict, work_dir:str) -> ClassifyResponse:
+    fixed_path = os.path.join(work_dir, "mismatch" + detection["document_ext"])
+    shutil.copyfile(source_path, fixed_path)
+
+    document_request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=fixed_path, options=request.options)
+    response = _classify_dispatch(request=document_request, request_id=request_id, start_time=start_time,
+                                  allow_container=False)
+
+    # 응답은 원본 요청 기준으로 되돌림
+    response.input_path = request.path
+    response.source_type = request.source_type
+    if response.result is not None:
+        detail = response.result.rationale.detail or ""
+        response.result.rationale.detail = (detail + " | " + detection["note"]).strip(" |")
+    elif response.error is not None:
+        response.error.detail = (response.error.detail + " | " + detection["note"]).strip(" |")
+    return response
+
+
+#------------------------------------------------------------------
+# 하위 항목 결과 dict 의 기본 모양을 만든다. (ContainerChild)
+# -in : entry:dict = ContainerExpander 항목
+# -out: child:dict
+#------------------------------------------------------------------
+def _new_container_child(entry:dict) -> dict:
+    return {
+        "name": entry["name"],
+        "path_in_container": entry["path_in_container"],
+        "depth": entry["depth"],
+        "kind": entry["kind"],
+        "source_type": entry["source_type"],
+        "sha256": entry["sha256"] or None,
+        "size": entry["size"],
+        "status": "",
+        "code": None, "label": None, "confidence": None, "probs": None,
+        "policy_item": None, "estimated_item": None, "primary_reason": None, "keywords": None,
+        "review_status": None, "review_reason": None, "provisional_grade": None,
+        "dedup_of": None,
+        "skipped": entry["skipped"],
+        "error": entry["error"],
+        "note": entry["note"] or None,
+    }
+
+
+#------------------------------------------------------------------
+# 하위 항목을 하나씩 분류한다. (FR-004 재귀 호출, FR-005c 같은 sha256 은 한 번만)
+# -in : request:ClassifyRequest = 원본 요청 (옵션을 물려줌, 택소노미 · 업무 정보는 빼고)
+# -in : request_id:str = 원본 요청 id (하위 id = '{request_id}#{번호}')
+# -in : expander:ContainerExpander = 풀어 둔 항목들
+# -in : work_dir:str = 작업 폴더 (하위 경로가 이 안인지 확인)
+# -out: children:list = 하위 결과 목록 (항목 순서 그대로)
+# -out: child_stats:dict = {"classified_count", "dedup_count", "error_count", "skipped_count",
+#                            "extracted_text_length", "pages_processed", "frames_analyzed", "review_children"}
+#------------------------------------------------------------------
+def _classify_container_children(request:ClassifyRequest, request_id:str, expander:ContainerExpander, work_dir:str):
+    children:list = []
+    child_stats:dict = {"classified_count": 0, "dedup_count": 0, "error_count": 0, "skipped_count": 0,
+                        "extracted_text_length": 0, "pages_processed": 0, "frames_analyzed": 0,
+                        "review_children": []}
+
+    # 하위 트리아지 설정 : 표본 점검은 끔 (우연히 뽑힌 하위 항목 때문에 컨테이너를 검토로 보내지 않게)
+    triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
+    child_triage_settings = dict(triage_settings)
+    child_triage_settings["SAMPLE_RATE"] = 0.0
+    child_triage_settings["SAMPLE_RATES"] = {}
+    is_triage_on = bool(triage_settings.get("ENABLED"))
+
+    # 하위 요청 옵션 : 택소노미 · 업무 정보는 겉 파일에만 적용 (하위마다 판정하면 느리고 겉 결과와 안 맞음)
+    child_options = request.options.model_copy(update={
+        "taxonomy": None, "rule_candidates": [], "business_code": None, "dc_id": None, "folder_path": None,
+    })
+
+    results_by_sha:dict = {}   # sha256 → 처음 분류한 하위 결과 (중복 재사용)
+
+    for index, entry in enumerate(expander.entries):
+        child = _new_container_child(entry=entry)
+
+        #-------------------------------------------------------------------
+        # 1) 분류하지 않는 항목 : 다시 푼 중첩 컨테이너 · 건너뜀 · 암호 · 풀기 오류
+        #-------------------------------------------------------------------
+        if entry["kind"] == "container" and not entry["skipped"]:
+            child["status"] = "error" if entry["error"] else "expanded"
+            if entry["error"]:
+                child_stats["error_count"] += 1
+            children.append(child)
+            continue
+        if entry["skipped"]:
+            child["status"] = "encrypted" if entry["encrypted"] else "skipped"
+            if not entry["encrypted"]:
+                child_stats["skipped_count"] += 1
+            children.append(child)
+            continue
+        if entry["error"]:
+            child["status"] = "error"
+            child_stats["error_count"] += 1
+            children.append(child)
+            continue
+
+        #-------------------------------------------------------------------
+        # 2) 같은 내용을 이미 분류했으면 결과 재사용 (메일 회신 체인의 반복 첨부 · zip 안 중복 파일)
+        #-------------------------------------------------------------------
+        first_child = results_by_sha.get(entry["sha256"])
+        if first_child is not None:
+            reused_keys = ["status", "code", "label", "confidence", "probs", "policy_item", "estimated_item",
+                           "primary_reason", "keywords", "review_status", "review_reason", "provisional_grade", "error"]
+            for key in reused_keys:
+                child[key] = first_child[key]
+            child["dedup_of"] = first_child["path_in_container"]
+            child_stats["dedup_count"] += 1
+            children.append(child)
+            continue
+
+        #-------------------------------------------------------------------
+        # 3) 분류 : 작업 폴더 안 경로인지 확인한 뒤 _classify_dispatch 재귀 호출 (컨테이너 감지는 끔)
+        #-------------------------------------------------------------------
+        assert is_path_inside_dir(path=entry["local_path"], base_dir=work_dir), f'child path escapes work_dir: {entry["local_path"]}'
+        child_request_id = f"{request_id}#{index + 1}"
+        child_request = ClassifyRequest(source_type=entry["source_type"], path=entry["local_path"], options=child_options)
+        try:
+            child_response = _classify_dispatch(request=child_request, request_id=child_request_id,
+                                                start_time=time.time(), allow_container=False)
+        except Exception as e:
+            print(f"[error]_classify_container_children=>{entry['path_in_container']}:{e}")
+            traceback.print_exc()
+            child_response = _error_response(request=child_request, request_id=child_request_id, start_time=time.time(),
+                                             code="INTERNAL_ERROR", message=f"하위 항목 분류 중 예상하지 못한 오류: {e}")
+        child_stats["classified_count"] += 1
+
+        if child_response.status == Status.SUCCESS and child_response.result is not None:
+            _fill_child_from_response(child=child, child_response=child_response)
+            child_stats["extracted_text_length"] += child_response.result.processing.extracted_text_length
+            child_stats["pages_processed"] += child_response.result.processing.pages_processed
+            child_stats["frames_analyzed"] += child_response.result.processing.frames_analyzed
+
+            # 하위 트리아지 (MD-003 규칙 그대로, 표본만 끔) → needs_review 면 컨테이너도 검토 (수용 시나리오 9)
+            if is_triage_on:
+                child_review = decide_review_status(code=child["code"], probs=child["probs"], request_id=child_request_id,
+                                                    triage_settings=child_triage_settings,
+                                                    low_resolution=_is_low_resolution_preview(child_response),
+                                                    marking_grade=_marking_review_grade(child_response))
+                child["review_status"] = child_review["review_status"]
+                child["review_reason"] = child_review["review_reason"]
+                child["provisional_grade"] = child_review["provisional_grade"]
+        else:
+            child["status"] = "error"
+            error_info = child_response.error
+            if error_info is not None:
+                child["error"] = f"{error_info.code}: {error_info.message}"
+            child_stats["error_count"] += 1
+
+        if entry["sha256"]:
+            results_by_sha[entry["sha256"]] = child
+        children.append(child)
+
+    # 검토가 필요한 하위 항목 목록 (중복 재사용 항목은 원본 하나만)
+    for child in children:
+        if child.get("review_status") == REVIEW_NEEDS_REVIEW and not child.get("dedup_of"):
+            child_stats["review_children"].append({"path_in_container": child["path_in_container"],
+                                                   "review_reason": child["review_reason"],
+                                                   "provisional_grade": child["provisional_grade"]})
+    return children, child_stats
+
+
+#------------------------------------------------------------------
+# 성공한 하위 응답의 판정 값을 하위 결과 dict 에 옮긴다.
+#------------------------------------------------------------------
+def _fill_child_from_response(child:dict, child_response:ClassifyResponse):
+    result = child_response.result
+    child["status"] = "success"
+    child["code"] = result.code
+    child["label"] = result.label
+    child["confidence"] = result.confidence
+    child["probs"] = dict(result.probs)
+    child["policy_item"] = result.rationale.policy_item
+    child["estimated_item"] = result.rationale.estimated_item or None
+    child["primary_reason"] = result.rationale.primary_reason
+    child["keywords"] = list(result.rationale.keywords or [])
+
+
+#------------------------------------------------------------------
+# 하위 결과를 합쳐 컨테이너 응답을 만든다. (FR-005 최고 등급 · FR-005a noisy-OR · FR-006 children · partial)
+# -in : request · request_id · start_time = 원본 요청 정보
+# -in : container_type:str = 'zip' | '7z' | 'eml' | 'msg'
+# -in : expander:ContainerExpander = 풀기 결과 (partial · 건너뜀 · 암호 · 경고)
+# -in : children:list · child_stats:dict = _classify_container_children 결과
+# -in : container_settings:dict = CONTAINER 설정
+# -out: response:ClassifyResponse
+#------------------------------------------------------------------
+def _build_container_response(request:ClassifyRequest, request_id:str, start_time:float, container_type:str,
+                              expander:ContainerExpander, children:list, child_stats:dict,
+                              container_settings:dict) -> ClassifyResponse:
+    container_label = CONTAINER_LABELS.get(container_type, "컨테이너")
+    encrypted_count = expander.encrypted_count
+
+    # 1) 암호 정책 (기본 needs_review — 못 본 내용을 O 로 확정하지 않음)
+    encrypted_as = str(container_settings.get("ENCRYPTED_AS", "needs_review"))
+    if encrypted_as not in ENCRYPTED_AS_VALUES:
+        print(f"[warn]_build_container_response=>ENCRYPTED_AS 값이 잘못됨: {encrypted_as} → needs_review")
+        encrypted_as = "needs_review"
+    if encrypted_count > 0 and encrypted_as == "error":
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code="ENCRYPTED", message=f"{container_label}에 암호화로 검사할 수 없는 항목이 {encrypted_count}건 있습니다.",
+                               detail="CONTAINER.ENCRYPTED_AS=error")
+
+    # 2) 합칠 확률 목록 (같은 내용은 한 번만)
+    probs_list:list = []
+    for child in children:
+        if child["status"] == "success" and not child["dedup_of"]:
+            probs_list.append(child["probs"])
+    treat_encrypted_as_s = encrypted_count > 0 and encrypted_as == "S"
+    if treat_encrypted_as_s:
+        probs_list.append({"critical": 0.0, "secure": 1.0, "open": 0.0})   # 암호 항목 = 확실한 S 로 간주
+
+    # 3) 볼 수 있는 항목이 하나도 없고 못 본 내용도 없으면 오류 (빈 압축 · 모두 지원 안 하는 형식)
+    has_unseen = expander.partial or encrypted_count > 0
+    if not probs_list and not has_unseen:
+        error_texts:list = []
+        for child in children:
+            if child["error"]:
+                error_texts.append(f"{child['path_in_container']}: {child['error']}")
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code="EXTRACTION_ERROR",
+                               message=f"{container_label}에서 분류할 수 있는 항목이 없습니다 (항목 {len(children)}건).",
+                               detail=" | ".join(error_texts[:5]))
+
+    # 4) 겉 확률 (noisy-OR) · 겉 등급 (최고 등급)
+    min_p = float(container_settings.get("COMBINE_MIN_P", 0.0) or 0.0)
+    combined = combine_noisy_or(probs_list=probs_list, min_p=min_p)
+    if probs_list:
+        probs = combined_to_probs(combined)
+    else:
+        probs = {"critical": 0.0, "secure": 0.0, "open": 1.0}   # 본 항목이 없음 (모두 암호 · 상한) → 검토로 감
+
+    deciding_child = pick_deciding_child(children)
+    code = "O"
+    confidence = 0.0
+    policy_item = "O"
+    keywords:list = []
+    estimated_item = ""
+    if deciding_child is not None:
+        code = deciding_child["code"]
+        confidence = float(deciding_child["confidence"])
+        policy_item = deciding_child["policy_item"] or "O"
+        estimated_item = deciding_child["estimated_item"] or ""
+
+    # 4-1) 암호 항목을 S 로 간주하는 정책이면 겉 등급의 바닥은 S
+    raised_by_encrypted = treat_encrypted_as_s and GRADE_RANK[code] < GRADE_RANK["S"]
+    if raised_by_encrypted:
+        code = "S"
+        confidence = 1.0
+        policy_item = "5~8"
+        estimated_item = ""
+
+    # 5) 근거
+    if raised_by_encrypted:
+        primary_reason = f"암호 항목 {encrypted_count}건을 정책(ENCRYPTED_AS=S)에 따라 S 로 간주 — {container_label} 최고 등급"
+    elif deciding_child is not None:
+        primary_reason = build_inherit_reason(deciding_child=deciding_child, container_label=container_label)
+    else:
+        primary_reason = (f"{container_label}에서 검사한 항목이 없음 (암호 {encrypted_count}건 · 상한 · 안전 검사로 미검사) "
+                          f"— 사람 검토 필요")
+    if deciding_child is not None:
+        keywords = list(deciding_child.get("keywords") or [])   # 결정 항목의 핵심 키워드
+
+    skipped_total = 0
+    for skipped_count in expander.skipped_counts.values():
+        skipped_total += skipped_count
+    notes:list = []
+    for child in children:
+        if child["note"]:
+            notes.append(f"{child['path_in_container']}: {child['note']}")
+
+    container_info = {
+        "container_type": container_type,
+        "deciding_child": deciding_child["path_in_container"] if deciding_child is not None else None,
+        "items_listed": len(children),                                   # children 에 올린 항목 수
+        "classified_count": child_stats["classified_count"],            # 실제로 분류기를 부른 수 (중복 제외, SC-005)
+        "dedup_count": child_stats["dedup_count"],
+        "skipped_count": skipped_total,                                  # 목록에 안 올린 상한 뒤 항목까지 포함
+        "skipped_reasons": dict(expander.skipped_counts),
+        "encrypted_count": encrypted_count,
+        "encrypted_as": encrypted_as,
+        "encrypted_review": encrypted_count > 0 and encrypted_as == "needs_review",   # → container_encrypted
+        "error_count": child_stats["error_count"],
+        "partial": expander.partial,
+        "warnings": list(expander.warnings),
+        "notes": notes,
+        "review_children": child_stats["review_children"],
+        "max_depth_seen": expander.max_depth_seen,
+        "total_bytes": expander.total_bytes,
+    }
+    detail = build_container_detail(container_info=container_info, children=children, combined=combined)
+
+    rationale = Rationale(primary_reason=primary_reason, detail=detail, policy_item=policy_item,
+                          keywords=keywords, estimated_item=estimated_item)
+    processing = ProcessingInfo(
+        extracted_text_length=child_stats["extracted_text_length"],
+        pages_processed=child_stats["pages_processed"],
+        frames_analyzed=child_stats["frames_analyzed"],
+        audio_transcribed=False,
+        embedding_matched_docs=0,
+    )
+
+    return ClassifyResponse(
+        request_id=request_id,
+        source_type=request.source_type,
+        input_path=request.path,
+        status=Status.SUCCESS,
+        result=ClassifyResult(
+            label=CODE_TO_LABEL[code],
+            code=code,
+            confidence=confidence,
+            probs=probs,
+            rationale=rationale,
+            processing=processing,
+            children=children,
+            partial=expander.partial,
+            probs_combined=combined,
+            container=container_info,
+        ),
+        error=None,
+        elapsed_ms=int((time.time() - start_time) * 1000),
+    )

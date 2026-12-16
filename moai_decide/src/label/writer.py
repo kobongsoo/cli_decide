@@ -36,6 +36,9 @@ from typing import Optional, Tuple
 # ──────────────────────────────────────────────────────────────────────
 OFFICE_EXTENSIONS = [".docx", ".xlsx", ".pptx"]   # 사본 속성을 넣을 수 있는 Office 형식
 PDF_EXTENSIONS = [".pdf"]                          # 사본 속성을 넣을 수 있는 PDF 형식
+# [bong][2026-12-16] MD-011 : 컨테이너(압축 · 메일)는 안을 고쳐 다시 묶지 않는다 (원본 변경 · 서명 깨짐, spec Edge Cases)
+#   => 라벨은 겉 파일에만 보조 꼬리표(ADS · 사이드카)로. 안 항목은 결과 저장소에 따로 저장하지 않으므로 라벨 대상도 아님 (FR-009)
+CONTAINER_EXTENSIONS = [".zip", ".7z", ".eml", ".msg"]
 
 # OOXML 이름공간 · 형식
 CUSTOM_PROPS_NS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
@@ -150,7 +153,9 @@ def write_copy(source_path:str, output_path:str, bundle:dict) -> Tuple[bool, str
     os.close(temp_handle)
 
     try:
-        if extension in OFFICE_EXTENSIONS:
+        if extension in CONTAINER_EXTENSIONS:   # [bong][2026-12-16] MD-011 컨테이너는 사본을 만들지 않음
+            ok, message = False, f"컨테이너({extension})는 사본에 기록하지 않습니다 — 겉 파일 꼬리표(ADS · 사이드카)만 씁니다"
+        elif extension in OFFICE_EXTENSIONS:
             ok, message = write_copy_office(source_path=source_path, output_path=temp_path, properties=properties)
         elif extension in PDF_EXTENSIONS:
             ok, message = write_copy_pdf(source_path=source_path, output_path=temp_path, properties=properties)

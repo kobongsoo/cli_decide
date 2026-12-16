@@ -21,6 +21,14 @@ requests>=2.31            # HTTP 클라이언트
 # ── 등급 라벨 (MD-002) ─────────────────────────────────
 pikepdf>=9.0              # [bong][2026-12-16] PDF 사본에 XMP 등급 속성 기록 (Office 사본은 표준 zipfile 만 씀)
 
+# ── 압축파일 · 이메일 재귀 분류 (MD-011) ─────────────────
+# [bong][2026-12-16] zip · eml 은 표준 라이브러리만 씀. 아래 셋은 없으면 그 형식만 '지원 안 함'
+# [bong][2026-12-16] Outlook .msg 는 extract-msg(GPL) 를 빼고 자체 모듈(src/loader/msg_reader.py)로 읽음
+olefile>=0.46             # Outlook .msg (OLE 복합 문서) 읽기 — BSD
+compressed-rtf>=1.0.6     # (선택) 글 · HTML 본문 없이 RTF 본문만 있는 .msg — MIT
+tnefparse>=1.4            # Outlook winmail.dat(TNEF) 첨부 풀기
+py7zr>=0.20               # 7z (2단계). rar 는 unrar 라이선스 문제로 넣지 않음
+
 # ── 문서 파싱 (Struct-DocParse-OCR-rust 연동) ─────────
 # ctypes 래퍼는 별도 설치 불필요 (lib/ 폴더에 이미 포함)
 # subprocess로 sdp CLI를 호출하는 방식도 가능

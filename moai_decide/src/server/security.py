@@ -198,3 +198,56 @@ def is_output_dir_allowed(output_dir:str, settings:dict) -> Tuple[bool, str]:
     if not ok:
         return False, message.replace("허용되지 않은 폴더의 파일입니다", "허용되지 않은 출력 폴더입니다")
     return True, ""
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 : 컨테이너 작업 폴더 경로 검사
+#   => 압축을 푼 하위 항목은 서버의 요청별 작업 폴더(CONTAINER.TMP_DIR 아래)에 생긴다.
+#      이 경로는 ALLOWED_LOCAL_DIRS 밖일 수 있으므로, 서버 내부 하위 분류에서는 validate_source_path 대신
+#      '이 요청의 작업 폴더 안인지' 를 is_path_inside_dir 로 확인한다 (plan Constitution Check).
+#   => 바깥 요청(/classify)이 작업 폴더 경로를 직접 넣는 것은 여전히 ALLOWED_LOCAL_DIRS 규칙으로 막는다
+#      (다른 요청의 푼 파일을 읽어 가지 못하게 — 작업 폴더를 허용 목록에 넣지 않음).
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 경로가 기준 폴더 안인지 확인한다. (realpath 로 '..' · 심볼릭 링크를 풀어서 비교)
+# -in : path:str = '/tmp/moai_decide/container/abc/0001.docx'
+# -in : base_dir:str = '/tmp/moai_decide/container/abc'
+# -out: is_inside:bool = True 면 기준 폴더 안 (기준 폴더 자신은 False)
+#------------------------------------------------------------------
+def is_path_inside_dir(path:str, base_dir:str) -> bool:
+    assert path, f'path is empty'
+    assert base_dir, f'base_dir is empty'
+
+    real_path = os.path.realpath(path)
+    real_base_dir = os.path.realpath(base_dir)
+    return real_path.startswith(real_base_dir + os.sep)   # '/a/bc' 가 '/a/b' 로 통과하지 않도록 구분자까지 비교
+
+
+#------------------------------------------------------------------
+# 압축 항목 이름이 안전한지 확인한다. (zip slip 방어 — 풀면 작업 폴더 밖을 가리키는 이름을 거부)
+#   => 거부 : 절대 경로('/etc/passwd'), 드라이브 문자('C:\\x'), 상위 폴더('..'), 빈 이름, NUL 문자
+#   => 실제로 풀 때는 이름을 쓰지 않고 '0001.docx' 같은 새 이름을 쓰지만, 스펙대로 이런 항목은 건너뛰고 경고한다.
+# -in : name:str = '../../etc/passwd'
+# -out: is_safe:bool = True 면 안전
+# -out: reason:str = 거부 이유 (안전하면 "")
+#------------------------------------------------------------------
+def is_safe_archive_member(name:str) -> Tuple[bool, str]:
+    if not name or not name.strip():
+        return False, "빈 이름"
+    if "\x00" in name:
+        return False, "NUL 문자"
+
+    normalized_name = name.replace("\\", "/")   # 윈도우 구분자도 같은 규칙으로
+    if normalized_name.startswith("/"):
+        return False, "절대 경로"
+
+    has_drive_letter = len(normalized_name) >= 2 and normalized_name[1] == ":" and normalized_name[0].isalpha()
+    if has_drive_letter:
+        return False, "드라이브 문자 경로"
+
+    path_parts = normalized_name.split("/")
+    if ".." in path_parts:
+        return False, "상위 폴더('..') 포함"
+
+    return True, ""

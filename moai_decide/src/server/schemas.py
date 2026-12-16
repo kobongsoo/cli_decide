@@ -17,6 +17,7 @@
 #   JobListResponse       — GET /jobs 응답 (목록 + 통계)
 #   [bong][2026-12-16] MD-002 등급 라벨
 #   LabelBundle · LabelByHashResponse · LabelVerifyRequest · LabelVerifyResult · LabelApplyRequest · LabelApplyResult
+#   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 : ClassifyResult.children · partial · probs_combined · container
 #----------------------------------------------------------------------
 
 from datetime import datetime, timezone
@@ -145,6 +146,14 @@ class ClassifyResult(BaseModel):
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
+    #==============================================================
+    # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (컨테이너 결과만, 그 밖에는 모두 null)
+    #   => code 는 하위 최고 등급, probs 는 하위 확률의 noisy-OR 를 세 등급(합 1)으로 바꾼 값, confidence 는 결정 항목의 값
+    #==============================================================
+    children:Optional[list] = Field(default=None, description="하위 항목 결과 [{name, path_in_container, depth, kind, source_type, sha256, size, status(success|error|skipped|encrypted|expanded), code, label, confidence, probs, policy_item, estimated_item, primary_reason, review_status, review_reason, provisional_grade, dedup_of, skipped, error, note}]")
+    partial:Optional[bool] = Field(default=None, description="true 면 깊이 · 개수 · 총량 · 압축비 상한이나 안전 검사로 일부 항목을 보지 못함 (→ container_partial 검토)")
+    probs_combined:Optional[dict] = Field(default=None, description="하위 확률 noisy-OR {C: P(하나라도 C), S: P(하나라도 S 이상)}")
+    container:Optional[dict] = Field(default=None, description="컨테이너 정보 {container_type, deciding_child, items_listed, classified_count, dedup_count, skipped_count, skipped_reasons, encrypted_count, error_count, partial, warnings, notes, review_children, max_depth_seen, total_bytes, encrypted_as}")
 
 
 #------------------------------------------------------------------

@@ -13,6 +13,8 @@
 | 고객 — `preview` | DWG 내장 미리보기 | 0개 (같은 조건) | 미리보기 해석은 자체 코드(`src/cad/dwg_preview.py`, ODA 공개 사양만 참고) |
 | 고객 — `oda` | ODA File Converter | 0개 (같은 조건) | ODA 도구는 무료 배포 · 별도 약관 — 고객이 직접 설치 권장 |
 
+**MD-011 확인 (2026-12-16)**: 압축파일 · 이메일 분류에 더한 서버 패키지는 BSD · MIT · LGPL 뿐이다(2절 끝). GPL 인 `extract-msg` 는 빼고 자체 .msg 읽기 모듈로 바꿨다. → 위 표의 'GPL 구성요소' 결론은 그대로다. LGPL 패키지(tnefparse · py7zr 와 그 의존 넷)는 고치지 않고 별도 패키지로 설치 · import 하므로 고객이 바꿔 끼울 수 있다 — LGPL 고지 · 원본 위치 안내는 법무 확인 필요 항목에 함께 둔다.
+
 **SC-002 확인**: DWG 쪽은 고객 구성 세 가지 모두 LibreDWG 를 넣지 않으므로 GPL 0개다.
 **다만 DWG 와 별개로**, 동영상 분류 워커가 쓰는 `imageio-ffmpeg` 의 ffmpeg 실행 파일이 `--enable-gpl --enable-libx264 --enable-libx265` 로 빌드돼 있다(아래 4절). 고객 배포판에 동영상 분류를 넣는다면 **LGPL 빌드 ffmpeg 로 바꾸거나 고객이 직접 설치**하게 해야 GPL 0개가 된다. → 법무 확인 필요 항목.
 
@@ -47,6 +49,23 @@
 | numpy | 2.0.2 | BSD-3-Clause | |
 | openpyxl | 3.1.5 | MIT | 개발 도구(tools/taxonomy_eval.py)만 — 배포판 제외 가능 |
 | et_xmlfile | 2.0.0 | MIT | openpyxl 의존 |
+| **— 압축파일 · 이메일 재귀 분류 (MD-011, 2026-12-16 추가) —** | | | |
+| olefile | 0.47 | BSD | Outlook .msg(OLE) 읽기 — 자체 모듈 `src/loader/msg_reader.py` 가 씀 |
+| compressed-rtf | 1.0.7 | MIT | (선택) RTF 본문만 있는 .msg 풀기 · tnefparse 의 선택 의존 |
+| tnefparse | 1.4.0 | **LGPLv3** | winmail.dat(TNEF) 풀기. 순수 파이썬 · 고치지 않고 별도 패키지로 import — 고객이 바꿔 끼울 수 있음 |
+| py7zr | 1.0.0 | **LGPL-2.1-or-later** | 7z 풀기. 순수 파이썬 · 고치지 않음 |
+| pyppmd | 1.2.0 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| pybcj | 1.0.6 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| inflate64 | 1.0.4 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| multivolumefile | 0.2.3 | **LGPL-2.1+** | py7zr 의존 |
+| pyzstd | 0.18.0 | BSD-3-Clause | py7zr 의존 |
+| pycryptodomex | 3.24.2 | BSD, Public Domain | py7zr 의존 (암호 7z 판별) |
+| brotli | 1.2.1 | MIT | py7zr 의존 |
+| psutil | 7.2.2 | BSD-3-Clause | py7zr 의존 |
+| texttable | 1.7.5 | MIT | py7zr 의존 |
+
+> **MD-011 에서 뺀 것**: `extract-msg` 0.58.3 은 **GPL** 이라 서버 의존에서 뺐다(2026-12-16, `requirements.txt`). .msg 는 자체 모듈 `src/loader/msg_reader.py`(olefile 위, Microsoft 공개 사양 [MS-OXMSG] · [MS-OXPROPS] 만 보고 작성, extract-msg 소스는 보지 않음)로 읽는다.
+> 이 개발 기기의 user site 에는 extract-msg 가 아직 설치돼 있고, 그것이 끌고 온 **`RTFDE`(LGPLv3) → `oletools`(BSD) → `pcodedmp`(GPLv3)** 도 남아 있다. 서버 코드는 이들을 import 하지 않으며 `tnefparse` 도 RTFDE 를 쓰지 않는다(tnefparse 의 선택 의존은 compressed-rtf 뿐). **고객 배포판은 `requirements.txt` 로 새 환경에 설치하므로 이 넷(extract-msg · RTFDE · oletools · pcodedmp)은 들어가지 않는다.** 배포판을 만든 뒤 7절 명령으로 GPL 이 0개인지 다시 확인한다.
 
 ## 3. CAD 워커 (Python 3.12, `.venv_cad`) — 배포: 번들
 

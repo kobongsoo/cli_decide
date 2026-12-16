@@ -257,3 +257,29 @@ RECLASSIFY:
   MAX_BATCH: 5000                     # 한 번에 고를 수 있는 최대 대상 수 (넘으면 400 — 조건을 좁히거나 preview 로 확인)
   PRIORITY: 1                         # 작업 우선순위 (클수록 먼저, 실시간 요청 기본 5 보다 낮게 → 재분류가 실시간을 막지 않음)
   INCLUDE_ERRORS: false               # true 면 분류 실패 결과도 대상 (기본은 성공 결과만)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (src/loader/container_loader.py · app.py _classify_container)
+#   => zip · 7z · eml · msg 를 요청별 작업 폴더에 안전하게 풀어 항목마다 분류하고, 하위 최고 등급을 겉 등급으로 승계한다.
+#   => zip 매직이어도 아래 문서 표지가 있으면 docx · xlsx · pptx · hwpx · odt · FCStd · 3MF 같은 '문서' 로 본다.
+#   => rar 는 unrar 라이선스 문제로 지원하지 않는다 (plan 결정 3).
+#   => msg 는 extract-msg, winmail.dat 는 tnefparse, 7z 는 py7zr 이 있어야 함 (없으면 그 형식만 '지원 안 함').
+#----------------------------------------------------------------------
+CONTAINER:
+  ENABLED: true                       # false 면 컨테이너 감지를 하지 않음 (예전처럼 문서 파서로 보냄)
+  MAX_DEPTH: 2                        # 바깥 컨테이너 바로 안 항목 = 깊이 1. 이보다 깊은 항목은 '깊이 제한으로 미검사' (partial)
+  MAX_ITEMS: 200                      # 요청 하나에서 풀 최대 항목 수 (모든 깊이 합). 넘으면 앞에서부터만 처리 (partial)
+  SYNC_MAX_ITEMS: 10                  # 동기 /classify 로 바로 처리할 최대 항목 수. 넘고 ASYNC.ENABLED 면 202 + /classify/async 안내
+  MAX_TOTAL_MB: 500                   # 요청 하나에서 풀어 쓸 최대 총량 (MB) — 압축 폭탄 방어. 넘으면 거기서 멈춤 (partial)
+  MAX_RATIO: 200                      # 항목 하나의 최대 압축비 (풀린 크기 / 압축 크기). 넘으면 그 항목 건너뜀 (partial)
+  RATIO_MIN_KB: 1024                  # 이 크기(KB) 이상 항목만 압축비를 봄 (작은 글 파일은 압축비가 커도 정상)
+  ENCRYPTED_AS: "needs_review"        # 암호 항목 : needs_review(기본, container_encrypted 검토) | S(S 로 간주) | error(요청 오류)
+  INLINE_IMAGE_MIN_KB: 20             # 메일 본문 인라인 이미지가 이 크기(KB) 미만이면 건너뜀 (서명 로고 · 아이콘)
+  COMBINE_MIN_P: 0.02                 # 겉 확률 noisy-OR 에서 이 확률 미만 항목은 뺌 (항목이 많을 때 검토 폭증 방지)
+  DOCUMENT_ZIP_MARKERS:               # zip 맨 위에 이 이름이 있으면 문서 (컨테이너 아님)
+    - "[Content_Types].xml"           # OOXML : docx · xlsx · pptx
+    - "mimetype"                      # ODF · hwpx · epub
+    - "Document.xml"                  # FreeCAD FCStd
+    - "3D/3dmodel.model"              # 3MF
+  TMP_DIR: "/tmp/moai_decide/container"   # 요청별 작업 폴더를 만들 곳 (처리 뒤 지움)
+  KEEP_WORK_DIR: false                # true 면 처리 뒤 작업 폴더를 남김 (문제 조사용)
