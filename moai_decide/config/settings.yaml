@@ -19,6 +19,9 @@ MODELS:
   #   => 8085 를 다른 프로그램도 쓰면서 docling 등 다른 모델이 올라가 있으면, 자동 감지가 그 모델을 골라 500 오류가 났다.
   #   => 빈 값이면 예전처럼 '서버에 올라간 모델' 자동 감지
   VLM_MODEL: "/Volumes/데이터/model/qwen4-35b-a3b-reap25-ssd"
+  # [bong][2026-12-16] MD-006 : LLM 서버(8082)에 붙인 LoRA 어댑터 폴더 (mlx_vlm.server --adapter-path 와 같게)
+  #   => 결과의 models.lora 에 '폴더이름@지문12자' 로 남김 (어댑터를 바꾼 결과만 골라 재분류할 수 있게). 비면 기록 안 함
+  LLM_ADAPTER_PATH: "/Volumes/데이터/project/Decide/finetune/out/qwen35-4b-mc-lora"
   STT_MODEL: "models/whisper-large-v3-turbo"
   EMBEDDING_MODEL: "BAAI/bge-m3"
 
@@ -120,6 +123,15 @@ CAD:
   WORKER_PYTHON: ".venv_cad/bin/python"      # CAD 워커 파이썬 (서버 루트 기준 상대 경로)
   WORKER_SCRIPT: "src/cad/cad_worker.py"     # 워커 스크립트 (서버 루트 기준 상대 경로)
   DWG2DXF: "/opt/homebrew/bin/dwg2dxf"       # DWG → DXF 변환기 (brew install libredwg)
+  # [bong][2026-12-16] MD-008 DWG 백엔드 (specs/MD-008, src/cad/dwg_backends.py)
+  #   => libredwg : GNU LibreDWG dwg2dxf (GPLv3 — 개발용 기본값, 고객 배포판에 넣지 않음)
+  #      oda      : ODA File Converter (ODA_CONVERTER 경로 필요)
+  #      preview  : 변환기 없이 DWG 안의 미리보기 그림만 VLM 으로 판정 (저해상도 — 검토로 보냄)
+  #      none     : DWG 를 읽지 않음 → UNSUPPORTED_FORMAT 'DXF 로 내보내 주세요' 안내
+  DWG_BACKEND: "libredwg"
+  DWG_FALLBACK: "none"                       # none | preview — 주 백엔드(libredwg · oda) 변환이 실패하면 미리보기로 대신
+  ODA_CONVERTER: ""                          # ODA File Converter 실행 파일 (예: /Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter)
+  PREVIEW_MIN_PX: 300                        # 미리보기 짧은 변이 이보다 작으면 트리아지 low_resolution_preview (검토 목록)
   TMP_DIR: "/tmp/moai_decide_cad"            # 요청마다 이 아래에 작업 폴더를 만들고 끝나면 지움
   WORKER_TIMEOUT_SEC: 180                    # 워커 최대 시간(초)
   # [bong][2026-12-15] 기본을 auto → combined 로 바꿈 (공개 43 + 군사 C 10 비교 결과, doc/CAD_VLM통합판정_평가보고서_20261215.md)
@@ -129,6 +141,22 @@ CAD:
   RENDER_DPI: 120                            # 미리보기 해상도 (10인치 그림 → 1200px)
   MAX_RENDER_FACES: 60000                    # 3D 그림에 그릴 최대 삼각형 수 (넘으면 솎아 냄)
   KEEP_WORK_DIR: false                       # true 면 분류 후에도 작업 폴더(미리보기 그림 등)를 남김 (디버깅용)
+  # [bong][2026-12-16] MD-009 표제란 (specs/MD-009, src/cad/cad_titleblock.py) — DXF · DWG(변환본) 2D 도면만
+  #   => 표제란 후보 : 오른쪽 아래 30%×25% → 왼쪽 아래 → 아래쪽 20% 띠 (겹치는 블록 상자까지 넓힘)
+  TITLEBLOCK_TEXT_FIRST: true                # true 면 표제란 영역 글을 '[표제란 영역 글]' 로 판정 글 맨 앞에 (글자 수 상한에 잘리지 않게, 그림 추가 없음)
+  TITLEBLOCK_CROP: "auto"                    # auto=영역 글이 적고 잉크가 많을 때만 표제란 확대 그림을 VLM 에 두 번째 그림으로 | true=늘 | false=끔 (combined 방식에서만 씀)
+  TITLEBLOCK_DPI: 300                        # 크롭 해상도 (미리보기와 같은 10인치 축척 기준 — 미리보기 120 의 2.5배)
+  TITLEBLOCK_MAX_PX: 1600                    # 크롭 그림 긴 변 최대 픽셀 (VLM 토큰 · 시간 상한)
+  TITLEBLOCK_AUTO_MAX_TEXTS: 2               # auto : 표제란 영역에서 뽑힌 글이 이 수 이하일 때만 크롭 (넘으면 글로 충분 → text_available)
+  TITLEBLOCK_AUTO_MIN_INK: 0.02              # auto : 후보 영역의 잉크(선 · 칠) 비율이 이 값 이상일 때만 크롭 (빈 영역이면 low_ink)
+                                             #   => 스펙 초안 0.03 → 0.02 로 보정 (삽입 그림 표제란 시험 도면이 0.030~0.031 로 문턱에 걸쳐서, 2026-12-16)
+  TITLEBLOCK_READ: true                      # 크롭했으면 VLM 으로 표제란 필드(기관 · 부서 · 도면명 · 도번 · 작성자 · 보안 표시)를 읽어 근거에 '표제란 판독: …' (약 1~2초 더)
+  # [bong][2026-12-16] MD-010 판정 글 절별 몫 (specs/MD-010 FR-004) — 순서 [표시 신호] → [표제란 영역 글] → 작성 정보 · [도면 글]
+  #   => 각 절은 몫까지만 쓰고 남은 몫은 다음 절로 넘김. 전체는 LIMITS.MAX_DOC_CHARS 를 넘지 않음 (넘치면 [도면 글] 뒤를 자름)
+  TEXT_BUDGET:
+    MARKINGS_CHARS: 300                      # [표시 신호] 최대 글자 수 (등급 높은 표시부터, 넘치면 '…외 N건')
+    MARKINGS_LINES: 10                       # [표시 신호] 최대 줄 수
+    TITLEBLOCK_CHARS: 600                    # [표제란 영역 글] 최대 글자 수 (+ 표시 신호가 남긴 몫)
 
 # ── 비동기 분류 (문서중앙화 연동) ──────────────────────────
 # [bong][2026-12-16] 새로 추가 (specs/MD-001, src/server/job_queue.py · callback.py 참고)
@@ -187,6 +215,7 @@ TRIAGE:
   SAMPLE_RATES: {}                    # 등급별 표본 비율, 예 {"C": 0.05, "S": 0.05, "O": 0.02} (있으면 SAMPLE_RATE 대신)
   DOWNGRADE_NEEDS_APPROVAL: true      # true 면 하향 변경은 승인자 /approve 뒤에 반영 (상향은 바로)
   REVIEW_INFERRED_RAISE: true          # [bong][2026-12-16] MD-005 : AI 추정 업무로 최종 등급이 올라간 결과를 검토 목록에 (inferred_business_raise)
+  REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-16] MD-004 택소노미(고객 분류체계) 자동 분류 PoC
@@ -220,3 +249,11 @@ BUSINESS_GRADE:
   TAXONOMY: ""                        # dc_id 하위 분류 상속 · AI 추정에 쓸 분류체계 (TAXONOMY.SETS 의 이름, 예 "empower")
   INFER: false                        # true 면 업무 정보가 없는 문서를 택소노미 판정(MD-004)으로 업무 추정해 상속
   INFER_MIN_PROB: 0.8                 # AI 추정 확률이 이 이상일 때만 상속 (아래면 business_inferred_candidate 로만 남김)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-16] MD-006 재분류 배치 (POST /reclassify → 비동기 작업 큐, ASYNC.ENABLED 필요)
+#----------------------------------------------------------------------
+RECLASSIFY:
+  MAX_BATCH: 5000                     # 한 번에 고를 수 있는 최대 대상 수 (넘으면 400 — 조건을 좁히거나 preview 로 확인)
+  PRIORITY: 1                         # 작업 우선순위 (클수록 먼저, 실시간 요청 기본 5 보다 낮게 → 재분류가 실시간을 막지 않음)
+  INCLUDE_ERRORS: false               # true 면 분류 실패 결과도 대상 (기본은 성공 결과만)

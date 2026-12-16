@@ -214,3 +214,76 @@ def adjust_label_for_pii(pii_info: str, current_label: str, pii_keywords: List[s
         return current_label
 
     return current_label
+
+#==============================================================
+# [bong][2026-12-16] MD-009 CAD 표제란 크롭 (specs/MD-009)
+#==============================================================
+# 표제란 후보 이름(cad_titleblock.TITLEBLOCK_CANDIDATES 의 name) → 사람이 읽는 위치 이름
+TITLEBLOCK_REGION_NAMES = {
+    "bottom_right": "오른쪽 아래",
+    "bottom_left": "왼쪽 아래",
+    "bottom_band": "아래쪽 띠",
+}
+
+# 표제란 판독(US2)에서 VLM 에게 받을 필드 이름 (이 순서로 한 줄 답)
+TITLEBLOCK_FIELDS = ["기관", "부서", "도면명", "도번", "작성자", "보안 표시"]
+
+# 표제란 판독 프롬프트 => 보이는 글자만 옮기게 하고 추측을 막는다 (판독 결과는 근거 글에만 쓰고 등급에는 쓰지 않음)
+TITLEBLOCK_READ_PROMPT = (
+    "이 그림은 CAD 도면의 표제란(제목란) 부근을 고해상도로 확대한 것이다.\n"
+    "그림에 실제로 보이는 글자만 그대로 옮겨 아래 형식 한 줄로 답하라.\n"
+    "보이지 않거나 해당 칸이 없으면 '없음'이라고 쓴다. 추측하거나 지어내지 않는다. 다른 설명은 쓰지 않는다.\n"
+    "형식: 기관: … / 부서: … / 도면명: … / 도번: … / 작성자: … / 보안 표시: …"
+)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 표제란 확대 그림을 함께 넣을 때 프롬프트에 붙일 안내 글 (FR-003)
+# -in : region_name:str = 'bottom_right' (cad_titleblock 후보 이름, 모르면 '' )
+# -out: note:str = '[그림 안내] 첫 번째 그림은 … 두 번째 그림은 표제란 확대 …'
+#------------------------------------------------------------------
+def build_titleblock_image_note(region_name:str = "") -> str:
+    region_text = TITLEBLOCK_REGION_NAMES.get(region_name, "표제란 후보 영역")
+    note = (
+        "[그림 안내] 그림이 두 장이다. 첫 번째 그림은 도면 전체 미리보기이고, "
+        f"두 번째 그림은 표제란 후보 영역({region_text})을 고해상도로 다시 그린 확대 그림이다. "
+        "표제란의 기관 · 부서 · 도면명 · 도번 · 작성자 · 보안 표시는 두 번째 그림에서 읽어 "
+        "첫 번째 그림의 형상 · 파일에서 뽑은 글과 함께 판단한다."
+    )
+    return note
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 표제란 판독 응답(한 줄)을 정리한다. (US2)
+# => 모든 필드가 '없음' 이거나 비어 있으면 판독 불가로 본다.
+# -in : vlm_response:str = '기관: ○○방산 / 부서: 없음 / 도면명: … / 도번: 없음 / 작성자: 없음 / 보안 표시: 대외비'
+# -out: fields_text:str = '기관: ○○방산 / 도면명: … / 보안 표시: 대외비' ('없음' 필드는 뺌, 판독 불가면 "")
+# -out: field_count:int = 읽은 필드 수 (0 이면 판독 불가)
+#------------------------------------------------------------------
+def parse_titleblock_reading(vlm_response:str) -> Tuple[str, int]:
+    if not vlm_response:
+        return "", 0
+
+    # 1) 줄바꿈 · 생각 꼬리표를 정리하고 한 줄로
+    cleaned = re.sub(r"<think>.*?</think>", " ", vlm_response, flags=re.DOTALL)
+    cleaned = " ".join(cleaned.split())
+
+    # 2) '이름: 값' 조각 찾기 => 다음 필드 이름(또는 끝) 앞까지가 값 (구분자가 '/' 든 줄바꿈이든 상관없게)
+    field_names_pattern = "|".join(re.escape(name) for name in TITLEBLOCK_FIELDS)   # '기관|부서|…' 정규식 보기
+    field_pattern = re.compile(
+        rf"({field_names_pattern})\s*[:：]\s*(.*?)(?=\s*/?\s*(?:{field_names_pattern})\s*[:：]|$)"
+    )
+    kept_parts:List[str] = []
+    seen_fields:set = set()
+    for match in field_pattern.finditer(cleaned):
+        field_name = match.group(1)
+        field_value = match.group(2).strip().strip("/").strip().strip("…").strip()
+        if field_name in seen_fields:
+            continue   # 같은 필드를 두 번 쓰면 처음 것만
+        seen_fields.add(field_name)
+        is_empty = field_value in ("", "없음", "-", "해당 없음", "알 수 없음", "N/A", "n/a")
+        if is_empty:
+            continue
+        kept_parts.append(f"{field_name}: {field_value}")
+
+    return " / ".join(kept_parts), len(kept_parts)

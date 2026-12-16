@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Dict, List, Optional, Sequence, Tuple
+from src.policy.policy_version import note_model_call   # [bong][2026-12-16] MD-006 모델 호출 기록
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -61,6 +62,7 @@ def _post(url:str, body:dict, timeout:float) -> dict:
     """JSON을 POST로 보내고 JSON 응답을 dict로 돌려준다."""
     # 요청 본문: dict → JSON 문자열 → utf-8 바이트
     request_body:bytes = json.dumps(body).encode("utf-8")
+    note_model_call(url, body.get("model"))   # [bong][2026-12-16] MD-006 : 이 요청이 부른 모델 기록 (결과의 models)
 
     # HTTP 요청 객체 생성: URL + 본문 + Content-Type 헤더
     req = urllib.request.Request(

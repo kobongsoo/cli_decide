@@ -40,7 +40,13 @@ REASON_SAMPLE_AUDIT = "sample_audit"            # 자동 확정 대상 중 표�
 REASON_OVERRIDE_KEPT = "manual_override_kept"   # 같은 문서를 사람이 이미 확정해 그 등급을 유지함 (US3)
 # [bong][2026-12-16] MD-005 : AI 가 추정한 업무의 기본등급 때문에 최종 등급이 내용 판정보다 올라감 (과잉 분류 확인용)
 REASON_INFERRED_RAISE = "inferred_business_raise"
-REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_ALWAYS_REVIEW, REASON_INFERRED_RAISE,
+# [bong][2026-12-16] MD-008 : DWG 저해상도 미리보기로 판정 — 표식을 놓치기 쉬움 (과소 분류 위험)
+REASON_LOW_RES_PREVIEW = "low_resolution_preview"
+# [bong][2026-12-16] MD-010 : CAD 표시(대외비 · ITAR 등)가 가리키는 등급이 최종 등급보다 높음 — 표시만으로 올리지 않은 결과 (과소 분류 위험)
+REASON_MARKING_NOT_SUPPORTED = "marking_not_supported"
+REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
+                          REASON_ALWAYS_REVIEW, REASON_LOW_RES_PREVIEW,
+                          REASON_INFERRED_RAISE,
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
 
 # 등급 순서 : 클수록 높은 등급 (C > S > O, 기존 경계 규칙과 같음)
@@ -65,6 +71,7 @@ DEFAULT_TRIAGE_SETTINGS = {
     "SAMPLE_RATES": {},
     "DOWNGRADE_NEEDS_APPROVAL": True,
     "REVIEW_INFERRED_RAISE": True,   # [bong][2026-12-16] MD-005 : AI 추정 업무로 올라간 결과를 검토 목록에
+    "REVIEW_MARKING_NOT_SUPPORTED": True,   # [bong][2026-12-16] MD-010 : CAD 표시 등급 > 최종 등급이면 검토 목록에
 }
 
 
@@ -172,6 +179,8 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 # 분류 결과 하나의 검토 상태를 정한다. (US1 규칙을 위에서부터 차례로, 먼저 걸린 것)
 #   1. (오류 결과는 부르는 쪽에서 거름)
 #   2. 판정 등급이 ALWAYS_REVIEW_GRADES 안          → needs_review / always_review_grade
+#   2a. [bong][2026-12-16] MD-010 CAD 표시 등급 > 최종 등급 → needs_review / marking_not_supported
+#       (잠정 등급 = 표시 등급과 상향 위험 등급 중 높은 쪽)
 #   3. 판정 S·O 인데 P(C) ≥ C_RISK_THRESHOLD        → needs_review / underclass_risk_c
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
 #   5. 판정이 LOW_CONFIDENCE_SKIP_GRADES 밖이고
@@ -186,7 +195,13 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #       => provisional_grade(잠정 등급)는 needs_review 일 때만 : 판정 등급과 상향 위험 등급 중 높은 쪽 (FR-002a)
 #------------------------------------------------------------------
 def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:Optional[dict]=None,
-                         final_code:Optional[str]=None, inferred_raise:bool=False) -> dict:
+                         final_code:Optional[str]=None, inferred_raise:bool=False,
+                         low_resolution:bool=False, marking_grade:Optional[str]=None) -> dict:
+    # [bong][2026-12-16] MD-010 : marking_grade 인자 — CAD 표시가 가리키는 등급 (review=true 키워드만, 없으면 None)
+    #   => 표시는 있는데 '표시만으로 올리지 않음' 규칙 때문에 최종 등급이 더 낮으면 과소 분류 위험이 가장 큰 경우라 사람에게 (FR-004a)
+    #   => 확률 상향 위험(규칙 3 · 4)보다 먼저 본다 : 표시라는 구체적 근거가 있어 사유가 더 분명하고,
+    #      잠정 등급에 표시 등급을 반영해야 하므로 (예: 판정 O · P(S)↑ · 표시 C → 잠정 C)
+    # [bong][2026-12-16] MD-008 : low_resolution 인자 — DWG 저해상도 미리보기로 판정했으면 검토 (규칙 4a, 과소 분류 위험)
     # [bong][2026-12-16] MD-005 : final_code(업무 기본등급 상속 뒤 최종 등급) · inferred_raise 인자 추가
     #   => 과소 분류 위험 · 항상 검토 등급 · 표본 비율은 '최종 등급' 기준 (plan 결정 2)
     #      예) 내용 O · 업무 S → 최종 S : P(S 이상)은 이미 충족했으므로 P(C) 만 본다. 업무로 C 가 되면 상향 위험 없음.
@@ -213,9 +228,18 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     if final_code in always_review_grades:
         return _needs_review(reason=REASON_ALWAYS_REVIEW, provisional_grade=provisional_grade)
 
+    # [bong][2026-12-16] MD-010 규칙 2a : 표시 등급 > 최종 등급 (TRIAGE.REVIEW_MARKING_NOT_SUPPORTED 가 켜져 있을 때)
+    marking_is_higher = marking_grade in GRADE_RANK and GRADE_RANK[marking_grade] > GRADE_RANK[final_code]
+    if marking_is_higher and settings.get("REVIEW_MARKING_NOT_SUPPORTED", True):
+        return _needs_review(reason=REASON_MARKING_NOT_SUPPORTED, provisional_grade=higher_grade(provisional_grade, marking_grade))
+
     # 규칙 3 · 4 : 과소 분류 위험
     if risk_grade is not None:
         return _needs_review(reason=risk_reason, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-16] MD-008 규칙 4a : 저해상도 미리보기 판정 → 확률이 높아도 자동 확정하지 않음 (US4 수용 4)
+    if low_resolution:
+        return _needs_review(reason=REASON_LOW_RES_PREVIEW, provisional_grade=provisional_grade)
 
     # [bong][2026-12-16] MD-005 규칙 4b : AI 추정 업무로 올라감 → 사람이 확인 (과잉 분류 방향, US3 시나리오 3)
     if inferred_raise and raised_by_business and settings.get("REVIEW_INFERRED_RAISE", True):

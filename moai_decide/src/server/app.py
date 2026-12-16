@@ -35,6 +35,12 @@
 #   [bong][2026-12-16] MD-005 업무 기본등급 (요청 options.business_code · dc_id · folder_path → final_grade = max(업무, 내용))
 #   GET  /policy/business-grades        — 업무 기본등급 매핑 · 경고 · 로드 오류
 #   POST /policy/reload                 — 매핑 파일을 다시 읽음 (서버 재시작 없이)
+#   [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력 (결과 processing 에 policy_version · policy_components · models)
+#   GET  /policy/version                — 정책 묶음 지문 · 구성 요소별 지문 · 모델 · 엔진 판
+#   GET  /reclassify/preview            — 재분류 대상 수만 계산 (작업은 만들지 않음)
+#   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
+#   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
+#   GET  /statistics/changes            — 기간별 등급 변경 리포트
 #----------------------------------------------------------------------
 
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
@@ -101,6 +107,7 @@ from src.extractor.video_extractor import extract_video
 # [bong][2026-12-15] CAD 분류 블록 (DXF · DWG · STEP · IGES · STL)
 from src.cad.cad_extractor import is_cad_path, native_cad_hint   # [bong][2026-12-15] 상용 CAD 형식 안내
 from src.cad.cad_classifier import classify_cad
+from src.cad.dwg_backends import backend_status   # [bong][2026-12-16] MD-008 /models 의 DWG 변환기 상태
 from src.policy.policy_loader import load_policy
 # [bong][2026-12-09] 근거 조문 범위(1~4 / 5~8 / O)를 만드는 공통 함수
 from src.policy.policy_loader import build_policy_reason
@@ -139,6 +146,13 @@ from src.classifier.taxonomy_classifier import TaxonomyClassifier
 from src.policy.business_grades import (load_business_grades, resolve_business, decide_final_grade,
                                         business_reason_text, SOURCE_INFERRED, SOURCE_MANUAL)
 from src.label.tag import choose_tag_mode, write_tag, read_tag
+# [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력
+from src import ENGINE_VERSION
+from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_name, start_call_trace,
+                                       finish_call_trace, models_from_calls)
+from src.server.reclassify import (validate_criteria, select_targets, enqueue_targets, split_reclassify_mark)
+from src.server.result_store import CAUSE_RECLASSIFY
+from src.server.schemas import ReclassifyRequest
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -185,7 +199,7 @@ async def _lifespan(fastapi_app:FastAPI):
 app = FastAPI(
     title="moai_decide",
     description="문서·이미지·동영상을 C/S/O로 분류하는 API 서버",
-    version="0.1.0",
+    version=ENGINE_VERSION,   # [bong][2026-12-16] MD-006 : src/__init__.py 의 판정 엔진 판과 같게
     dependencies=[Depends(_verify_api_key)],
     lifespan=_lifespan,
 )
@@ -214,7 +228,10 @@ _g_job_store:Optional[JobStore] = None
 _g_job_worker:Optional[JobWorker] = None
 _g_callback_sender:Optional[CallbackSender] = None
 # [bong][2026-12-16] MD-002 : 분류 기준 파일 해시 'sha256:…' (startup_event 에서 계산, 라벨의 policy_version)
-_g_policy_version:Optional[str] = None
+_g_policy_version:Optional[str] = None   # [bong][2026-12-16] MD-006 : 이제 쓰지 않음 (정책 묶음 지문은 _g_policy_registry.version)
+# [bong][2026-12-16] MD-006 : 판정 구성 요소 지문 등록부 · LoRA 어댑터 이름@지문 (시작 때 1회 계산)
+_g_policy_registry = PolicyRegistry()
+_g_lora_label:str = ""
 
 
 #------------------------------------------------------------------
@@ -259,6 +276,7 @@ def startup_event():
     """서버 시작 시 초기화."""
     global _g_policy, _g_classifier, _g_vlm_classifier, _g_video_classifier, _g_llm_selfcheck, _g_item_estimator   # [bong][2026-12-15] 세부 호수 추정기
     global _g_policy_version   # [bong][2026-12-16] MD-002 라벨 정책 버전
+    global _g_lora_label       # [bong][2026-12-16] MD-006 LoRA 어댑터 이름@지문
 
     print("=" * 80)
     print("moai_decide 서버 시작")
@@ -283,10 +301,14 @@ def startup_event():
         _g_policy = policy
         print(f"*정책 로드 완료: {policy_path}")
         # [bong][2026-12-16] MD-002 : 정책 파일 내용 해시 = 라벨의 policy_version (기준이 바뀌면 값이 달라짐)
-        policy_sha256 = file_sha256(policy_path)
-        if policy_sha256:
-            _g_policy_version = "sha256:" + policy_sha256
-            print(f"*정책 버전: {_g_policy_version[:19]}…")
+        # [bong][2026-12-16] MD-006 : 이제 정책 묶음 지문(등록부)의 한 구성 요소로 등록 — policy_version 은 묶음 지문
+        _g_policy_registry.register_file(name="cso_policy", path=policy_path)
+
+    # [bong][2026-12-16] MD-006 : 트리아지 문턱(기본값까지 합친 값) · LoRA 어댑터 지문
+    _register_triage_component(settings=settings)
+    _g_lora_label = lora_label(str((settings.get("MODELS") or {}).get("LLM_ADAPTER_PATH") or ""))
+    if _g_lora_label:
+        print(f"*LoRA 어댑터: {_g_lora_label}")
 
     # 3) LLM 분류기 초기화
     llm_base_url = settings.get("MODELS", {}).get("LLM_BASE_URL", "http://localhost:8082")
@@ -382,6 +404,11 @@ def startup_event():
     # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (택소노미 뒤 : dc_id 조상 상속에 분류체계 트리를 씀)
     _load_business_grades(settings=settings)
 
+    # [bong][2026-12-16] MD-006 : 정책 묶음 지문 · 등록 안 된 정책 파일 경고
+    print(f"*정책 묶음 지문: {_g_policy_registry.version[:19]}… (구성 요소 {len(_g_policy_registry.fingerprints())}개)")
+    for missing_path in _unregistered_policy_files():
+        print(f"[warn]정책 지문에 들어가지 않은 정책 파일 (꺼진 기능이면 무시): {missing_path}")
+
     print("=" * 80)
     print("서버 준비 완료")
     print("=" * 80)
@@ -438,13 +465,16 @@ def classify(request:ClassifyRequest):
 # -option : content_sha256:str = 이미 계산한 본문 해시 (default=None → 로컬 파일이면 여기서 계산)  [bong][2026-12-16] MD-002
 # -out: response:ClassifyResponse = 분류 결과 (오류여도 status=error 응답)
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-006 : history_cause · reclassify_batch_id 인자 추가 (재분류 배치 작업이 넘김 → 등급 이력의 원인)
 def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
                        doc_id:Optional[str]=None, job_id:Optional[str]=None,
-                       content_sha256:Optional[str]=None) -> ClassifyResponse:
+                       content_sha256:Optional[str]=None, history_cause:Optional[str]=None,
+                       reclassify_batch_id:Optional[str]=None) -> ClassifyResponse:
     # 요청 시간 기록, request_id 생성
     start_time = time.time()
     request_id = str(uuid4())
     response:Optional[ClassifyResponse] = None
+    start_call_trace()   # [bong][2026-12-16] MD-006 : 이 요청에서 부른 모델 서버 기록 시작
 
     try:
         # 1) 입력 경로 검사 (허용 폴더 · 내부망 URL 차단, M8)
@@ -473,7 +503,7 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     _mark_taxonomy_skipped(request=request, response=response)
 
     # [bong][2026-12-16] MD-005 : 업무 기본등급 상속 → final_grade · grade_source (성공 결과만, 트리아지보다 먼저)
-    _apply_business_grade(request=request, response=response)
+    business_used = _apply_business_grade(request=request, response=response)   # [bong][2026-12-16] MD-006 조회 여부
 
     # 4) 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
     result_store = get_result_store()
@@ -503,9 +533,16 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
             response.result.grade_source = SOURCE_MANUAL
             response_dict["result"]["grade_source"] = SOURCE_MANUAL
 
+    # [bong][2026-12-16] MD-006 : 어떤 정책 · 모델로 판정했는지 응답 processing 에 채움 (적용된 구성 요소만)
+    _stamp_policy_and_models(request=request, response=response, response_dict=response_dict,
+                             review=review, business_used=business_used)
+
     result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
-                             content_sha256=saved_content_sha256, policy_version=_g_policy_version,
-                             engine_version=_engine_version(), review=review)
+                             content_sha256=saved_content_sha256,
+                             policy_version=_g_policy_registry.version or None,   # [bong][2026-12-16] MD-006 정책 묶음 지문
+                             engine_version=_engine_version(), review=review,
+                             options=request.options.model_dump(mode="json"),     # [bong][2026-12-16] MD-006 재분류 때 같은 옵션으로
+                             history_cause=history_cause, reclassify_batch_id=reclassify_batch_id)
 
     # [bong][2026-12-16] 사람 확정을 이어받았으면 이력에 남김 (누가 언제 정한 등급인지 추적)
     if override_source is not None:
@@ -590,6 +627,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
         vlm_classifier=_g_vlm_classifier,
         llm_ready_check=_check_llm_ready,
         item_estimator=_g_item_estimator,   # [bong][2026-12-15] 세부 호수 추정 (그림이 판정 중에만 있어서 안에서 함)
+        policy=_g_policy,                   # [bong][2026-12-16] MD-010 표시 사전(CAD_MARKING_*)을 워커에 넘김
     )
     if error_code:
         return _error_response(
@@ -620,6 +658,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
         frames_analyzed=1 if ("vlm" in outcome["used"] or "vlm_combined" in outcome["used"]) else 0,   # 미리보기 그림 1장을 VLM 으로 봤으면 1
         audio_transcribed=False,
         embedding_matched_docs=0,
+        cad=outcome.get("cad"),   # [bong][2026-12-16] MD-008 : DWG 백엔드 · 미리보기 정보
     )
 
     return ClassifyResponse(
@@ -878,7 +917,7 @@ def health():
     """서버 상태를 확인한다."""
     return HealthResponse(
         status="ok",
-        version="0.1.0",
+        version=ENGINE_VERSION,   # [bong][2026-12-16] MD-006
     )
 
 
@@ -965,7 +1004,8 @@ def models():
         loaded=stt_ready,
     ))
 
-    return ModelsResponse(models=model_list)
+    # [bong][2026-12-16] MD-008 : DWG 변환기 상태 (백엔드 이름 · 경로 · 있는지 · GPL 여부, FR-004)
+    return ModelsResponse(models=model_list, cad_dwg_converter=backend_status(_load_settings()))
 
 
 #==============================================================
@@ -1738,15 +1778,27 @@ def stop_async_jobs():
 # -out: response:ClassifyResponse = 분류 결과 (오류여도 status=error 응답)
 #------------------------------------------------------------------
 def _run_async_job(job:dict) -> ClassifyResponse:
-    options = ClassifyOptions(**(job.get("options") or {}))
+    # [bong][2026-12-16] MD-006 : 재분류 작업이면 options 안의 재분류 표시를 떼어 냄 (분류 옵션에는 넘기지 않음)
+    plain_options, reclassify_mark = split_reclassify_mark(job.get("options"))
+    options = ClassifyOptions(**plain_options)
     classify_request = ClassifyRequest(source_type=job["source_type"], path=job["path"], options=options)
     # [bong][2026-12-16] MD-002 : 접수 때 계산한 해시('sha256:…')를 넘겨 다시 계산하지 않음
     known_sha256 = None
     file_hash = job.get("file_hash") or ""
     if file_hash.startswith("sha256:"):
         known_sha256 = file_hash[len("sha256:"):]
-    return _classify_and_save(request=classify_request, batch_id=None, doc_id=job["doc_id"], job_id=job["job_id"],
-                              content_sha256=known_sha256)
+    # [bong][2026-12-16] MD-006 : 재분류면 원인 'reclassify' · 배치 ID, 키 약한(doc_id 없던) 결과는 doc_id 를 남기지 않음
+    doc_id = job["doc_id"]
+    history_cause = None
+    reclassify_batch_id = None
+    if reclassify_mark:
+        history_cause = CAUSE_RECLASSIFY
+        reclassify_batch_id = reclassify_mark.get("batch_id")
+        if reclassify_mark.get("key_weak"):
+            doc_id = None
+    return _classify_and_save(request=classify_request, batch_id=None, doc_id=doc_id, job_id=job["job_id"],
+                              content_sha256=known_sha256, history_cause=history_cause,
+                              reclassify_batch_id=reclassify_batch_id)
 
 
 #------------------------------------------------------------------
@@ -1837,6 +1889,7 @@ def classify_async(request:AsyncClassifyRequest):
         callback_url=request.callback_url,
         priority=request.priority,
         max_queue=int(async_settings.get("MAX_QUEUE", 1000)),
+        policy_hash=_g_policy_registry.version,   # [bong][2026-12-16] MD-006 : 정책이 바뀌면 같은 문서 · 같은 파일도 새 작업
     )
     if error == 1001:
         raise HTTPException(status_code=429, detail="대기 중인 작업이 너무 많습니다 (ASYNC.MAX_QUEUE). 잠시 뒤 다시 보내세요.")
@@ -1972,7 +2025,7 @@ def _engine_version() -> str:
         llm_name = "auto"
     if not vlm_name:
         vlm_name = "auto"
-    return f"moai_decide {app.version} / llm={llm_name} / vlm={vlm_name}"
+    return f"moai_decide {ENGINE_VERSION} / llm={llm_name} / vlm={vlm_name}"   # [bong][2026-12-16] MD-006 : 판 상수 사용
 
 
 #------------------------------------------------------------------
@@ -2348,7 +2401,9 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
         # 2) 규칙대로 트리아지 (US1 · US4)
         decided = decide_review_status(code=judged_code, probs=judged_probs, request_id=request_id,
                                        triage_settings=triage_settings,
-                                       final_code=final_code, inferred_raise=inferred_raise)   # [bong][2026-12-16] MD-005
+                                       final_code=final_code, inferred_raise=inferred_raise,   # [bong][2026-12-16] MD-005
+                                       low_resolution=_is_low_resolution_preview(response),   # [bong][2026-12-16] MD-008
+                                       marking_grade=_marking_review_grade(response))          # [bong][2026-12-16] MD-010
         review = dict(decided)
         review["final_grade"] = final_code         # 처음 최종 등급 = 판정 등급 ([bong][2026-12-16] MD-005 : 업무 상속 반영)
         review["manual_override"] = False
@@ -2534,9 +2589,14 @@ def _load_taxonomies(settings:dict):
     _g_taxonomy_warnings = {}
 
     taxonomy_settings = settings.get("TAXONOMY") or {}
+    _g_policy_registry.unregister_prefix("taxonomy:")   # [bong][2026-12-16] MD-006 : 다시 읽을 때 옛 이름이 남지 않게
+    _g_policy_registry.unregister("synonyms")
     if not taxonomy_settings.get("ENABLED", False):
         print("*택소노미: 꺼짐 (TAXONOMY.ENABLED=false)")
         return
+
+    # [bong][2026-12-16] MD-006 : 유의어 사전 폴더 지문 (설명 자동 생성에 씀, 폴더가 없으면 등록 안 됨)
+    _g_policy_registry.register_dir(name="synonyms", folder=str(taxonomy_settings.get("SYNONYMS_DIR") or ""))
 
     vlm_base_url = settings.get("MODELS", {}).get("VLM_BASE_URL", "http://localhost:8085")
     vlm_model = settings.get("MODELS", {}).get("VLM_MODEL", "")
@@ -2556,6 +2616,9 @@ def _load_taxonomies(settings:dict):
         _g_taxonomy_classifiers[name] = TaxonomyClassifier(
             taxonomy=taxonomy, vlm_base_url=vlm_base_url, vlm_model=vlm_model, settings=taxonomy_settings,
         )
+        # [bong][2026-12-16] MD-006 : 분류체계 JSON + 노드 설명 YAML(분류체계 옆 <이름>.descriptions.yaml) 지문
+        descriptions_path = os.path.join(os.path.dirname(str(path)), f"{name}.descriptions.yaml")
+        _g_policy_registry.register_files(name=f"taxonomy:{name}", paths=[str(path), descriptions_path])
         summary = taxonomy.summary()
         print(f"*택소노미 '{name}' 로드 : 노드 {summary['node_count']}개 (사용 {summary['active_count']}), "
               f"한 단계 보기 최대 {summary['max_choices_per_level']}개")
@@ -2704,6 +2767,7 @@ def _load_business_grades(settings:dict):
 
     business_settings = _business_settings()
     if not business_settings.get("ENABLED"):
+        _g_policy_registry.unregister("business_grades")   # [bong][2026-12-16] MD-006
         print("*업무 기본등급: 꺼짐 (BUSINESS_GRADE.ENABLED=false)")
         return
 
@@ -2731,6 +2795,8 @@ def _load_business_grades(settings:dict):
         return
 
     _g_business_table = table
+    # [bong][2026-12-16] MD-006 : 읽기에 성공한 매핑 파일만 지문 등록 (실패면 이전 지문 그대로 — 이전 매핑을 계속 쓰므로)
+    _g_policy_registry.register_file(name="business_grades", path=mapping_path)
     print(f"*업무 기본등급 매핑: 코드 {len(table.by_code)} · dc_id {len(table.by_dc_id)} · 폴더 {len(table.by_folder)} ({mapping_path})")
     for warning in _g_business_warnings:
         print(f"[warn]업무 기본등급 => {warning}")
@@ -2772,13 +2838,15 @@ def _taxonomy_name_for(request:ClassifyRequest) -> str:
 #      근거(rationale)에 기본등급 출처 · 상향 사유를 적는다 (FR-004).
 # -in : request:ClassifyRequest · response:ClassifyResponse
 #------------------------------------------------------------------
-def _apply_business_grade(request:ClassifyRequest, response:Optional[ClassifyResponse]):
+# [bong][2026-12-16] MD-006 : 매핑 조회가 실제로 일어났는지 돌려줌 (결과의 policy_components 에 business_grades 를 넣을지)
+# -out: used:bool = 시스템 업무 정보(코드 · dc_id · 폴더)로 찾았거나 AI 추정 업무를 썼으면 True
+def _apply_business_grade(request:ClassifyRequest, response:Optional[ClassifyResponse]) -> bool:
     try:
         if response is None or response.result is None or response.status != Status.SUCCESS:
-            return
+            return False
         business_settings = _business_settings()
         if not business_settings.get("ENABLED"):
-            return
+            return False
 
         start_time = time.perf_counter()
         options = request.options
@@ -2818,10 +2886,20 @@ def _apply_business_grade(request:ClassifyRequest, response:Optional[ClassifyRes
         if elapsed_ms > 5:
             print(f"[warn]_apply_business_grade=>매핑 적용 {elapsed_ms:.1f}ms (목표 5ms 미만)")
 
+        # [bong][2026-12-16] MD-006 : 매핑을 조회했는지
+        #   => 업무 정보(코드 · dc_id · 폴더)가 왔거나, AI 추정을 켜고 택소노미가 dc_id 를 내서 그 dc_id 로 매핑을 찾아봤으면 조회함
+        #      (찾지 못했어도 조회는 한 것 — 매핑에 그 dc_id 가 생기면 결과가 달라지므로 재분류 대상이 돼야 함)
+        taxonomy_result = response.result.taxonomy_result or {}
+        inferred_lookup = bool(business_settings.get("INFER")) and taxonomy_result.get("status") == "success" \
+            and bool(taxonomy_result.get("dc_id")) and not taxonomy_result.get("unassigned")
+        lookup_done = bool(decision.get("has_system_info")) or inferred_lookup
+        return lookup_done and _g_business_table is not None
+
     except Exception as e:
         # 업무 상속이 실패해도 내용 판정 결과는 저장해야 함
         print(f"[error]_apply_business_grade=>{e}")
         traceback.print_exc()
+        return False
 
 
 #----------------------------------------------------------------------
@@ -2859,4 +2937,305 @@ def reload_business_grades():
         failed_error = _g_business_error
         _g_business_table, _g_business_error, _g_business_warnings = previous   # 이전 매핑 유지
         raise HTTPException(status_code=409, detail=f"매핑 다시 읽기 실패 (이전 매핑 유지): {failed_error}")
-    return {"reloaded": True, **get_business_grades()}
+    # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
+    return {"reloaded": True, **get_business_grades(),
+            "policy_version": _g_policy_registry.version,
+            "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades")}
+
+
+#######################################################################################################
+# [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 트리아지 문턱을 구성 요소로 등록 (기본값까지 합친 값의 정렬 JSON 지문, plan 결정 5)
+#   => 코드 기본값이 바뀌어도 지문이 바뀐다. settings.yaml 전체가 아니라 TRIAGE 절만.
+#------------------------------------------------------------------
+def _register_triage_component(settings:dict):
+    triage_settings = merge_triage_settings(settings.get("TRIAGE"))
+    _g_policy_registry.register_settings(name="triage", values=triage_settings, section="settings.yaml TRIAGE")
+
+
+#------------------------------------------------------------------
+# 지금 설정된 모델 (GET /policy/version · 재분류 model_changed 비교용)
+#   => 결과에는 실제로 부른 모델 이름(서버가 알려 준 이름)이 들어가므로, 비교도 같은 짧은 이름으로
+# -out: models:dict = {'llm': 'Qwen3.5-4B-MLX-4bit', 'lora': 'qwen35-4b-mc-lora@3f9a21c0b4de', 'vlm': 'qwen4-35b-a3b-reap25-ssd'}
+#------------------------------------------------------------------
+def _current_models() -> dict:
+    model_settings = _load_settings().get("MODELS") or {}
+    models:dict = {}
+    llm_name = short_model_name(model_settings.get("LLM_MODEL"))
+    vlm_name = short_model_name(model_settings.get("VLM_MODEL"))
+    # 설정이 비어 있으면(자동 감지) 분류기가 알아낸 이름을 씀
+    if not llm_name and _g_classifier is not None:
+        llm_name = short_model_name(getattr(_g_classifier, "model", ""))
+    if not vlm_name and _g_vlm_classifier is not None:
+        vlm_name = short_model_name(getattr(_g_vlm_classifier, "model", ""))
+    if llm_name:
+        models["llm"] = llm_name
+    if _g_lora_label:
+        models["lora"] = _g_lora_label
+    if vlm_name:
+        models["vlm"] = vlm_name
+    return models
+
+
+#------------------------------------------------------------------
+# 결과에 실제로 적용된 구성 요소 이름 (FR-001a, plan 결정 4)
+#   cso_policy : 성공 결과면 항상
+#   triage : 트리아지 결과(review)가 붙었을 때
+#   business_grades : 업무 매핑을 조회했을 때
+#   taxonomy:<이름> · synonyms : 택소노미 판정을 했을 때 (synonyms 는 설명 자동 생성용 사전이 있을 때)
+#   taxonomy:<BUSINESS_GRADE.TAXONOMY> : 업무 매핑이 dc_id 조상 상속 · AI 추정에 분류체계를 썼을 때
+#------------------------------------------------------------------
+def _used_component_names(response:ClassifyResponse, review, business_used:bool) -> list:
+    used_names:list = ["cso_policy"]
+    if review is not None:
+        used_names.append("triage")
+    if business_used:
+        used_names.append("business_grades")
+
+    result = response.result
+    taxonomy_result = result.taxonomy_result or {}
+    taxonomy_judged = bool(taxonomy_result) and taxonomy_result.get("status") != "skipped"
+    if taxonomy_judged and taxonomy_result.get("taxonomy"):
+        used_names.append(f"taxonomy:{taxonomy_result['taxonomy']}")
+        used_names.append("synonyms")
+
+    business_key = result.business_key or {}
+    business_taxonomy = str(_business_settings().get("TAXONOMY") or "").strip()
+    used_taxonomy_for_business = business_used and business_key.get("kind") in ("dc_id", "inferred") and bool(business_taxonomy)
+    if used_taxonomy_for_business:
+        used_names.append(f"taxonomy:{business_taxonomy}")
+    return used_names
+
+
+#------------------------------------------------------------------
+# 응답 processing 에 정책 · 모델 기록을 채운다. (성공 결과만 — 실패 결과는 DB policy_version 컬럼만)
+# -in : response · response_dict = 같은 응답의 객체 · dict (둘 다 고침, 저장은 dict 로 함)
+#------------------------------------------------------------------
+def _stamp_policy_and_models(request:ClassifyRequest, response:ClassifyResponse, response_dict:dict,
+                             review, business_used:bool):
+    calls = finish_call_trace()   # 이 요청에서 부른 모델 서버 (성공 · 실패 모두 기록을 끝냄)
+    try:
+        if response is None or response.result is None or response.status != Status.SUCCESS:
+            return
+        if response.result.processing is None:
+            response.result.processing = ProcessingInfo()
+
+        # 1) 구성 요소 · 묶음 지문
+        used_names = _used_component_names(response=response, review=review, business_used=business_used)
+        snapshot = _g_policy_registry.snapshot()
+
+        # 2) 실제로 부른 모델 (LLM 을 불렀으면 그 서버의 LoRA 어댑터도)
+        model_settings = _load_settings().get("MODELS") or {}
+        models = models_from_calls(calls=calls, llm_base_url=str(model_settings.get("LLM_BASE_URL") or ""),
+                                   vlm_base_url=str(model_settings.get("VLM_BASE_URL") or ""), lora=_g_lora_label)
+
+        processing = response.result.processing
+        processing.policy_version = snapshot["policy_version"] or None
+        processing.policy_components = _g_policy_registry.components_for(used_names)
+        processing.policy_loaded_at = snapshot["policy_loaded_at"] or None
+        processing.models = models
+        processing.engine_version = f"moai_decide {ENGINE_VERSION}"
+
+        # 3) 저장할 dict 에도 같은 값
+        response_dict["result"]["processing"] = processing.model_dump(mode="json")
+    except Exception as e:
+        # 기록이 실패해도 분류 결과는 저장해야 함
+        print(f"[error]_stamp_policy_and_models=>{e}")
+        traceback.print_exc()
+
+
+#------------------------------------------------------------------
+# 정책 폴더의 *.yaml 중 등록부에 없는 파일 (새 판정 기준 파일을 빼먹었는지 경고, plan 위험과 대책)
+#------------------------------------------------------------------
+def _unregistered_policy_files() -> list:
+    config_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+    registered_paths:list = []
+    for component in _g_policy_registry.snapshot()["components"]:
+        source = component.get("source")
+        if isinstance(source, list):
+            registered_paths.extend(os.path.abspath(path) for path in source)   # 여러 파일 구성 요소
+        elif isinstance(source, str):
+            registered_paths.append(os.path.abspath(source))
+    missing:list = []
+    if not os.path.isdir(config_dir):
+        return missing
+    for file_name in sorted(os.listdir(config_dir)):
+        is_yaml = file_name.endswith(".yaml") or file_name.endswith(".yml")
+        if not is_yaml or file_name.startswith("settings"):
+            continue
+        full_path = os.path.abspath(os.path.join(config_dir, file_name))
+        if full_path not in registered_paths:
+            missing.append(full_path)
+    return missing
+
+
+#----------------------------------------------------------------------
+# GET /policy/version — 지금 정책 묶음 지문 · 구성 요소 · 모델 (US1 수용 5, FR-002a)
+#----------------------------------------------------------------------
+@app.get("/policy/version")
+def get_policy_version():
+    snapshot = _g_policy_registry.snapshot()
+    return {
+        "policy_version": snapshot["policy_version"] or None,
+        "policy_loaded_at": snapshot["policy_loaded_at"] or None,
+        "components": snapshot["components"],          # [{name, kind, source, sha256, loaded_at}]
+        "models": _current_models(),
+        "engine_version": f"moai_decide {ENGINE_VERSION}",
+        "unregistered_policy_files": _unregistered_policy_files(),   # 비어 있어야 정상 (있으면 지문에 안 들어간 판정 기준 파일)
+    }
+
+
+#------------------------------------------------------------------
+# 재분류 조건으로 대상 고르기 (preview · POST 공통)
+# -out: (criteria:dict, selection:dict) — 조건이 잘못되면 HTTP 400
+#------------------------------------------------------------------
+def _select_reclassify_targets(criteria:dict):
+    message = validate_criteria(criteria)
+    if message:
+        raise HTTPException(status_code=400, detail=message)
+    reclassify_settings = _load_settings().get("RECLASSIFY") or {}
+    rows = get_result_store().list_latest_results(include_errors=bool(reclassify_settings.get("INCLUDE_ERRORS", False)))
+    selection = select_targets(rows=rows, criteria=criteria, current_components=_g_policy_registry.fingerprints(),
+                               current_models=_current_models())
+    return criteria, selection
+
+
+#------------------------------------------------------------------
+# 쉼표로 이은 쿼리 값 → 목록 ('a,b' → ['a', 'b'], 빈 값 → None)
+#------------------------------------------------------------------
+def _split_query_list(text:Optional[str]):
+    if not text:
+        return None
+    items:list = []
+    for part in text.split(","):
+        if part.strip():
+            items.append(part.strip())
+    return items or None
+
+
+#----------------------------------------------------------------------
+# GET /reclassify/preview — 대상 수만 계산 (작업은 만들지 않음, Edge Case : 의미 없는 변경으로 대량 재분류 막기)
+# -in : 쿼리 policy_version_not · component_changed(쉼표) · model_changed(쉼표) · since · until · grades(쉼표) · doc_ids(쉼표)
+#----------------------------------------------------------------------
+@app.get("/reclassify/preview")
+def preview_reclassify(policy_version_not:Optional[str] = None, component_changed:Optional[str] = None,
+                       model_changed:Optional[str] = None, since:Optional[str] = None, until:Optional[str] = None,
+                       grades:Optional[str] = None, doc_ids:Optional[str] = None, sample:int = 20):
+    criteria_values = {"policy_version_not": policy_version_not, "component_changed": _split_query_list(component_changed),
+                       "model_changed": _split_query_list(model_changed), "since": since, "until": until,
+                       "grades": _split_query_list(grades), "doc_ids": _split_query_list(doc_ids)}
+    criteria:dict = {}
+    for key, value in criteria_values.items():
+        if value:
+            criteria[key] = value
+    criteria, selection = _select_reclassify_targets(criteria=criteria)
+
+    sample_rows:list = []
+    for target in selection["targets"][:max(0, sample)]:
+        sample_rows.append({"request_id": target["request_id"], "doc_key": target["doc_key"], "key_weak": target["key_weak"],
+                            "grade": target["grade"], "policy_version": target["policy_version"],
+                            "created_at": target["created_at"]})
+    max_batch = int((_load_settings().get("RECLASSIFY") or {}).get("MAX_BATCH", 5000))
+    return {"criteria": criteria, "current_policy_version": _g_policy_registry.version or None,
+            **selection["summary"], "max_batch": max_batch, "over_limit": selection["summary"]["total"] > max_batch,
+            "sample": sample_rows}
+
+
+#----------------------------------------------------------------------
+# POST /reclassify — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (US2, FR-003)
+# -out: {batch_id, total, queued, missing, summary} (400 조건 오류 · 상한 초과, 503 비동기 꺼짐)
+#----------------------------------------------------------------------
+@app.post("/reclassify")
+def create_reclassify(request:ReclassifyRequest):
+    job_store = _require_job_store()
+    criteria = request.model_dump(exclude_none=True)
+    criteria, selection = _select_reclassify_targets(criteria=criteria)
+
+    reclassify_settings = _load_settings().get("RECLASSIFY") or {}
+    max_batch = int(reclassify_settings.get("MAX_BATCH", 5000))
+    total = selection["summary"]["total"]
+    if total > max_batch:
+        raise HTTPException(status_code=400, detail=f"대상 {total}건이 RECLASSIFY.MAX_BATCH({max_batch})보다 많습니다. 조건을 좁히세요.")
+    if total == 0:
+        return {"batch_id": None, "total": 0, "queued": 0, "missing": 0, "summary": selection["summary"]}
+
+    async_settings = _load_settings().get("ASYNC") or {}
+    head_timeout_sec = float(async_settings.get("URL_HEAD_TIMEOUT_SEC", 3))
+
+    # 파일 해시 함수 (URL 은 HEAD 확인 시간 제한을 넘김)
+    def hash_source(path:str):
+        return compute_source_hash(path=path, head_timeout_sec=head_timeout_sec)
+
+    batch_id, items = enqueue_targets(
+        targets=selection["targets"], job_store=job_store, hash_func=hash_source,
+        priority=int(reclassify_settings.get("PRIORITY", 1)),
+        max_queue=int(async_settings.get("MAX_QUEUE", 1000)) + max_batch,   # 재분류는 실시간 상한과 별도로 배치 크기만큼 더 허용
+    )
+    get_result_store().create_reclassify_batch(batch_id=batch_id, criteria=criteria,
+                                               policy_version=_g_policy_registry.version or None, items=items)
+    if _g_job_worker is not None:
+        _g_job_worker.wake()
+
+    queued_count = 0
+    for item in items:
+        if item.get("job_id"):
+            queued_count += 1
+    print(f"*재분류 배치 {batch_id}: 대상 {total} · 작업 {queued_count} · 원본 없음 {total - queued_count}")
+    return {"batch_id": batch_id, "total": total, "queued": queued_count, "missing": total - queued_count,
+            "summary": selection["summary"]}
+
+
+#----------------------------------------------------------------------
+# GET /reclassify/{batch_id} — 진행률 (queued · running · done · error · missing) · 등급이 바뀐 수
+#----------------------------------------------------------------------
+@app.get("/reclassify/{batch_id}")
+def get_reclassify(batch_id:str, items:int = 200):
+    batch = get_result_store().get_reclassify_batch(batch_id=batch_id, item_limit=max(0, items))
+    if batch is None:
+        raise HTTPException(status_code=404, detail=f"재분류 배치 {batch_id} 가 없습니다.")
+    return batch
+
+
+#----------------------------------------------------------------------
+# GET /statistics/changes — 기간별 등급 변경 리포트 (US3, FR-005)
+# -in : 쿼리 since · until ('YYYY-MM-DD' 또는 ISO), cause (policy_change · model_change · reclassify · review · content_change · other)
+#----------------------------------------------------------------------
+@app.get("/statistics/changes")
+def get_change_statistics(since:Optional[str] = None, until:Optional[str] = None, cause:Optional[str] = None,
+                          limit:int = 100):
+    report = get_result_store().get_change_report(since=since or "", until=until or "", cause=cause or "",
+                                                  limit=max(0, limit))
+    return {"since": since, "until": until, "cause": cause, **report}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-008 : DWG 내장 미리보기로 판정했고 짧은 변이 CAD.PREVIEW_MIN_PX 미만인지 (트리아지 low_resolution_preview)
+# -in : response:ClassifyResponse
+# -out: is_low:bool
+#------------------------------------------------------------------
+def _is_low_resolution_preview(response:ClassifyResponse) -> bool:
+    processing = response.result.processing if response.result is not None else None
+    cad_info = (processing.cad if processing is not None else None) or {}
+    if cad_info.get("dwg_source") != "embedded_preview":
+        return False
+    preview_px = cad_info.get("preview_px") or [0, 0]
+    min_px = int((_load_settings().get("CAD") or {}).get("PREVIEW_MIN_PX", 300))
+    return min(preview_px) < min_px
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-010 : CAD 표시 신호가 가리키는 등급 (검토 연동 review=true 키워드만) — 트리아지 marking_not_supported
+# -in : response:ClassifyResponse
+# -out: grade:str|None = 'C' | 'S' | None (CAD 가 아니거나 표시가 없으면 None)
+#------------------------------------------------------------------
+def _marking_review_grade(response:ClassifyResponse) -> Optional[str]:
+    processing = response.result.processing if response.result is not None else None
+    cad_info = (processing.cad if processing is not None else None) or {}
+    markings = cad_info.get("markings") or {}
+    review_grade = markings.get("review_grade")
+    if review_grade in ("C", "S"):
+        return review_grade
+    return None

@@ -207,7 +207,7 @@ CAD 파일은 문서 파서(Struct-DocParse)가 읽지 못하므로 **별도 블
 | 형식 | 확장자 | 글 · 작성 정보 추출 | 미리보기 그림 |
 |------|--------|---------------------|---------------|
 | 2D 도면 | `.dxf` | ezdxf — TEXT · MTEXT · 블록 속성(ATTRIB, `태그: 값`) · 직접 입력한 치수 글 · 레이어 · 블록 이름 · `$LASTSAVEDBY` · `$PROJECTNAME` · 사용자 정의 도면 특성 | ezdxf 그리기 (흰 바탕 · 검은 선) |
-| 2D 도면 | `.dwg` | GNU LibreDWG `dwg2dxf` 로 DXF 로 바꾼 뒤 위와 같음 (`ezdxf.recover` 로 깨진 곳을 고쳐 가며 읽음) | 위와 같음 |
+| 2D 도면 | `.dwg` | `CAD.DWG_BACKEND`(2026-12-16 MD-008) 로: `libredwg` · `oda` 는 DXF 로 바꾼 뒤 위와 같음 (`ezdxf.recover` 로 깨진 곳을 고쳐 가며 읽음) · `preview` 는 글 없음 · `none` 은 `UNSUPPORTED_FORMAT` | `libredwg` · `oda` 는 위와 같음 · `preview` 는 DWG 내장 미리보기(BMP · PNG) |
 | 3D 모델 | `.step` `.stp` | 파일 머리(FILE_NAME 의 작성자 · 조직 · 프로그램, FILE_DESCRIPTION) · PRODUCT 부품 이름 · **SECURITY_CLASSIFICATION 보안 분류 표시** · ORGANIZATION · PERSON · 설명 글 (`\X2\` 한글 부호 해독) | OCP 로 메시화 → trimesh 4방향 그림 |
 | 3D 모델 | `.iges` `.igs` | 시작(S) 구역 글 · 전역(G) 구역 작성자 · 조직 · 단위 · 인자(P) 구역의 홀러리스 글(주석 · 이름) | OCP 로 메시화 → trimesh 4방향 그림 |
 | 3D 모델 | `.stl` | ASCII `solid 이름` 또는 바이너리 머리 80바이트 | trimesh 4방향 그림 |
@@ -476,7 +476,12 @@ CAD 는 새 모델을 쓰지 않고 **문서용 LLM(8082)** 과 **이미지용 V
       "pages_processed": 3,
       "frames_analyzed": 0,
       "audio_transcribed": false,
-      "embedding_matched_docs": 2
+      "embedding_matched_docs": 2,
+      "policy_version": "sha256:46d1ea6c824e…",
+      "policy_components": {"cso_policy": "sha256:d1d207fe…", "triage": "sha256:a88b313a…", "business_grades": "sha256:465f87f1…"},
+      "policy_loaded_at": "2026-12-16T12:38:45+09:00",
+      "models": {"llm": "Qwen3.5-4B-MLX-4bit", "lora": "qwen35-4b-mc-lora@c1ae5cfceada", "vlm": "qwen4-35b-a3b-reap25-ssd"},
+      "engine_version": "moai_decide 0.2.0"
     }
   },
   "error": null,
@@ -505,6 +510,11 @@ CAD 는 새 모델을 쓰지 않고 **문서용 LLM(8082)** 과 **이미지용 V
 | `result.rationale.estimated_item` | string | **[2026-12-15]** 추정 세부 호수 1위 (예: `"7"`). 참고용으로, 등급 판정과 별개. 공개(O) · 꺼짐 · 실패면 `""` |
 | `result.rationale.estimated_items` | array | **[2026-12-15]** 호별 추정 확률, 높은 순 (예: `[{"item":"7","prob":0.93}, …]`). VLM 8085 첫 토큰 확률. 자세히는 `세부호수추정_사용설명서_20261215.md` |
 | `result.processing` | object | 처리 통계 |
+| `result.processing.policy_version` | string | **[2026-12-16 MD-006]** 정책 묶음 지문 — 서버에 적재된 모든 판정 구성 요소 지문을 이름순 `이름=지문` 줄로 이은 sha256. 라벨 · 콜백의 `policy_version` 과 같은 값 |
+| `result.processing.policy_components` | object | **[MD-006]** 이 결과에 **실제로 적용된** 구성 요소 지문만 `{이름: "sha256:…"}` — `cso_policy`(항상) · `triage`(트리아지 켬) · `business_grades`(업무 매핑 조회) · `taxonomy:<이름>`(택소노미 판정 · 업무 dc_id 상속) · `synonyms`(택소노미 판정, 사전 폴더가 있을 때) |
+| `result.processing.policy_loaded_at` | string | **[MD-006]** 지문을 적재한 시각 (서버 시작 · `POST /policy/reload`) |
+| `result.processing.models` | object | **[MD-006]** 실제로 부른 모델만 `{llm, lora, vlm}`. lora = `어댑터폴더이름@adapters.safetensors sha256 앞 12자` |
+| `result.processing.engine_version` | string | **[MD-006]** 판정 엔진 판 (`src/__init__.py` ENGINE_VERSION) |
 | `error` | string/null | 오류 발생 시 메시지 |
 | `elapsed_ms` | int | 전체 처리 시간 (밀리초) |
 | `timestamp` | string | ISO 8601 처리 완료 시각 |
@@ -578,7 +588,12 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `GET` | `/taxonomies` | (MD-004) 읽어 둔 고객 분류체계 목록 · 로드 오류 |
 | `GET` | `/taxonomies/{name}` | (MD-004) 분류체계 노드 · 자동 생성 설명 · 단계별 보기 (요청 `options.taxonomy` 를 주면 `/classify` 결과에 `taxonomy_result`) |
 | `GET` | `/policy/business-grades` | (MD-005) 업무 기본등급 매핑 · 경고 · 로드 오류 (요청 `options.business_code` · `dc_id` · `folder_path` → `final_grade = max(업무, 내용)`) |
-| `POST` | `/policy/reload` | (MD-005) 업무 기본등급 매핑 파일 다시 읽기 (오류면 409, 이전 매핑 유지) |
+| `POST` | `/policy/reload` | (MD-005) 업무 기본등급 매핑 파일 다시 읽기 (오류면 409, 이전 매핑 유지). **[MD-006]** 응답에 새 `policy_version` · `business_grades_fingerprint` |
+| `GET` | `/policy/version` | (MD-006) 정책 묶음 지문 · 구성 요소별 지문(경로 · 적재 시각) · 모델 · 엔진 판 · 등록 안 된 정책 파일 |
+| `GET` | `/reclassify/preview` | (MD-006) 재분류 대상 수만 계산 (`policy_version_not` · `component_changed` · `model_changed` · `since` · `until` · `grades` · `doc_ids`, 목록은 쉼표) |
+| `POST` | `/reclassify` | (MD-006) 조건으로 고른 결과를 비동기 작업(우선순위 `RECLASSIFY.PRIORITY`)으로 다시 분류 → `{batch_id, total, queued, missing}` (ASYNC.ENABLED 필요) |
+| `GET` | `/reclassify/{batch_id}` | (MD-006) 재분류 진행률 (queued · running · done · error · missing) · 등급이 바뀐 수 |
+| `GET` | `/statistics/changes` | (MD-006) 기간별 등급 변경 리포트 (원인 · 전이 · 바뀐 구성 요소 · 모델 · 키 약함) |
 
 > 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `doc/비동기분류API_사용설명서_20261216.md`.
 > 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `doc/등급라벨_사용설명서_20261216.md`.
@@ -635,7 +650,7 @@ curl -X POST http://localhost:9100/classify \
 | 음성 전사 (STT) | whisper-large-v3-turbo | 로컬 GPU (mlx-whisper) | `Decide/models/` 참조 |
 | 텍스트 임베딩 | BAAI/bge-m3 | 로컬 sentence-transformers | 유사 문서 검색 |
 | CAD 읽기 · 그리기 | ezdxf 1.4.5 · trimesh 5.2.5 · OCP(cadquery-ocp) · matplotlib | `.venv_cad` (Python 3.12) 워커 | 2026-12-15 추가, 모델 아님 (판정은 위 LLM · VLM) |
-| DWG 변환 | GNU LibreDWG 0.15 `dwg2dxf` | `brew install libredwg` | DWG → DXF |
+| DWG 변환 | GNU LibreDWG 0.15 `dwg2dxf` (GPLv3, 개발 기본) · ODA File Converter · DWG 내장 미리보기 · 없음 | `CAD.DWG_BACKEND` 로 고름 (2026-12-16 MD-008, `src/cad/dwg_backends.py`) | DWG → DXF 또는 미리보기 PNG. 고객 배포판은 GPL 없는 `none` · `preview` · `oda` 중 하나 — `moai_decide/THIRD_PARTY_LICENSES.md` |
 
 ### 9-2. 서버 구성
 
@@ -800,6 +815,7 @@ flowchart TD
    - STEP · IGES · STL 은 형상과 글만 담는 교환용 형식이라 그림을 넣을 자리가 아예 없다.
    - DXF 도 보통 그림 없이 저장된다.
    - DWG · FreeCAD 는 작은 썸네일이 들어 있는 경우가 있지만, 크기가 작고 저장 당시 화면 그대로라 믿기 어렵다. 그래서 쓰지 않는다.
+     - (2026-12-16 MD-008) 예외: 변환기를 넣을 수 없는 고객 배포판은 `CAD.DWG_BACKEND: preview` 로 DWG 내장 미리보기만 판정한다. 결과 `processing.cad.dwg_source = embedded_preview`, 짧은 변이 `PREVIEW_MIN_PX`(300) 미만이면 검토 사유 `low_resolution_preview`.
    - 군사 · 회사 시험 파일(STEP)이 바로 이 경우라, 그리지 않으면 그림 없이 글로만 판정해야 한다.
 2. **직접 그린 그림이 판정에 더 낫다.**
    - 언제나 도면 전체(2D) 또는 4방향(3D)을 같은 꼴로, 흰 바탕에 크게 그린다.

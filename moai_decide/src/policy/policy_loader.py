@@ -155,8 +155,40 @@ class CsoPolicy:
         # [bong][2026-12-15] CAD 판단 규칙 (CAD VLM 통합 판정용) => 없으면 빈 목록 (CAD 블록이 IMAGE_RULES 로 대신)
         self.cad_rules:List[str] = policy_dict.get("CAD_RULES", [])
 
+        #==============================================================
+        # [bong][2026-12-16] MD-010 CAD 표시(마킹) 사전 · 부정어 · 부정어 창 (specs/MD-010, src/cad/cad_markings.py)
+        #   => 키가 없으면 None — 서버가 워커에 사전을 넘기지 않아 워커 기본 사전을 씀 (FR-003)
+        #   => 빈 목록([])이면 '표시 신호를 쓰지 않음' (None 과 다름)
+        #==============================================================
+        self.cad_marking_keywords:Optional[List[dict]] = None
+        if "CAD_MARKING_KEYWORDS" in policy_dict:
+            self.cad_marking_keywords = normalize_marking_keywords(policy_dict.get("CAD_MARKING_KEYWORDS") or [])
+        self.cad_marking_negations:Optional[list] = None
+        if "CAD_MARKING_NEGATIONS" in policy_dict:
+            self.cad_marking_negations = list(policy_dict.get("CAD_MARKING_NEGATIONS") or [])
+        self.cad_marking_negation_window:Optional[dict] = None
+        if isinstance(policy_dict.get("CAD_MARKING_NEGATION_WINDOW"), dict):
+            self.cad_marking_negation_window = dict(policy_dict["CAD_MARKING_NEGATION_WINDOW"])
+
         # 라벨 순서: critical, secure, open (A, B, C에 매핑될 순서)
         self.label_order:List[str] = ["critical", "secure", "open"]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-16] MD-010 : CAD 워커에 넘길 표시 사전 설정
+    # -out: config:dict|None = {'keywords', 'negations', 'window'} (빠진 값은 넣지 않음 → 워커 기본값)
+    #        => 정책에 셋 다 없으면 None (워커가 기본 사전)
+    #------------------------------------------------------------------
+    def cad_marking_config(self) -> Optional[dict]:
+        config:dict = {}
+        if self.cad_marking_keywords is not None:
+            config["keywords"] = self.cad_marking_keywords
+        if self.cad_marking_negations is not None:
+            config["negations"] = self.cad_marking_negations
+        if self.cad_marking_negation_window is not None:
+            config["window"] = self.cad_marking_negation_window
+        if not config:
+            return None
+        return config
 
     def get_option_text(self, label_name:str) -> str:
         """라벨 이름으로 OPTION_TEXT를 반환한다."""
@@ -174,6 +206,43 @@ class CsoPolicy:
         """라벨과 조문 호수로 항목 설명 텍스트를 반환한다."""
         items = self.labels.get(label_name, {}).get("items", {})
         return items.get(item_key, "")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-010 : CAD_MARKING_KEYWORDS 를 같은 모양({word, grade, review})으로 맞춘다. (T002)
+# => 옛 형식(문자열 목록 ['대외비', 'ITAR'])도 읽고, 그때 grade 는 C, review 는 true
+# => 워커(src/cad/cad_markings.normalize_keywords)도 같은 규칙으로 한 번 더 맞춘다
+#    (서버에서 src.cad 를 부르면 src.cad.__init__ → cad_classifier → 이 모듈로 돌아와 순환 import 가 되어 따로 둠)
+# -in : raw_keywords = [{'word':'대외비','grade':'C'}, 'ITAR', {'word':'CONFIDENTIAL','grade':'S','review':False}]
+# -out: keywords:list = [{'word':'대외비','grade':'C','review':True}, {'word':'ITAR','grade':'C','review':True}, ...]
+#------------------------------------------------------------------
+def normalize_marking_keywords(raw_keywords:list) -> List[dict]:
+    keywords:List[dict] = []
+    for raw_item in raw_keywords:
+        # 1) 문자열이면 옛 형식
+        if isinstance(raw_item, str):
+            raw_item = {"word": raw_item}
+        if not isinstance(raw_item, dict):
+            print(f"[error]normalize_marking_keywords=>모르는 항목이라 건너뜀: {raw_item}")
+            continue
+
+        # 2) 낱말
+        word = " ".join(str(raw_item.get("word", "")).split())
+        if not word:
+            continue
+
+        # 3) 등급 : C | S (그 밖이면 C — 표시 사전은 올리는 쪽이라 모르면 높게)
+        grade = str(raw_item.get("grade", "C")).strip().upper()
+        if grade not in ("C", "S"):
+            print(f"[error]normalize_marking_keywords=>등급은 C 또는 S 여야 함, C 로 봄: {word}={grade}")
+            grade = "C"
+
+        # 4) 검토 연동 (기본 true, YAML 의 false 는 bool 로 읽힘)
+        review = raw_item.get("review", True)
+        if isinstance(review, str):
+            review = review.strip().lower() not in ("false", "no", "0", "off")
+        keywords.append({"word": word, "grade": grade, "review": bool(review)})
+    return keywords
 
 
 #------------------------------------------------------------------

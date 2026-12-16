@@ -51,6 +51,7 @@ from src.classifier.logits import DEFAULT_BIAS
 from src.classifier.vlm_prompt import adjust_label_for_pii
 # [bong][2026-12-09] 세 판정 중 가장 엄격한 등급을 고르기 위한 우선순위 (C=3 > S=2 > O=1)
 from src.policy.policy_loader import GRADE_PRIORITY
+from src.policy.policy_version import note_model_call   # [bong][2026-12-16] MD-006 모델 호출 기록
 
 # 등급 letter → grade 이름 매핑 (vlm_classifier.py와 동일)
 GRADE_LETTERS = ["A", "B", "C"]
@@ -120,6 +121,7 @@ class VideoClassifier:
     #------------------------------------------------------------------
     def _post_json(self, url: str, body: Dict, timeout: float) -> Dict:
         """JSON POST 요청을 보내고 응답 dict 를 반환한다."""
+        note_model_call(url, body.get("model"))   # [bong][2026-12-16] MD-006 : 이 요청이 부른 모델 기록 (결과의 models)
         data = json.dumps(body).encode('utf-8')
         req = urllib.request.Request(
             url,

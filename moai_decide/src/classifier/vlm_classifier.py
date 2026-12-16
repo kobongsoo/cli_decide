@@ -47,7 +47,10 @@ from src.classifier.vlm_prompt import (
     get_system_prompt,
     parse_image_analysis,
     adjust_label_for_pii,
+    TITLEBLOCK_READ_PROMPT,      # [bong][2026-12-16] MD-009 표제란 판독 (US2)
+    parse_titleblock_reading,
 )
+from src.policy.policy_version import note_model_call   # [bong][2026-12-16] MD-006 모델 호출 기록
 
 
 #------------------------------------------------------------------
@@ -91,6 +94,7 @@ class VlmClassifier:
 
     def _post_json(self, url: str, body: Dict, timeout: float) -> Dict:
         """JSON POST 요청을 보내고 응답을 dict로 반환한다."""
+        note_model_call(url, body.get("model"))   # [bong][2026-12-16] MD-006 : 이 요청이 부른 모델 기록 (결과의 models)
         data = json.dumps(body).encode('utf-8')
         req = urllib.request.Request(
             url,
@@ -361,12 +365,17 @@ class VlmClassifier:
     #           => 예) CAD 파일에서 뽑은 표제란 · 주석 · 부품 이름
     # -option : rules_override:list = IMAGE_RULES 대신 쓸 규칙 (default=None → IMAGE_RULES) [bong][2026-12-15]
     # -option : rules_title:str = 위 규칙 묶음 제목 (default='이미지 판단 규칙')
-    # -out: result:dict = {label, code, confidence, probs}
+    # -option : extra_images:list = [bong][2026-12-16] MD-009 함께 넣을 그림 [(base64, mime), ...] (default=None → 그림 한 장)
+    #           => 예) CAD 표제란 고해상도 크롭. 요청이 실패하면 그림들을 세로로 이어 붙인 한 장으로 다시 보냄
+    # -option : image_note:str = [bong][2026-12-16] MD-009 그림 안내 글 (default="") — 예) '두 번째 그림은 표제란 확대'
+    # -out: result:dict = {label, code, confidence, probs} (+ 'images':보낸 그림 수, 'stitched':이어 붙였는지)
     # => 세 옵션을 안 주면 예전과 똑같이 동작한다 (이미지 분류는 바뀌지 않음)
     #------------------------------------------------------------------
     def classify_image_with_rules(self, image_b64: str, mime_type: str,
                                   context_text: str = "", rules_override: Optional[List[str]] = None,
-                                  rules_title: str = "이미지 판단 규칙") -> Dict:
+                                  rules_title: str = "이미지 판단 규칙",
+                                  extra_images: Optional[List[Tuple[str, str]]] = None,
+                                  image_note: str = "") -> Dict:
         """IMAGE_RULES를 사용해 VLM이 이미지를 직접 A/B/C로 분류한다.
         
         기존 방식:
@@ -428,12 +437,18 @@ class VlmClassifier:
             if context_text and context_text.strip():
                 context_block = f"[파일에서 뽑은 글]\n{context_text.strip()}\n\n"
 
+            # [bong][2026-12-16] MD-009 그림 안내 (그림이 여러 장일 때 무엇인지)
+            image_note_block = ""
+            if image_note and image_note.strip():
+                image_note_block = f"{image_note.strip()}\n\n"
+
             # 5) 프롬프트 조립
             user_prompt = (
                 f"{question}\n\n"
                 f"보기:\n{options_str}\n\n"
                 f"{rules_text}"
                 f"{image_rules_text}"
+                f"{image_note_block}"
                 f"{context_block}"
                 f"Answer with one letter (A/B/C):"
             )
@@ -444,14 +459,22 @@ class VlmClassifier:
             # 이미지를 data URI로 변환
             data_uri = f"data:{mime_type};base64,{image_b64}"
             
+            # [bong][2026-12-16] MD-009 : 함께 넣을 그림이 있으면 뒤에 이어서 (순서 = 안내 글의 첫 번째 · 두 번째)
+            user_content = [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": data_uri}}
+            ]
+            if extra_images is None:
+                extra_images = []
+            for extra_b64, extra_mime in extra_images:
+                user_content.append({"type": "image_url", "image_url": {"url": f"data:{extra_mime};base64,{extra_b64}"}})
+            result["images"] = 1 + len(extra_images)
+
             messages = [
                 {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
-                    "content": [
-                        {"type": "text", "text": user_prompt},
-                        {"type": "image_url", "image_url": {"url": data_uri}}
-                    ]
+                    "content": user_content
                 }
             ]
             
@@ -467,11 +490,34 @@ class VlmClassifier:
                 "top_logprobs": 10,
             }
             
-            response = self._post_json(
-                f"{self.vlm_base_url}/v1/chat/completions",
-                body,
-                self.timeout
-            )
+            #==============================================================
+            # [bong][2026-12-16] MD-009 : 그림 여러 장 요청이 실패하면 세로로 이어 붙인 한 장으로 한 번 더
+            #   => mlx_vlm.server(8085, 2026-12-16)는 여러 장을 받는다. 다른 VLM 서버가 못 받을 때를 위한 대체 경로 (plan 위험과 대책)
+            #==============================================================
+            try:
+                response = self._post_json(
+                    f"{self.vlm_base_url}/v1/chat/completions",
+                    body,
+                    self.timeout
+                )
+            except Exception as multi_error:
+                if not extra_images:
+                    raise
+                print(f"[warn]classify_image_with_rules=>그림 {result['images']}장 요청 실패, 이어 붙인 한 장으로 다시: {multi_error}")
+                all_images = [(image_b64, mime_type)] + list(extra_images)
+                stitched_b64 = stitch_images_vertical(images=all_images)
+                messages[1]["content"] = [
+                    {"type": "text", "text": user_prompt.replace("그림이 두 장이다. 첫 번째 그림은", "그림 한 장에 위아래로 이어 붙였다. 위쪽은")
+                                                       .replace("두 번째 그림은", "아래쪽은").replace("두 번째 그림에서", "아래쪽에서")
+                                                       .replace("첫 번째 그림의", "위쪽의")},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{stitched_b64}"}}
+                ]
+                response = self._post_json(
+                    f"{self.vlm_base_url}/v1/chat/completions",
+                    body,
+                    self.timeout
+                )
+                result["stitched"] = True
             
             # 8) 응답에서 logprobs 추출
             choices = response.get("choices", [])
@@ -574,3 +620,101 @@ class VlmClassifier:
             print(f"[error]classify_image_with_rules=>{e}")
         
         return result
+    #------------------------------------------------------------------
+    # [bong][2026-12-16] MD-009 : CAD 표제란 확대 그림에서 필드(기관 · 부서 · 도면명 · 도번 · 작성자 · 보안 표시)를 읽는다. (US2)
+    # => 등급 판정(첫 토큰 logits)과 따로, 근거 글에 '표제란 판독: …' 을 남기려고 짧게 글을 생성한다.
+    #    판독 결과는 등급을 바꾸지 않는다 (VLM 이 잘못 읽을 수 있으므로 근거 참고용).
+    # -in : image_b64:str = 표제란 크롭 PNG (base64)
+    # -in : mime_type:str = 'image/png'
+    # -option : max_tokens:int = 생성 최대 토큰 (default=160, 한 줄 답이면 충분)
+    # -out: result:dict = {'status':'success'|'error', 'fields_text':'기관: … / 보안 표시: 대외비' (판독 불가면 ""),
+    #                      'field_count':int, 'raw':VLM 원문, 'elapsed_sec':float, 'error':오류 메시지}
+    #------------------------------------------------------------------
+    def read_titleblock(self, image_b64: str, mime_type: str = "image/png", max_tokens: int = 160) -> Dict:
+        assert image_b64, f'image_b64 is empty'
+        result = {"status": "success", "fields_text": "", "field_count": 0, "raw": "", "elapsed_sec": 0.0, "error": ""}
+        start_time = time.time()
+
+        try:
+            # 1) 모델 이름 확인
+            self._ensure_vlm_model()
+
+            # 2) 요청 본문 (생각 끔 · 온도 0 → 같은 그림이면 같은 판독)
+            body = {
+                "model": self.vlm_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": TITLEBLOCK_READ_PROMPT},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_b64}"}},
+                        ],
+                    }
+                ],
+                "max_tokens": max_tokens,
+                "temperature": 0,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+
+            # 3) 요청
+            response = self._post_json(f"{self.vlm_base_url}/v1/chat/completions", body, self.timeout)
+            choices = response.get("choices", [])
+            if not choices:
+                raise RuntimeError("VLM 응답에 choices 가 없습니다")
+            message = choices[0].get("message", {})
+            content = message.get("content") or message.get("reasoning_content") or ""
+
+            # 4) 필드 정리 ('없음' 필드는 뺌)
+            fields_text, field_count = parse_titleblock_reading(content)
+            result["raw"] = content[:500]
+            result["fields_text"] = fields_text
+            result["field_count"] = field_count
+
+        except Exception as e:
+            result["status"] = "error"
+            result["error"] = f"표제란 판독 실패: {e}"
+            print(f"[error]read_titleblock=>{e}")
+
+        result["elapsed_sec"] = round(time.time() - start_time, 2)
+        return result
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 그림 여러 장을 세로로 이어 붙여 한 장(PNG base64)으로 만든다.
+# => VLM 서버가 한 요청에 그림 여러 장을 못 받을 때의 대체 경로 (classify_image_with_rules)
+#    가로는 가장 넓은 그림에 맞추고(작은 그림은 왼쪽 정렬, 남는 곳은 흰색), 그림 사이에 회색 줄을 넣는다.
+# -in : images:list = [(base64, mime), ...] (1장 이상)
+# -out: stitched_b64:str = 이어 붙인 PNG (base64)
+#------------------------------------------------------------------
+def stitch_images_vertical(images: List[Tuple[str, str]]) -> str:
+    assert images, f'images is empty'
+    import base64
+    import io
+    from PIL import Image   # pip install pillow (서버 파이썬에 있음, 2026-12-16 11.3.0)
+
+    separator_px = 8   # 그림 사이 회색 줄 두께
+
+    # 1) 그림 열기
+    opened_images = []
+    for image_b64, _mime in images:
+        image_bytes = base64.b64decode(image_b64)
+        opened_images.append(Image.open(io.BytesIO(image_bytes)).convert("RGB"))
+
+    # 2) 캔버스 크기 = 가장 넓은 폭 × 높이 합
+    canvas_width = max(image.width for image in opened_images)
+    canvas_height = sum(image.height for image in opened_images) + separator_px * (len(opened_images) - 1)
+    canvas = Image.new("RGB", (canvas_width, canvas_height), "white")
+
+    # 3) 위에서부터 차례로 붙이기
+    current_y = 0
+    for index, image in enumerate(opened_images):
+        canvas.paste(image, (0, current_y))
+        current_y += image.height
+        if index < len(opened_images) - 1:
+            canvas.paste((160, 160, 160), (0, current_y, canvas_width, current_y + separator_px))
+            current_y += separator_px
+
+    # 4) PNG → base64
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode("utf-8")

@@ -27,6 +27,7 @@
 #----------------------------------------------------------------------
 
 import base64
+import inspect   # [bong][2026-12-16] MD-009 분류기가 새 인자를 받는지 확인
 import os
 
 from src.cad.cad_extractor import (
@@ -38,8 +39,11 @@ from src.cad.cad_extractor import (
     ERROR_DOWNLOAD,
     ERROR_WORKER_TIMEOUT,
     ERROR_WORKER_MISSING,
+    ERROR_WORKER_FAILED,   # [bong][2026-12-16] MD-008 워커가 보낸 오류 코드 존중
 )
 from src.policy.policy_loader import build_grade_detail, build_policy_reason
+from src.classifier.vlm_prompt import build_titleblock_image_note   # [bong][2026-12-16] MD-009 두 번째 그림 안내
+from src.cad.cad_markings import build_markings_rationale             # [bong][2026-12-16] MD-010 표시 신호 근거 문구
 
 # 전역 상수 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -58,6 +62,7 @@ GRADE_TO_CODE:dict = {
 }
 
 EXCERPT_CHARS:int = 200   # 근거에 담을 도면 글 발췌 길이
+MAX_MARKING_ITEMS:int = 20   # [bong][2026-12-16] MD-010 processing.cad.markings 에 담을 목록별 최대 개수 (응답 · DB 크기 보호)
 COMBINED_MODE:str = "combined"   # [bong][2026-12-15] 그림 + 글 VLM 통합 판정 방식 이름
 
 
@@ -70,6 +75,11 @@ COMBINED_MODE:str = "combined"   # [bong][2026-12-15] 그림 + 글 VLM 통합 �
 #------------------------------------------------------------------
 def map_extract_error(extract_error:int, cad_result:dict):
     reason = cad_result.get("error", "")
+
+    # [bong][2026-12-16] MD-008 : 워커가 오류 코드를 정해 보냈으면 그대로 (DWG 백엔드 none · 미리보기 없음 → UNSUPPORTED_FORMAT)
+    worker_error_code = cad_result.get("error_code") or ""
+    if extract_error == ERROR_WORKER_FAILED and worker_error_code:
+        return worker_error_code, reason
 
     #-------------------------------------------------------------------
     if extract_error == ERROR_NOT_CAD:
@@ -215,6 +225,25 @@ def judge_with_vlm(vlm_classifier, image_path:str):
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 함수가 그 이름의 키워드 인자를 받는지 확인한다.
+# -in : function = 확인할 함수 (예: vlm_classifier.classify_image_with_rules)
+# -in : keyword:str = 'extra_images'
+# -out: accepts:bool = True 면 받음 (**kwargs 로 받는 함수도 True)
+#------------------------------------------------------------------
+def accepts_keyword(function, keyword:str) -> bool:
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    if keyword in parameters:
+        return True
+    for parameter in parameters.values():
+        if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
+#------------------------------------------------------------------
 # [bong][2026-12-15] VLM 에 미리보기 그림 + 뽑은 글 + CAD_RULES 를 한 번에 주고 판정한다. (combined 방식)
 # => 이미지 분류의 classify_image() 와 달리 그림 설명 생성(analyze_image, 최대 500토큰)을 건너뛰어 빠르다.
 # => 규칙은 IMAGE_RULES 대신 정책의 CAD_RULES (없으면 IMAGE_RULES)
@@ -222,14 +251,25 @@ def judge_with_vlm(vlm_classifier, image_path:str):
 # -in : image_path:str = 미리보기 PNG
 # -in : llm_text:str = 워커가 만든 요약 글
 # -in : max_chars:int = 글 최대 길이 (예: 1500, LIMITS.MAX_DOC_CHARS)
+# -option : extra_image_paths:list = [bong][2026-12-16] MD-009 함께 넣을 그림 (default=None → 미리보기 한 장)
+#           => 예) ['.../titleblock.png'] 표제란 고해상도 크롭 (FR-003)
+# -option : image_note:str = [bong][2026-12-16] MD-009 그림 안내 글 (default="")
 # -out: judgement:dict = judge_with_llm 과 같은 형식 (실패하면 {})
 # -out: error_message:str = 실패 이유
 #------------------------------------------------------------------
-def judge_with_vlm_combined(vlm_classifier, image_path:str, llm_text:str, max_chars:int):
+def judge_with_vlm_combined(vlm_classifier, image_path:str, llm_text:str, max_chars:int,
+                            extra_image_paths:list=None, image_note:str=""):
     # 1) 그림 읽기 → base64
     with open(image_path, "rb") as f:
         image_bytes = f.read()
     image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+
+    # 1-1) [bong][2026-12-16] MD-009 함께 넣을 그림 (표제란 크롭)
+    extra_images:list = []
+    if extra_image_paths:
+        for extra_path in extra_image_paths:
+            with open(extra_path, "rb") as f:
+                extra_images.append((base64.b64encode(f.read()).decode("utf-8"), "image/png"))
 
     # 2) 글 자르기 (문서와 같은 한도)
     context_text = llm_text
@@ -248,9 +288,18 @@ def judge_with_vlm_combined(vlm_classifier, image_path:str, llm_text:str, max_ch
 
     # 4) VLM 판정 (첫 토큰 A/B/C logits)
     try:
+        # [bong][2026-12-16] MD-009 : 크롭이 있을 때만 새 인자를 넘김 (없으면 예전 호출 그대로 — 시험용 가짜 분류기 호환)
+        #   => 분류기가 extra_images 인자를 받지 못하면(다른 VLM 분류기 · 시험용 가짜) 미리보기 한 장으로 예전처럼
+        extra_kwargs:dict = {}
+        if extra_images and accepts_keyword(function=vlm_classifier.classify_image_with_rules, keyword="extra_images"):
+            extra_kwargs["extra_images"] = extra_images
+            extra_kwargs["image_note"] = image_note
+        else:
+            extra_images = []
         vlm_result = vlm_classifier.classify_image_with_rules(
             image_b64, "image/png",
             context_text=context_text, rules_override=cad_rules, rules_title=rules_title,
+            **extra_kwargs,
         )
     except Exception as e:
         return {}, f"VLM 통합 판정 실패: {e}"
@@ -264,6 +313,8 @@ def judge_with_vlm_combined(vlm_classifier, image_path:str, llm_text:str, max_ch
     detail = build_grade_detail(grade=grade, probs=probs)
     if is_truncated:
         detail += f" | 글이 길어 앞 {max_chars}자만 함께 봄"
+    if vlm_result.get("stitched"):
+        detail += " | 표제란 확대 그림을 미리보기와 이어 붙여 한 장으로 봄"   # [bong][2026-12-16] MD-009 대체 경로
 
     judgement = {
         "source": "vlm_combined",
@@ -274,8 +325,79 @@ def judge_with_vlm_combined(vlm_classifier, image_path:str, llm_text:str, max_ch
         "primary_reason": "CAD 미리보기 그림 + 도면 글 VLM 통합 판정",
         "detail": detail,
         "keywords": [],
+        "images": len(extra_images) + 1,   # [bong][2026-12-16] MD-009 VLM 에 넣은 그림 수
     }
     return judgement, ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-008 : 결과 processing.cad 에 남길 CAD 정보
+# -out: info:dict = {'format', 'kind', 'dwg_backend', 'dwg_source', 'preview_px', 'preview_format', 'fallback_reason'} (값 있는 것만)
+#------------------------------------------------------------------
+def cad_processing_info(cad_result:dict) -> dict:
+    meta = cad_result.get("meta", {}) or {}
+    info = {"format": cad_result.get("format", ""), "kind": cad_result.get("kind", "")}
+    for key in ("dwg_backend", "dwg_source", "preview_px", "preview_format", "fallback_reason"):
+        if meta.get(key):
+            info[key] = meta[key]
+
+    #==============================================================
+    # [bong][2026-12-16] MD-009 : 표제란 영역 글 수 · 크롭 사용 여부 · 사유 · 영역 좌표 (FR-005)
+    #   => 크롭하면 titleblock_crop_reason (forced | no_text_high_ink),
+    #      안 하면 titleblock_crop_skipped (off | text_available | low_ink | no_extents | error | not_rendered)
+    #==============================================================
+    titleblock = cad_result.get("titleblock", {}) or {}
+    if titleblock:
+        info["titleblock_text_count"] = titleblock.get("text_count", 0)
+        info["titleblock_crop"] = bool(titleblock.get("crop", False))
+        crop_reason = titleblock.get("crop_reason", "")
+        if titleblock.get("crop"):
+            info["titleblock_crop_reason"] = crop_reason
+            info["titleblock_region"] = titleblock.get("crop_region", [])
+            info["titleblock_ink_ratio"] = titleblock.get("crop_ink_ratio", 0.0)
+            info["titleblock_candidate"] = titleblock.get("crop_candidate_name", "")
+        else:
+            info["titleblock_crop_skipped"] = crop_reason
+            if titleblock.get("text_region"):
+                info["titleblock_region"] = titleblock.get("text_region", [])
+
+    #==============================================================
+    # [bong][2026-12-16] MD-010 : 표시 신호 (긍정 · 부정 · 외부 참조가 하나라도 있을 때만)
+    #   => review_grade 는 트리아지(marking_not_supported)가 읽는다 (app._marking_review_grade)
+    #==============================================================
+    markings = cad_result.get("markings", {}) or {}
+    has_any_marking = bool(markings.get("keywords_found")) or bool(markings.get("negated")) or bool(markings.get("xrefs"))
+    if has_any_marking:
+        info["markings"] = {
+            "marking_grade": markings.get("marking_grade"),
+            "review_grade": markings.get("review_grade"),
+            "layers_flagged": (markings.get("layers_flagged") or [])[:MAX_MARKING_ITEMS],
+            "xrefs": (markings.get("xrefs") or [])[:MAX_MARKING_ITEMS],
+            "attr_tags_flagged": (markings.get("attr_tags_flagged") or [])[:MAX_MARKING_ITEMS],
+            "keywords_found": (markings.get("keywords_found") or [])[:MAX_MARKING_ITEMS],
+            "negated": (markings.get("negated") or [])[:MAX_MARKING_ITEMS],
+            "step_security": (markings.get("step_security") or [])[:MAX_MARKING_ITEMS],
+            "keywords_found_count": len(markings.get("keywords_found") or []),
+            "negated_count": len(markings.get("negated") or []),
+        }
+    if cad_result.get("llm_text_truncated"):
+        info["llm_text_truncated"] = True   # [bong][2026-12-16] MD-010 판정 글이 글자 수 상한에 잘림
+    return info
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-010 : 워커에 넘길 표시 사전 설정을 정한다.
+# => 넘겨받은 정책 → VLM 분류기의 정책 → LLM 분류기의 정책 순서로 찾고, 정책에 표시 사전이 없으면 None (워커 기본 사전)
+# -in : policy = CsoPolicy (None 이어도 됨), llm_classifier · vlm_classifier = 분류기 (None 이어도 됨)
+# -out: marking_config:dict|None = {'keywords', 'negations', 'window'}
+#------------------------------------------------------------------
+def resolve_marking_config(policy, llm_classifier, vlm_classifier):
+    candidates:list = [policy, getattr(vlm_classifier, "policy", None), getattr(llm_classifier, "policy", None)]
+    for candidate in candidates:
+        if candidate is None or not hasattr(candidate, "cad_marking_config"):
+            continue
+        return candidate.cad_marking_config()
+    return None
 
 
 #------------------------------------------------------------------
@@ -314,15 +436,22 @@ def pick_strictest(judgements:list) -> dict:
 # -out: error_code:str = "" 이면 성공, 그 외 'EXTRACTION_ERROR' · 'MODEL_ERROR' 등
 # -out: error_message:str = 오류 메시지
 #------------------------------------------------------------------
-def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_ready_check=None, item_estimator=None):
+def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_ready_check=None, item_estimator=None,
+                 policy=None):
+    # [bong][2026-12-16] MD-010 : policy 인자 — 표시 사전(CAD_MARKING_*)을 워커에 넘기려고 (None 이면 분류기의 정책)
     assert path, f'path is empty'
 
     cad_cfg = build_cad_config(settings=settings)
     cad_result:dict = {}
 
     try:
-        # 1) 추출 (워커)
-        cad_result, extract_error = extract_cad(path=path, settings=settings)
+        # 1) 추출 (워커) — [bong][2026-12-16] MD-010 표시 사전 전달
+        #    => 사전은 extract_cad 가 marking_config 인자를 받을 때만 넘김 (시험에서 바꿔 끼운 가짜 추출기 호환)
+        marking_config = resolve_marking_config(policy=policy, llm_classifier=llm_classifier, vlm_classifier=vlm_classifier)
+        extract_kwargs:dict = {}
+        if marking_config is not None and accepts_keyword(function=extract_cad, keyword="marking_config"):
+            extract_kwargs["marking_config"] = marking_config
+        cad_result, extract_error = extract_cad(path=path, settings=settings, **extract_kwargs)
         if extract_error != 0:
             error_code, error_message = map_extract_error(extract_error=extract_error, cad_result=cad_result)
             return {}, error_code, error_message
@@ -330,6 +459,20 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
         llm_text = cad_result.get("llm_text", "")
         content_chars = cad_result.get("content_chars", 0)
         image_path = cad_result.get("image_path", "")
+
+        # [bong][2026-12-16] MD-008 : DWG 내장 미리보기로 판정하면 VLM 에 '저해상도 미리보기' 임을 알림 (plan 결정 5)
+        cad_meta = cad_result.get("meta", {}) or {}
+        is_dwg_preview = cad_meta.get("dwg_source") == "embedded_preview"
+        if is_dwg_preview:
+            preview_px = cad_meta.get("preview_px") or [0, 0]
+            llm_text = (f"[알림] 이 그림은 DWG 파일 안에 저장된 저해상도 미리보기({preview_px[0]}×{preview_px[1]}px)입니다. "
+                        "마지막으로 저장할 때의 화면이라 도면 전체가 아닐 수 있고 작은 글자는 읽기 어렵습니다. "
+                        "보이는 표식 · 제목 · 도면 모양으로 판단하세요.\n" + llm_text)
+
+        # [bong][2026-12-16] MD-009 : 표제란 크롭 그림 (워커가 만들었을 때만)
+        titleblock_info = cad_result.get("titleblock", {}) or {}
+        titleblock_image_path = cad_result.get("titleblock_image_path", "") or ""
+        has_titleblock_crop = bool(titleblock_image_path) and os.path.exists(titleblock_image_path)
 
         # 2) 쓸 수 있는 판정기 확인
         llm_available = llm_classifier is not None
@@ -369,9 +512,17 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
             #==============================================================
             if cad_cfg["vlm_mode"] == COMBINED_MODE:
                 max_doc_chars = settings.get("LIMITS", {}).get("MAX_DOC_CHARS", 1500)
+                #==============================================================
+                # [bong][2026-12-16] MD-009 : 표제란 크롭이 있으면 두 번째 그림 + 안내 글 (FR-003)
+                #==============================================================
+                crop_kwargs:dict = {}
+                if has_titleblock_crop:
+                    crop_kwargs["extra_image_paths"] = [titleblock_image_path]
+                    crop_kwargs["image_note"] = build_titleblock_image_note(
+                        region_name=titleblock_info.get("crop_candidate_name", ""))
                 judgement, failure = judge_with_vlm_combined(
                     vlm_classifier=vlm_classifier, image_path=image_path,
-                    llm_text=llm_text, max_chars=max_doc_chars,
+                    llm_text=llm_text, max_chars=max_doc_chars, **crop_kwargs,
                 )
             else:
                 judgement, failure = judge_with_vlm(vlm_classifier=vlm_classifier, image_path=image_path)
@@ -418,7 +569,28 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
             # [bong][2026-12-15] 상용 원본 : 'SolidWorks 부품(SLDPRT) 내장 미리보기' 처럼 보이게
             format_name = cad_result.get("meta", {}).get("program", format_name)
             kind_name = "내장 미리보기"
+        if is_dwg_preview:
+            kind_name = "내장 미리보기"   # [bong][2026-12-16] MD-008
         detail_parts.append(f"CAD {format_name} {kind_name} · 뽑은 글 {content_chars}자")
+        #==============================================================
+        # [bong][2026-12-16] MD-008 : 미리보기 판정 한계 · 대체 사실을 근거에 (US4 수용 1 · 5)
+        #==============================================================
+        if is_dwg_preview:
+            preview_px = cad_meta.get("preview_px") or [0, 0]
+            detail_parts.append(f"DWG 내장 미리보기(저해상도 {preview_px[0]}×{preview_px[1]}px {cad_meta.get('preview_format', '')})로 판정 "
+                                "— 도각 세부는 확인 못 함, 마지막 저장 때 화면이라 도면 전체가 아닐 수 있음")
+            if cad_meta.get("fallback_reason"):
+                detail_parts.append(f"DWG 변환기 대신 미리보기 사용 ({cad_meta['fallback_reason']})")
+
+        #==============================================================
+        # [bong][2026-12-16] MD-010 : 표시 신호 요약 · '표시 있으나 내용 근거 부족' · 긍정/부정 충돌 (FR-005, US1 · US2)
+        #   => 표시만으로 등급을 올리지 않는다 (CAD_RULES). 검토로 보낼지는 서버 트리아지가 최종 등급으로 정함
+        #==============================================================
+        markings = cad_result.get("markings", {}) or {}
+        marking_parts = build_markings_rationale(markings=markings, judged_code=chosen.get("code", GRADE_TO_CODE.get(chosen["grade"], "O")))
+        detail_parts.extend(marking_parts)
+        if cad_result.get("llm_text_truncated"):
+            detail_parts.append(f"판정 글이 길어 앞 {cad_cfg['max_doc_chars']}자만 씀 (표시 신호 · 표제란 글을 앞에 둠)")
 
         if len(judgements) > 1:
             # 두 판정 결과를 모두 밝힘
@@ -432,6 +604,24 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
             detail_parts.append("판정: 도면 글로 LLM 판정")
         else:
             detail_parts.append("판정: 글이 적어 미리보기 그림으로 VLM 판정")
+
+        #==============================================================
+        # [bong][2026-12-16] MD-009 : 표제란 확대 · 판독 (US1 수용 1 · US2)
+        #   => VLM 통합 판정에 크롭 그림을 실제로 넣었을 때만 (LLM 대신 판정 등은 크롭을 안 봄)
+        #==============================================================
+        crop_used_in_judgement = has_titleblock_crop and chosen.get("source") == "vlm_combined" and chosen.get("images", 1) > 1
+        titleblock_reading:dict = {}
+        if crop_used_in_judgement:
+            region_ko = titleblock_info.get("crop_candidate_name_ko", "") or "표제란 후보 영역"
+            detail_parts.append(f"표제란 확대 그림({region_ko}, {titleblock_info.get('crop_reason', '')})을 함께 봄")
+            if cad_cfg["titleblock_read"] and vlm_classifier is not None and hasattr(vlm_classifier, "read_titleblock"):
+                with open(titleblock_image_path, "rb") as f:
+                    crop_b64 = base64.b64encode(f.read()).decode("utf-8")
+                titleblock_reading = vlm_classifier.read_titleblock(crop_b64, "image/png")
+                if titleblock_reading.get("fields_text"):
+                    detail_parts.append(f"표제란 판독: {titleblock_reading['fields_text']}")
+                else:
+                    detail_parts.append("표제란 판독 불가")   # spec Edge Case : 크롭도 못 읽으면
 
         include_excerpt = settings.get("SECURITY", {}).get("INCLUDE_EXCERPT", True)
         texts = cad_result.get("texts", [])
@@ -467,7 +657,16 @@ def classify_cad(path:str, settings:dict, llm_classifier, vlm_classifier, llm_re
             "format": file_format,
             "kind": kind,
             "material_text": llm_text,   # [bong][2026-12-16] MD-004 택소노미 판정에 같은 글을 다시 씀 (추출 1회)
+            "cad": cad_processing_info(cad_result=cad_result),   # [bong][2026-12-16] MD-008 결과 processing.cad
         }
+        #==============================================================
+        # [bong][2026-12-16] MD-009 : 판정에 크롭을 실제로 넣었는지 · 판독 결과를 processing.cad 에도
+        #==============================================================
+        if outcome["cad"].get("titleblock_crop"):
+            outcome["cad"]["titleblock_crop_used"] = bool(crop_used_in_judgement)
+        if titleblock_reading:
+            outcome["cad"]["titleblock_reading"] = titleblock_reading.get("fields_text", "")
+            outcome["cad"]["titleblock_read_sec"] = titleblock_reading.get("elapsed_sec", 0.0)
         return outcome, "", ""
 
     finally:

@@ -111,6 +111,14 @@ class ProcessingInfo(BaseModel):
     frames_analyzed:int = Field(default=0, description="분석된 프레임 수")
     audio_transcribed:bool = Field(default=False, description="음성 전사 여부")
     embedding_matched_docs:int = Field(default=0, description="임베딩 검색으로 매칭된 문서 수")
+    # [bong][2026-12-16] MD-006 : 어떤 정책 · 모델로 판정했는지 (재분류 대상 고르기 · 감사용)
+    policy_version:Optional[str] = Field(default=None, description="정책 묶음 지문 'sha256:…' (서버에 적재된 모든 판정 구성 요소)")
+    policy_components:Optional[dict] = Field(default=None, description="이 결과에 실제로 적용된 구성 요소 지문 {이름: 'sha256:…'}")
+    policy_loaded_at:Optional[str] = Field(default=None, description="지문을 적재한 시각 (서버 시작 · POST /policy/reload)")
+    models:Optional[dict] = Field(default=None, description="판정에 실제로 부른 모델 {llm, lora, vlm}")
+    engine_version:Optional[str] = Field(default=None, description="판정 엔진 판 'moai_decide 0.2.0'")
+    # [bong][2026-12-16] MD-008 : CAD 결과만 — DWG 를 어떻게 읽었는지 (dwg_source = dxf_libredwg | dxf_oda | embedded_preview)
+    cad:Optional[dict] = Field(default=None, description="CAD 정보 {format, kind, dwg_backend, dwg_source, preview_px, preview_format, fallback_reason, titleblock_text_count, titleblock_crop, titleblock_crop_reason | titleblock_crop_skipped, titleblock_region, titleblock_ink_ratio, titleblock_reading, markings{marking_grade, review_grade, layers_flagged, xrefs, attr_tags_flagged, keywords_found, negated, step_security}, llm_text_truncated}")   # [bong][2026-12-16] MD-009 표제란 필드 추가 · MD-010 표시 신호
 
 
 #------------------------------------------------------------------
@@ -191,6 +199,8 @@ class ModelInfo(BaseModel):
 class ModelsResponse(BaseModel):
     """GET /models 응답"""
     models:list = Field(default_factory=list, description="모델 목록")
+    # [bong][2026-12-16] MD-008 : DWG 변환기 상태 {backend, fallback, tool_path, available, gpl, error}
+    cad_dwg_converter:Optional[dict] = Field(default=None, description="CAD DWG 변환기 상태")
     timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -387,3 +397,17 @@ class ReviewResponse(BaseModel):
     reviewed_at:Optional[str] = None
     history_id:int
     history:list = Field(default_factory=list, description="이 결과의 검토 이력 (오래된 것부터)")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-006 재분류 요청 (POST /reclassify) — 조건은 모두 AND, 목록 안은 OR
+#------------------------------------------------------------------
+class ReclassifyRequest(BaseModel):
+    """재분류 조건"""
+    policy_version_not:Optional[str] = Field(default=None, description="이 정책 묶음 지문과 다른 결과 (지문 없는 옛 결과 포함)")
+    component_changed:Optional[list] = Field(default=None, description="지문이 지금과 다른 구성 요소 ['business_grades', 'taxonomy:empower', …]")
+    model_changed:Optional[list] = Field(default=None, description="지금과 다른 모델 ['llm', 'lora', 'vlm']")
+    since:Optional[str] = Field(default=None, description="결과 시각 시작 'YYYY-MM-DD' 또는 ISO")
+    until:Optional[str] = Field(default=None, description="결과 시각 끝 (날짜만이면 그날 끝까지)")
+    grades:Optional[list] = Field(default=None, description="지금 최종 등급 ['C', 'S', 'O']")
+    doc_ids:Optional[list] = Field(default=None, description="문서 ID 목록 (doc_id 없던 결과는 입력 경로)")

@@ -20,6 +20,7 @@
 # if error == 0:
 #     print(cad_result['llm_text'])      # LLM 에 넣을 요약 글
 #     print(cad_result['image_path'])    # 미리보기 PNG
+#     print(cad_result['titleblock_image_path'])   # [bong][2026-12-16] MD-009 표제란 크롭 PNG (없으면 "")
 # remove_cad_work_dir(cad_result=cad_result, settings=settings)
 #----------------------------------------------------------------------
 
@@ -73,6 +74,7 @@ NATIVE_CAD_FORMATS:dict = {
 
 RESULT_JSON_PREFIX:str = "*RESULT_JSON:"   # 워커가 표준출력에 찍는 접두사
 RESULT_JSON_NAME:str = "cad_result.json"   # 워커가 쓰는 결과 파일 이름
+MARKING_CONFIG_NAME:str = "marking_keywords.json"   # [bong][2026-12-16] MD-010 워커에 넘기는 표시 사전 파일 이름 (작업 폴더 안)
 
 # 에러 코드
 ERROR_NOT_CAD:int = 4001            # CAD 확장자가 아님
@@ -131,12 +133,37 @@ def native_cad_hint(path:str) -> str:
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : TITLEBLOCK_CROP 설정값을 'auto' | 'true' | 'false' 로 맞춘다.
+# => YAML 의 true / false 는 bool 로 읽힌다. 모르는 값이면 기본 auto.
+#    (워커 쪽 cad_titleblock.normalize_crop_mode 와 같은 규칙 — 서버는 워커 모듈을 부르지 않으려고 따로 둠)
+# -in : value = 'auto' 또는 True 또는 'false'
+# -out: mode:str = 'auto' | 'true' | 'false'
+#------------------------------------------------------------------
+def normalize_titleblock_crop(value) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    mode = str(value).strip().lower()
+    if mode in ("on", "yes", "1"):
+        mode = "true"
+    if mode in ("off", "no", "0"):
+        mode = "false"
+    if mode not in ("auto", "true", "false"):
+        mode = "auto"
+    return mode
+
+
+#------------------------------------------------------------------
 # settings.yaml 의 CAD 섹션을 읽어 워커 실행에 필요한 값을 모은다.
 # => CAD 섹션이 없으면 기본값을 써서 서버가 죽지 않게 한다.
 # -in : settings:dict = settings.yaml 전체
 # -out: cad_cfg:dict = {'worker_python', 'worker_script', 'dwg2dxf', 'tmp_dir', 'worker_timeout_sec',
 #                       'max_text_items', 'render_dpi', 'max_render_faces', 'keep_work_dir',
-#                       'vlm_mode', 'min_text_chars', 'max_download_bytes'}
+#                       'vlm_mode', 'min_text_chars', 'max_download_bytes',
+#                       'titleblock_text_first', 'titleblock_crop', 'titleblock_dpi', 'titleblock_max_px',
+#                       'titleblock_auto_max_texts', 'titleblock_auto_min_ink', 'titleblock_read'}   ([bong][2026-12-16] MD-009)
+#                       'max_doc_chars', 'markings_chars', 'markings_lines', 'titleblock_chars'}       ([bong][2026-12-16] MD-010)
 #------------------------------------------------------------------
 def build_cad_config(settings:dict) -> dict:
     assert isinstance(settings, dict), f'settings must be dict'
@@ -152,11 +179,17 @@ def build_cad_config(settings:dict) -> dict:
     default_worker_script = os.path.join(base_dir, "src", "cad", "cad_worker.py")
     default_tmp_dir = os.path.join(tempfile.gettempdir(), "moai_decide_cad")
     max_download_mb = limits_section.get("MAX_DOWNLOAD_MB", 500)
+    text_budget = cad_section.get("TEXT_BUDGET", {}) or {}   # [bong][2026-12-16] MD-010 판정 글 절별 몫
 
     cad_cfg = {
         "worker_python": cad_section.get("WORKER_PYTHON", default_worker_python),   # CAD 가상환경 파이썬
         "worker_script": cad_section.get("WORKER_SCRIPT", default_worker_script),   # 워커 스크립트
         "dwg2dxf": cad_section.get("DWG2DXF", "/opt/homebrew/bin/dwg2dxf"),         # DWG → DXF 변환기
+        # [bong][2026-12-16] MD-008 DWG 백엔드 (libredwg | oda | preview | none) · 대체 · ODA 경로 · 미리보기 저해상도 기준
+        "dwg_backend": str(cad_section.get("DWG_BACKEND", "libredwg") or "libredwg").strip().lower(),
+        "dwg_fallback": str(cad_section.get("DWG_FALLBACK", "none") or "none").strip().lower(),
+        "oda_converter": str(cad_section.get("ODA_CONVERTER", "") or ""),
+        "preview_min_px": int(cad_section.get("PREVIEW_MIN_PX", 300)),
         "tmp_dir": cad_section.get("TMP_DIR", default_tmp_dir),                     # 작업 폴더 상위
         "worker_timeout_sec": cad_section.get("WORKER_TIMEOUT_SEC", 180),           # 워커 최대 시간(초)
         "max_text_items": cad_section.get("MAX_TEXT_ITEMS", 300),                   # 뽑을 글 최대 개수
@@ -166,6 +199,19 @@ def build_cad_config(settings:dict) -> dict:
         "vlm_mode": cad_section.get("VLM_MODE", "combined"),                        # combined | auto | always | never ([bong][2026-12-15] 기본 combined)
         "min_text_chars": cad_section.get("MIN_TEXT_CHARS", 20),                    # 이 글자 수 이상이면 LLM 판정
         "max_download_bytes": max_download_mb * 1024 * 1024,                        # URL 내려받기 한도
+        # [bong][2026-12-16] MD-009 표제란 (specs/MD-009, src/cad/cad_titleblock.py)
+        "titleblock_text_first": bool(cad_section.get("TITLEBLOCK_TEXT_FIRST", True)),       # 표제란 영역 글을 판정 글 맨 앞에
+        "titleblock_crop": normalize_titleblock_crop(cad_section.get("TITLEBLOCK_CROP", "auto")),   # auto | true | false
+        "titleblock_dpi": int(cad_section.get("TITLEBLOCK_DPI", 300)),                       # 크롭 해상도
+        "titleblock_max_px": int(cad_section.get("TITLEBLOCK_MAX_PX", 1600)),                # 크롭 긴 변 최대 픽셀
+        "titleblock_auto_max_texts": int(cad_section.get("TITLEBLOCK_AUTO_MAX_TEXTS", 2)),   # auto : 영역 글이 이 수 이하일 때만 크롭
+        "titleblock_auto_min_ink": float(cad_section.get("TITLEBLOCK_AUTO_MIN_INK", 0.02)),  # auto : 잉크 비율이 이 값 이상일 때만 크롭
+        "titleblock_read": bool(cad_section.get("TITLEBLOCK_READ", True)),                   # 크롭하면 표제란 필드를 VLM 으로 읽어 근거에 (US2)
+        # [bong][2026-12-16] MD-010 판정 글 몫 (specs/MD-010 FR-004) — 전체 상한은 문서와 같은 LIMITS.MAX_DOC_CHARS
+        "max_doc_chars": int(limits_section.get("MAX_DOC_CHARS", 1500)),                       # 판정 글 전체 최대 글자 수
+        "markings_chars": int(text_budget.get("MARKINGS_CHARS", 300)),                          # [표시 신호] 최대 글자 수
+        "markings_lines": int(text_budget.get("MARKINGS_LINES", 10)),                           # [표시 신호] 최대 줄 수
+        "titleblock_chars": int(text_budget.get("TITLEBLOCK_CHARS", 600)),                      # [표제란 영역 글] 최대 글자 수
     }
 
     # 상대 경로면 서버 루트 기준으로
@@ -181,11 +227,13 @@ def build_cad_config(settings:dict) -> dict:
 # CAD 파일에서 글 · 작성 정보를 뽑고 미리보기 그림을 만든다. (워커 실행)
 # -in : path:str = 로컬 경로 또는 URL (예: '/Volumes/데이터/dataset/캐드/3d_step/screw.step')
 # -in : settings:dict = settings.yaml 전체
+# -option : marking_config:dict = [bong][2026-12-16] MD-010 표시 사전 {'keywords', 'negations', 'window'}
+#           (default=None → 워커 기본 사전, CsoPolicy.cad_marking_config() 결과를 넘김)
 # -out: cad_result:dict = 워커 결과 (cad_worker.py 맨 위 주석 형식) + 'work_dir'
 #        => 실패해도 'work_dir' · 'error' 는 들어 있음 (작업 폴더 정리에 씀)
 # -out: error:int = 0=성공, 4001~4007=실패 (위 전역 상수 참고)
 #------------------------------------------------------------------
-def extract_cad(path:str, settings:dict):
+def extract_cad(path:str, settings:dict, marking_config:dict=None):
     assert path, f'path is empty'
 
     cad_cfg = build_cad_config(settings=settings)
@@ -226,11 +274,39 @@ def extract_cad(path:str, settings:dict):
         "--input", local_path,
         "--out-dir", work_dir,
         "--dwg2dxf", str(cad_cfg["dwg2dxf"]),
+        "--dwg-backend", cad_cfg["dwg_backend"],        # [bong][2026-12-16] MD-008
+        "--dwg-fallback", cad_cfg["dwg_fallback"],
+        "--oda-converter", cad_cfg["oda_converter"],
         "--max-texts", str(cad_cfg["max_text_items"]),
         "--render", "1",
         "--dpi", str(cad_cfg["render_dpi"]),
         "--max-faces", str(cad_cfg["max_render_faces"]),
+        # [bong][2026-12-16] MD-009 표제란 글 먼저 · 크롭
+        "--titleblock-text-first", "1" if cad_cfg["titleblock_text_first"] else "0",
+        "--titleblock-crop", cad_cfg["titleblock_crop"],
+        "--titleblock-dpi", str(cad_cfg["titleblock_dpi"]),
+        "--titleblock-max-px", str(cad_cfg["titleblock_max_px"]),
+        "--titleblock-auto-max-texts", str(cad_cfg["titleblock_auto_max_texts"]),
+        "--titleblock-auto-min-ink", str(cad_cfg["titleblock_auto_min_ink"]),
+        # [bong][2026-12-16] MD-010 판정 글 몫
+        "--max-chars", str(cad_cfg["max_doc_chars"]),
+        "--markings-chars", str(cad_cfg["markings_chars"]),
+        "--markings-lines", str(cad_cfg["markings_lines"]),
+        "--titleblock-chars", str(cad_cfg["titleblock_chars"]),
     ]
+
+    #==============================================================
+    # [bong][2026-12-16] MD-010 : 정책의 표시 사전을 작업 폴더에 JSON 으로 써서 워커에 넘김 (T006)
+    #   => 명령행에 사전을 통째로 넣지 않음 (길이 · 따옴표 문제). 못 쓰면 워커 기본 사전으로 진행
+    #==============================================================
+    if marking_config is not None:
+        marking_path = os.path.join(work_dir, MARKING_CONFIG_NAME)
+        try:
+            with open(marking_path, "w", encoding="utf-8") as marking_file:
+                json.dump(marking_config, marking_file, ensure_ascii=False)
+            command += ["--marking-keywords", marking_path]
+        except Exception as e:
+            print(f"[error]extract_cad=>표시 사전 쓰기 실패, 워커 기본 사전 사용: {e}")
     print(f"*CAD 워커 실행: {os.path.basename(local_path)} → {work_dir}")
 
     try:

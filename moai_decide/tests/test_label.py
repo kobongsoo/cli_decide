@@ -37,6 +37,7 @@ from src.label.bundle import (build_label_bundle, verify_bundle, validate_agains
                               canonical_bytes, resolve_secret, load_label_keys, file_sha256, LABEL_JSON_SCHEMA)
 from src.label.tag import choose_tag_mode, write_tag, read_tag, write_ads, read_ads, sidecar_path
 from src.label.writer import write_copy, read_copy_properties, detect_protected, build_custom_xml
+from src.policy.policy_version import PolicyRegistry   # [bong][2026-12-16] MD-006
 
 # 시험 상수
 SAMPLE_DIR = os.path.join(PROJECT_ROOT, "tests", "samples", "label")   # LibreOffice 로 만든 docx · xlsx · pptx · pdf
@@ -354,12 +355,18 @@ class LabelApiTest(unittest.TestCase):
         self.saved_classifier = app_module._g_classifier
         app_module._g_classifier = FakeLlmClassifier()
         self.saved_policy_version = app_module._g_policy_version
-        app_module._g_policy_version = "sha256:" + "e" * 64
+        # [bong][2026-12-16] MD-006 : 라벨 policy_version = 정책 묶음 지문 (등록부를 시험용으로 갈아끼움)
+        self.saved_registry = app_module._g_policy_registry
+        test_registry = PolicyRegistry()
+        test_registry._register(name="cso_policy", kind="file", source="test", sha256="sha256:" + "e" * 64)
+        app_module._g_policy_registry = test_registry
+        app_module._g_policy_version = test_registry.version   # 아래 _save_result_for 가 같은 값을 저장하도록
 
     def tearDown(self):
         app_module._load_settings = self.saved_load_settings
         app_module._g_classifier = self.saved_classifier
         app_module._g_policy_version = self.saved_policy_version
+        app_module._g_policy_registry = self.saved_registry
         result_store_module._g_result_store = self.saved_store
         shutil.rmtree(self.work_dir, ignore_errors=True)
 
@@ -407,7 +414,7 @@ class LabelApiTest(unittest.TestCase):
 
         self.assertTrue(validate_against_schema(bundle)[0])
         self.assertEqual((bundle["grade"], bundle["content_sha256"], bundle["policy_version"]),
-                         ("S", file_sha256(path), "sha256:" + "e" * 64))
+                         ("S", file_sha256(path), app_module._g_policy_registry.version))   # [bong][2026-12-16] MD-006 묶음 지문
         self.assertTrue(bundle["engine_version"].startswith("moai_decide "))
 
         verify_result = app_module.verify_label(LabelVerifyRequest(bundle=bundle))
@@ -624,7 +631,7 @@ class LabelApiTest(unittest.TestCase):
         label = app_module._label_for_callback(response.request_id)
         payload = build_payload(job=job, label=label)
         self.assertEqual(verify_bundle(payload["label"], {"k1": SECRET}), (True, "ok"))
-        self.assertEqual(payload["policy_version"], "sha256:" + "e" * 64)
+        self.assertEqual(payload["policy_version"], app_module._g_policy_registry.version)
 
         self.settings["LABEL"]["ENABLED"] = False   # 꺼지면 label 은 null
         self.assertIsNone(app_module._label_for_callback(response.request_id))

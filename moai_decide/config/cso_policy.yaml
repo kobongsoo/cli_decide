@@ -87,6 +87,56 @@ CAD_RULES:
   - "여러 사유가 섞이면 가장 높은 등급을 따른다 (C > S > O)."
 #==============================================================
 
+#==============================================================
+# [bong][2026-12-16] MD-010 CAD 표시(마킹) 사전 (specs/MD-010-cad-markings, src/cad/cad_markings.py)
+# - 레이어 · 블록 이름 · 블록 속성 · 도면 특성 · 외부 참조 경로 · STEP 보안분류 · 도면 글을 이 사전과 대조해
+#   판정 글 맨 앞 '[표시 신호]' 절과 근거(rationale)에 따로 적는다.
+# - 표시만으로 등급을 올리지 않는다 (CAD_RULES). 대신 표시가 가리키는 등급(grade)이 최종 등급보다 높으면
+#   MD-003 트리아지가 검토 사유 marking_not_supported 로 사람에게 보낸다 (review: false 인 키워드는 빼고).
+# - 항목 : word(낱말, 대소문자 무시 · 단어 경계), grade(C | S, 기본 C), review(검토 연동, 기본 true)
+#   => 회사 템플릿이 모든 도면에 붙이는 표시(예: 모든 레이어 이름의 회사 보안 접두사)는 review: false 로 검토 폭증을 막는다.
+#   => 옛 형식(문자열 목록 ["대외비", "ITAR"])도 읽는다 (grade C · review true).
+# - 이 키가 아예 없으면 워커 기본 사전(cad_markings.DEFAULT_MARKING_KEYWORDS)을 쓴다. 빈 목록 [] 이면 표시 신호를 끈다.
+# - 바꾸면 서버를 재시작해야 반영된다 (cso_policy 지문도 바뀜 → MD-006 재분류 대상 선정에 쓰임).
+#==============================================================
+CAD_MARKING_KEYWORDS:
+  - {word: 군사기밀, grade: C}
+  - {word: 대외비, grade: C}
+  - {word: 기밀, grade: C}
+  - {word: 비밀, grade: C}
+  - {word: ITAR, grade: C}
+  - {word: EAR99, grade: C}
+  - {word: EAR, grade: C}
+  - {word: ECCN, grade: C}
+  - {word: EXPORT CONTROLLED, grade: C}
+  - {word: EXPORT CONTROL, grade: C}
+  - {word: TOP SECRET, grade: C}
+  - {word: SECRET, grade: C}
+  - {word: CLASSIFIED, grade: C}
+  - {word: 영업비밀, grade: S}
+  - {word: 사내한, grade: S}
+  - {word: 반출금지, grade: S}
+  - {word: 내부용, grade: S}
+  - {word: CONFIDENTIAL, grade: S}
+  - {word: PROPRIETARY, grade: S}
+  - {word: INTERNAL USE, grade: S}
+  - {word: DO NOT DISTRIBUTE, grade: S}
+  - {word: RESTRICTED, grade: S}
+  # 아래는 '표시'라기보다 내용 단어라 판정 글에 보여 주기만 하고 검토로 보내지 않음
+  - {word: MILITARY, grade: C, review: false}
+  - {word: DEFENSE, grade: C, review: false}
+  - {word: DEFENCE, grade: C, review: false}
+  - {word: 군사, grade: C, review: false}
+  - {word: 방산, grade: C, review: false}
+
+# 부정어 : 키워드 앞뒤 창 안에 있으면 그 일치는 '부정 표시'(negated) — 등급 · 검토에 세지 않음 ("대외비 아님", "NOT CLASSIFIED")
+#   => 문자열이면 볼 방향은 글자 종류로 정함 : 영문 = 키워드 앞, 한국어 = 키워드 뒤. {word, side: before|after|both} 로 바꿀 수 있다.
+#   => 영문 'NO' 가 번호 약어('DWG NO.' · 'PART NO')면 부정으로 보지 않는다.
+CAD_MARKING_NEGATIONS: [아님, 아니, {word: 해제, side: both}, {word: 해지, side: both}, 공개 가능, 공개가능, 제외,
+                        {word: 비해당, side: both}, "NOT", "DECLASSIFIED", "NON-", "NO"]   # "NO" 는 따옴표 필수 (YAML 이 false 로 읽음)
+CAD_MARKING_NEGATION_WINDOW: {before: 6, after: 12}   # 키워드 앞 6자 · 뒤 12자 (같은 글 안, 쉼표 · 괄호 · '·' 에서 끊음)
+#==============================================================
+
 # [bong][2026-12-08] 개인정보 감지 키워드 (VLM 이미지 분석 후처리용)
 # - 일반 개인정보 → S(6호) 상향 기준
 # - 대량·고위험 개인정보 → C(3호) (별도 기준)

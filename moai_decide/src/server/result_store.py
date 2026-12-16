@@ -91,12 +91,84 @@ ADDED_COLUMNS = [
     ("business_default", "TEXT"),
     ("business_key_json", "TEXT"),
     ("business_inferred_candidate_json", "TEXT"),
+    # [bong][2026-12-16] MD-006 정책 · 모델 기록 (policy_version 은 MD-002 컬럼을 같이 씀 — 이제 '정책 묶음 지문')
+    #   => policy_components_json : 이 결과에 실제로 적용된 구성 요소 지문 {이름: 'sha256:…'}
+    #   => models_json : 판정에 실제로 부른 모델 {llm, lora, vlm}
+    #   => options_json : 요청 옵션 (업무 코드 · 택소노미 등) — 재분류 때 같은 옵션으로 다시 보내려고
+    ("policy_components_json", "TEXT"),
+    ("models_json", "TEXT"),
+    ("policy_loaded_at", "TEXT"),
+    ("options_json", "TEXT"),
 ]
+# [bong][2026-12-16] MD-006 등급 변경 원인
+CAUSE_POLICY_CHANGE = "policy_change"     # 판정 구성 요소(정책 · 문턱 · 매핑 · 택소노미) 지문이 직전과 다름
+CAUSE_MODEL_CHANGE = "model_change"       # 모델(LLM · LoRA · VLM)이 직전과 다름
+CAUSE_RECLASSIFY = "reclassify"           # POST /reclassify 배치로 다시 분류
+CAUSE_REVIEW = "review"                   # 사람 검토로 최종 등급을 바꿈
+CAUSE_CONTENT_CHANGE = "content_change"   # 같은 문서의 본문이 바뀜
+CAUSE_OTHER = "other"                     # 그 밖 (같은 조건인데 판정이 흔들림 등)
+GRADE_RANK = {"O": 1, "S": 2, "C": 3}     # 올라감 · 내려감 판단용 (C 가 가장 높음)
+
 ADDED_INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_doc_id ON classify_results(doc_id)",
     "CREATE INDEX IF NOT EXISTS idx_job_id ON classify_results(job_id)",
     "CREATE INDEX IF NOT EXISTS idx_content_sha256 ON classify_results(content_sha256)",   # [bong][2026-12-16] 해시로 라벨 다시 찾기
     "CREATE INDEX IF NOT EXISTS idx_review_status ON classify_results(review_status)",     # [bong][2026-12-16] 검토 대기 목록
+    "CREATE INDEX IF NOT EXISTS idx_input_path ON classify_results(input_path)",           # [bong][2026-12-16] MD-006 doc_id 없는 결과의 직전 결과 찾기
+]
+
+# [bong][2026-12-16] MD-006 : 등급 변경 이력 (같은 문서의 최종 등급이 바뀔 때마다, FR-004)
+#   => doc_key : doc_id (없으면 input_path — key_weak=1 '키 약함')
+#   => cause : policy_change | model_change | reclassify | review | content_change | other
+#   => changed_components · changed_models : 직전 결과와 지문이 다른 구성 요소 · 모델 이름 (JSON 목록)
+CREATE_GRADE_HISTORY_SQL = """
+CREATE TABLE IF NOT EXISTS grade_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key TEXT NOT NULL,
+    key_weak INTEGER NOT NULL DEFAULT 0,
+    from_grade TEXT,
+    to_grade TEXT NOT NULL,
+    cause TEXT NOT NULL,
+    changed_components_json TEXT,
+    changed_models_json TEXT,
+    request_id TEXT NOT NULL,
+    previous_request_id TEXT,
+    batch_id TEXT,
+    created_at TEXT NOT NULL
+)
+"""
+CREATE_GRADE_HISTORY_INDEX_SQL = [
+    "CREATE INDEX IF NOT EXISTS idx_grade_history_key ON grade_history(doc_key)",
+    "CREATE INDEX IF NOT EXISTS idx_grade_history_created ON grade_history(created_at)",
+]
+
+# [bong][2026-12-16] MD-006 : 재분류 배치 · 대상 (POST /reclassify)
+#   => 대상마다 비동기 작업(classify_jobs) 하나. 원본 파일이 없으면 job_id 없이 status='missing'
+CREATE_RECLASSIFY_SQL = [
+    """
+    CREATE TABLE IF NOT EXISTS reclassify_batches (
+        batch_id TEXT PRIMARY KEY,
+        criteria_json TEXT NOT NULL,
+        policy_version TEXT,
+        total INTEGER NOT NULL,
+        queued INTEGER NOT NULL,
+        missing INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS reclassify_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id TEXT NOT NULL,
+        source_request_id TEXT NOT NULL,
+        doc_key TEXT NOT NULL,
+        key_weak INTEGER NOT NULL DEFAULT 0,
+        job_id TEXT,
+        status TEXT NOT NULL,
+        message TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_reclassify_items_batch ON reclassify_items(batch_id)",
 ]
 
 # [bong][2026-12-16] MD-003 : 사람 검토 이력 (모든 검토 행위를 지우지 않고 쌓음, FR-005)
@@ -123,8 +195,9 @@ CREATE_REVIEW_HISTORY_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_review_history
 REVIEW_REASON_ORDER_SQL = (
     "CASE review_reason "
     "WHEN 'underclass_risk_c' THEN 0 WHEN 'underclass_risk_s' THEN 1 WHEN 'always_review_grade' THEN 2 "
-    "WHEN 'inferred_business_raise' THEN 3 "   # [bong][2026-12-16] MD-005
-    "WHEN 'low_confidence' THEN 4 WHEN 'low_margin' THEN 5 WHEN 'sample_audit' THEN 6 ELSE 7 END"
+    "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
+    "WHEN 'inferred_business_raise' THEN 4 "   # [bong][2026-12-16] MD-005
+    "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 WHEN 'sample_audit' THEN 7 ELSE 8 END"
 )
 
 # 검토 상태가 바뀌는 사이 다른 요청이 먼저 바꿨을 때 (update_review 가 돌려주는 값)
@@ -189,6 +262,13 @@ class ResultStore:
         cursor.execute(CREATE_REVIEW_HISTORY_SQL)
         cursor.execute(CREATE_REVIEW_HISTORY_INDEX_SQL)
 
+        # [bong][2026-12-16] MD-006 : 등급 변경 이력 · 재분류 배치 테이블
+        cursor.execute(CREATE_GRADE_HISTORY_SQL)
+        for index_sql in CREATE_GRADE_HISTORY_INDEX_SQL:
+            cursor.execute(index_sql)
+        for table_sql in CREATE_RECLASSIFY_SQL:
+            cursor.execute(table_sql)
+
         conn.commit()
         conn.close()
 
@@ -224,7 +304,10 @@ class ResultStore:
     def save_result(self, response_dict:dict, batch_id:Optional[str] = None,
                     doc_id:Optional[str] = None, job_id:Optional[str] = None,
                     content_sha256:Optional[str] = None, policy_version:Optional[str] = None,
-                    engine_version:Optional[str] = None, review:Optional[dict] = None) -> int:
+                    engine_version:Optional[str] = None, review:Optional[dict] = None,
+                    options:Optional[dict] = None, history_cause:Optional[str] = None,
+                    reclassify_batch_id:Optional[str] = None) -> int:
+        # [bong][2026-12-16] MD-006 : options(요청 옵션) 인자 추가, 정책 · 모델 기록은 result.processing 에서 읽음
         """
         분류 결과를 DB에 저장한다.
 
@@ -314,6 +397,20 @@ class ResultStore:
             if review.get("manual_override"):
                 manual_override_value = 1
 
+            # [bong][2026-12-16] MD-006 : 정책 · 모델 기록은 result.processing 에서 (실패 결과는 policy_version 만)
+            policy_components_json = None
+            models_json = None
+            policy_loaded_at = None
+            processing = (result or {}).get("processing") or {}
+            if processing.get("policy_components") is not None:
+                policy_components_json = json.dumps(processing["policy_components"], ensure_ascii=False, sort_keys=True)
+            if processing.get("models") is not None:
+                models_json = json.dumps(processing["models"], ensure_ascii=False, sort_keys=True)
+            policy_loaded_at = processing.get("policy_loaded_at")
+            options_json = None
+            if options is not None:
+                options_json = json.dumps(options, ensure_ascii=False, sort_keys=True)
+
             # [bong][2026-12-16] MD-005 : 업무 기본등급 칸은 응답 result 에서 읽음
             #   => 트리아지가 꺼져 review 가 없어도 최종 등급(final_grade)은 저장
             final_grade_value = review.get("final_grade")
@@ -340,8 +437,9 @@ class ResultStore:
                 error_code, error_message, elapsed_ms, created_at, doc_id, job_id,
                 content_sha256, policy_version, engine_version,
                 review_status, review_reason, provisional_grade, final_grade, manual_override, reviewer, reviewed_at,
-                taxonomy_json, grade_source, business_default, business_key_json, business_inferred_candidate_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                taxonomy_json, grade_source, business_default, business_key_json, business_inferred_candidate_json,
+                policy_components_json, models_json, policy_loaded_at, options_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
 
             cursor.execute(insert_sql, (
@@ -352,10 +450,24 @@ class ResultStore:
                 review.get("review_status"), review.get("review_reason"), review.get("provisional_grade"),
                 final_grade_value, manual_override_value, review.get("reviewer"), review.get("reviewed_at"),
                 taxonomy_json, grade_source_value, business_default_value, business_key_json, business_candidate_json,
+                policy_components_json, models_json, policy_loaded_at, options_json,
             ))
 
-            conn.commit()
             last_id = cursor.lastrowid
+
+            #==============================================================
+            # [bong][2026-12-16] MD-006 : 같은 문서의 직전 결과와 최종 등급이 다르면 등급 변경 이력 (FR-004)
+            #   => 같은 연결 · 같은 트랜잭션 안이라 결과와 이력이 함께 저장되거나 함께 빠짐
+            #==============================================================
+            if status == "success" and result:
+                new_grade = final_grade_value or code
+                self._record_grade_change(cursor=cursor, new_id=last_id, request_id=request_id, doc_id=doc_id,
+                                          input_path=input_path, new_grade=new_grade,
+                                          new_components=processing.get("policy_components"),
+                                          new_models=processing.get("models"), new_content_sha256=content_sha256,
+                                          history_cause=history_cause, reclassify_batch_id=reclassify_batch_id)
+
+            conn.commit()
             conn.close()
 
             print(f"*ResultStore=>결과 저장 완료: request_id={request_id}, id={last_id}")
@@ -631,6 +743,21 @@ class ResultStore:
                  reason, actor, now_text),
             )
             history_id = history_cursor.lastrowid
+
+            # [bong][2026-12-16] MD-006 : 사람 검토로 최종 등급이 실제로 바뀌면 등급 변경 이력 (승인 대기는 아직 안 바뀜)
+            if plan.get("final_grade") and from_grade and plan["final_grade"] != from_grade:
+                key_row = conn.execute("SELECT doc_id, input_path FROM classify_results WHERE request_id = ?",
+                                       (request_id,)).fetchone()
+                doc_key = key_row[0] or key_row[1]
+                key_weak = 0
+                if not key_row[0]:
+                    key_weak = 1
+                conn.execute(
+                    "INSERT INTO grade_history (doc_key, key_weak, from_grade, to_grade, cause, changed_components_json, "
+                    "changed_models_json, request_id, previous_request_id, batch_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, '[]', '[]', ?, ?, NULL, ?)",
+                    (doc_key, key_weak, from_grade, plan["final_grade"], CAUSE_REVIEW, request_id, request_id, now_text),
+                )
             conn.commit()
             return history_id, REVIEW_UPDATE_OK
 
@@ -811,6 +938,267 @@ class ResultStore:
     #######################################################################################################
     # get_statistics — 통계 조회
     #######################################################################################################
+    #######################################################################################################
+    # _record_grade_change — 직전 결과와 최종 등급이 다르면 grade_history 에 한 줄 (save_result 안에서 부름)
+    # [bong][2026-12-16] 새로 추가 (MD-006 US3)
+    # => 문서 키 : doc_id (없으면 input_path — key_weak=1 '키 약함', 같은 경로에 다른 파일이 올 수 있음)
+    # => 원인(cause) 고르는 순서 :
+    #      history_cause 를 넘겼으면 그것 (재분류 배치 = 'reclassify')
+    #      → 직전과 지문이 다른 구성 요소가 있으면 'policy_change'
+    #      → 모델이 다르면 'model_change' → 본문 해시가 다르면 'content_change' → 그 밖 'other'
+    #   (재분류여도 바뀐 구성 요소 · 모델 이름은 함께 남김 — 리포트에서 '무엇 때문에' 를 보려고)
+    # -in : cursor = save_result 의 열린 커서 (commit 은 부르는 쪽)
+    # -out: changed:bool = 이력을 남겼는지
+    #######################################################################################################
+    def _record_grade_change(self, cursor, new_id:int, request_id:str, doc_id, input_path, new_grade,
+                             new_components, new_models, new_content_sha256, history_cause, reclassify_batch_id) -> bool:
+        if not new_grade:
+            return False
+
+        # 1) 문서 키
+        key_weak = 0
+        if doc_id:
+            key_sql = "doc_id = ?"
+            doc_key = doc_id
+        elif input_path:
+            key_sql = "doc_id IS NULL AND input_path = ?"
+            doc_key = input_path
+            key_weak = 1
+        else:
+            return False
+
+        # 2) 직전 성공 결과 (방금 넣은 행보다 앞)
+        cursor.execute(
+            f"SELECT request_id, code, final_grade, policy_components_json, models_json, content_sha256 "
+            f"FROM classify_results WHERE {key_sql} AND status = 'success' AND id < ? ORDER BY id DESC LIMIT 1",
+            (doc_key, new_id),
+        )
+        previous_row = cursor.fetchone()
+        if previous_row is None:
+            return False   # 처음 분류한 문서 — 바뀐 것이 없음
+        previous_request_id, previous_code, previous_final, previous_components_text, previous_models_text, previous_sha = previous_row
+        previous_grade = previous_final or previous_code
+        if previous_grade == new_grade:
+            return False
+
+        # 3) 바뀐 구성 요소 · 모델 이름
+        previous_components = json.loads(previous_components_text) if previous_components_text else {}
+        previous_models = json.loads(previous_models_text) if previous_models_text else {}
+        changed_components = diff_names(old_map=previous_components, new_map=new_components or {})
+        changed_models = diff_names(old_map=previous_models, new_map=new_models or {})
+
+        # 4) 원인
+        if history_cause:
+            cause = history_cause
+        elif changed_components:
+            cause = CAUSE_POLICY_CHANGE
+        elif changed_models:
+            cause = CAUSE_MODEL_CHANGE
+        elif previous_sha and new_content_sha256 and previous_sha != new_content_sha256:
+            cause = CAUSE_CONTENT_CHANGE
+        else:
+            cause = CAUSE_OTHER
+
+        cursor.execute(
+            "INSERT INTO grade_history (doc_key, key_weak, from_grade, to_grade, cause, changed_components_json, "
+            "changed_models_json, request_id, previous_request_id, batch_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (doc_key, key_weak, previous_grade, new_grade, cause, json.dumps(changed_components, ensure_ascii=False),
+             json.dumps(changed_models, ensure_ascii=False), request_id, previous_request_id, reclassify_batch_id,
+             datetime.now().astimezone().isoformat()),
+        )
+        print(f"*ResultStore=>등급 변경 이력: {doc_key} {previous_grade}→{new_grade} ({cause})")
+        return True
+
+    #######################################################################################################
+    # list_latest_results — 문서마다 가장 최근 결과 하나씩 (재분류 대상 고르기용)
+    # [bong][2026-12-16] 새로 추가 (MD-006 US2)
+    # => 문서 키 = doc_id, 없으면 input_path (key_weak=True). 같은 문서의 옛 결과는 이미 새 결과로 덮였으므로 대상 아님
+    # -option : include_errors:bool = 분류 실패 결과도 (default=False)
+    # -out: rows:list = [{request_id, doc_id, doc_key, key_weak, source_type, input_path, status, grade, created_at,
+    #                     policy_version, policy_components, models, options, content_sha256, manual_override}]
+    #######################################################################################################
+    def list_latest_results(self, include_errors:bool = False) -> list:
+        rows:list = []
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            # 문서 키마다 가장 큰 id (= 가장 나중에 저장한 결과)
+            latest_sql = (
+                "SELECT * FROM classify_results WHERE id IN ("
+                " SELECT MAX(id) FROM classify_results GROUP BY COALESCE(doc_id, 'path:' || input_path)"
+                ") ORDER BY id"
+            )
+            for db_row in conn.execute(latest_sql).fetchall():
+                row = dict(db_row)
+                if row.get("status") != "success" and not include_errors:
+                    continue
+                key_weak = not row.get("doc_id")
+                doc_key = row.get("doc_id")
+                if key_weak:
+                    doc_key = row.get("input_path")
+                grade = row.get("final_grade") or row.get("code")
+                rows.append({
+                    "request_id": row["request_id"], "doc_id": row.get("doc_id"), "doc_key": doc_key, "key_weak": key_weak,
+                    "source_type": row.get("source_type"), "input_path": row.get("input_path"), "status": row.get("status"),
+                    "grade": grade, "created_at": row.get("created_at"), "policy_version": row.get("policy_version"),
+                    "policy_components": _json_or_none(row.get("policy_components_json")),
+                    "models": _json_or_none(row.get("models_json")),
+                    "options": _json_or_none(row.get("options_json")),
+                    "content_sha256": row.get("content_sha256"),
+                    "manual_override": bool(row.get("manual_override")),
+                })
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.list_latest_results=>{e}")
+        return rows
+
+    #######################################################################################################
+    # 재분류 배치 저장 · 조회 (MD-006 US2)
+    # [bong][2026-12-16] 새로 추가
+    #######################################################################################################
+    def create_reclassify_batch(self, batch_id:str, criteria:dict, policy_version, items:list) -> bool:
+        assert batch_id, f'batch_id is empty'
+        queued_count = 0
+        missing_count = 0
+        for item in items:
+            if item.get("job_id"):
+                queued_count += 1
+            else:
+                missing_count += 1
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn.execute(
+                "INSERT INTO reclassify_batches (batch_id, criteria_json, policy_version, total, queued, missing, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (batch_id, json.dumps(criteria, ensure_ascii=False, sort_keys=True), policy_version, len(items),
+                 queued_count, missing_count, datetime.now().astimezone().isoformat()),
+            )
+            for item in items:
+                conn.execute(
+                    "INSERT INTO reclassify_items (batch_id, source_request_id, doc_key, key_weak, job_id, status, message) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (batch_id, item["source_request_id"], item["doc_key"], int(bool(item.get("key_weak"))),
+                     item.get("job_id"), item["status"], item.get("message", "")),
+                )
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            print(f"[error]ResultStore.create_reclassify_batch=>{e}")
+            return False
+
+    #------------------------------------------------------------------
+    # 배치 진행률 : 대상마다 작업 상태(classify_jobs)를 붙여 셈
+    # -out: batch:Optional[dict] = {batch_id, criteria, policy_version, total, created_at,
+    #        progress{queued, running, done, error, missing}, finished:bool, grade_changes:int, items[...]}
+    #------------------------------------------------------------------
+    def get_reclassify_batch(self, batch_id:str, item_limit:int = 200) -> Optional[dict]:
+        assert batch_id, f'batch_id is empty'
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            batch_row = conn.execute("SELECT * FROM reclassify_batches WHERE batch_id = ?", (batch_id,)).fetchone()
+            if batch_row is None:
+                conn.close()
+                return None
+            batch = dict(batch_row)
+            batch["criteria"] = json.loads(batch.pop("criteria_json") or "{}")
+
+            # 작업 상태 붙이기 (원본 없음 = job_id 없음 → 'missing')
+            item_rows = conn.execute(
+                "SELECT i.source_request_id, i.doc_key, i.key_weak, i.job_id, i.status AS item_status, i.message, "
+                "j.status AS job_status, j.request_id AS new_request_id, j.error_message "
+                "FROM reclassify_items i LEFT JOIN classify_jobs j ON j.job_id = i.job_id "
+                "WHERE i.batch_id = ? ORDER BY i.id",
+                (batch_id,),
+            ).fetchall()
+            progress = {"queued": 0, "running": 0, "done": 0, "error": 0, "missing": 0}
+            items:list = []
+            for item_row in item_rows:
+                item = dict(item_row)
+                if not item.get("job_id"):
+                    state = "missing"
+                else:
+                    state = item.get("job_status") or "queued"
+                progress[state] = progress.get(state, 0) + 1
+                item["state"] = state
+                item["key_weak"] = bool(item.get("key_weak"))
+                if len(items) < item_limit:
+                    items.append(item)
+            change_count = conn.execute("SELECT COUNT(*) FROM grade_history WHERE batch_id = ?", (batch_id,)).fetchone()[0]
+            conn.close()
+
+            batch["progress"] = progress
+            batch["finished"] = (progress["queued"] + progress["running"]) == 0
+            batch["grade_changes"] = change_count
+            batch["items"] = items
+            return batch
+        except Exception as e:
+            print(f"[error]ResultStore.get_reclassify_batch=>{e}")
+            return None
+
+    #######################################################################################################
+    # get_change_report — 기간별 등급 변경 리포트 (GET /statistics/changes, MD-006 US3 · FR-005)
+    # [bong][2026-12-16] 새로 추가
+    # -option : since · until:str = 'YYYY-MM-DD' 또는 ISO 시각 (until 이 날짜만이면 그날 끝까지)
+    # -option : cause:str = 원인 하나만 (default='' 전부)
+    # -out: report:dict = {total, key_weak, by_cause, by_transition, by_component, by_model, raised, lowered, items[]}
+    #######################################################################################################
+    def get_change_report(self, since:str = "", until:str = "", cause:str = "", limit:int = 100) -> dict:
+        where_parts:list = []
+        values:list = []
+        if since:
+            where_parts.append("created_at >= ?")
+            values.append(since)
+        if until:
+            if len(until) == 10:
+                until = until + "T99"   # 날짜만 주면 그날 모든 시각이 포함되게 ('T99' 는 어떤 시각 글자보다 큼)
+            where_parts.append("created_at <= ?")
+            values.append(until)
+        if cause:
+            where_parts.append("cause = ?")
+            values.append(cause)
+        where_sql = ""
+        if where_parts:
+            where_sql = "WHERE " + " AND ".join(where_parts)
+
+        report = {"total": 0, "key_weak": 0, "raised": 0, "lowered": 0, "by_cause": {}, "by_transition": {},
+                  "by_component": {}, "by_model": {}, "items": []}
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            history_rows = conn.execute(f"SELECT * FROM grade_history {where_sql} ORDER BY id DESC", tuple(values)).fetchall()
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_change_report=>{e}")
+            return report
+
+        for history_row in history_rows:
+            history = dict(history_row)
+            history["changed_components"] = _json_or_none(history.pop("changed_components_json")) or []
+            history["changed_models"] = _json_or_none(history.pop("changed_models_json")) or []
+            history["key_weak"] = bool(history.get("key_weak"))
+
+            report["total"] += 1
+            if history["key_weak"]:
+                report["key_weak"] += 1
+            _count_up(report["by_cause"], history["cause"])
+            _count_up(report["by_transition"], f"{history.get('from_grade')}→{history['to_grade']}")
+            for component_name in history["changed_components"]:
+                _count_up(report["by_component"], component_name)
+            for model_name in history["changed_models"]:
+                _count_up(report["by_model"], model_name)
+            # 올라감 · 내려감 (C 가 가장 높음)
+            from_rank = GRADE_RANK.get(history.get("from_grade") or "", 0)
+            to_rank = GRADE_RANK.get(history["to_grade"], 0)
+            if to_rank > from_rank:
+                report["raised"] += 1
+            elif to_rank < from_rank:
+                report["lowered"] += 1
+            if len(report["items"]) < limit:
+                report["items"].append(history)
+        return report
+
     def get_statistics(self) -> dict:
         """
         분류 결과를 통계를 조회한다.
@@ -865,6 +1253,25 @@ class ResultStore:
             grade_source_counts = dict(cursor.fetchall())
             cursor.execute("SELECT COUNT(*) FROM classify_results WHERE review_reason = ?", ("inferred_business_raise",))
             inferred_raise_count = cursor.fetchone()[0]
+            # [bong][2026-12-16] MD-010 : CAD 표시는 있는데 최종 등급이 더 낮아 검토로 간 건수 (템플릿 표시로 검토가 폭증하는지 감시)
+            cursor.execute("SELECT COUNT(*) FROM classify_results WHERE review_reason = ?", ("marking_not_supported",))
+            marking_not_supported_count = cursor.fetchone()[0]
+
+            # [bong][2026-12-16] MD-006 : 정책 묶음 지문별 · 구성 요소 지문별 결과 수 (지문 없는 옛 결과는 '(없음)')
+            policy_version_counts:dict = {}
+            cursor.execute("SELECT COALESCE(policy_version, '(없음)'), COUNT(*) FROM classify_results "
+                           "WHERE status = 'success' GROUP BY 1")
+            for version_value, version_count in cursor.fetchall():
+                policy_version_counts[version_value] = version_count
+            component_counts:dict = {}
+            cursor.execute("SELECT component.key, component.value, COUNT(*) FROM classify_results, "
+                           "json_each(classify_results.policy_components_json) AS component "
+                           "WHERE classify_results.status = 'success' AND classify_results.policy_components_json IS NOT NULL "
+                           "GROUP BY 1, 2")
+            for component_name, component_value, component_count in cursor.fetchall():
+                component_counts.setdefault(component_name, {})[component_value] = component_count
+            cursor.execute("SELECT COUNT(*) FROM classify_results WHERE status = 'success' AND policy_components_json IS NULL")
+            no_fingerprint_count = cursor.fetchone()[0]
 
             conn.close()
 
@@ -877,6 +1284,10 @@ class ResultStore:
                 "avg_elapsed_ms": round(avg_elapsed, 2),
                 "by_grade_source": grade_source_counts,              # [bong][2026-12-16] MD-005
                 "inferred_business_raise": inferred_raise_count,     # [bong][2026-12-16] MD-005
+                "marking_not_supported": marking_not_supported_count,   # [bong][2026-12-16] MD-010
+                "by_policy_version": policy_version_counts,          # [bong][2026-12-16] MD-006
+                "by_policy_component": component_counts,             # [bong][2026-12-16] MD-006 {이름: {지문: 건수}}
+                "no_policy_components": no_fingerprint_count,        # [bong][2026-12-16] MD-006 지문 없는 옛 결과
             }
 
             return statistics
@@ -887,9 +1298,41 @@ class ResultStore:
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-006 도우미
+#------------------------------------------------------------------
+def _json_or_none(text):
+    if not text:
+        return None
+    return json.loads(text)
+
+
+def _count_up(counter:dict, key:str):
+    counter[key] = counter.get(key, 0) + 1
+
+
+#------------------------------------------------------------------
+# 두 지문 표에서 달라진 이름 (값이 다르거나 한쪽에만 있음), 이름순
+# -in : old_map = {'cso_policy':'sha256:a', 'triage':'sha256:b'} · new_map = {'cso_policy':'sha256:c'}
+# -out: names:list = ['cso_policy', 'triage']
+#------------------------------------------------------------------
+def diff_names(old_map:dict, new_map:dict) -> list:
+    names:list = []
+    for name in sorted(set(old_map) | set(new_map)):
+        if old_map.get(name) != new_map.get(name):
+            names.append(name)
+    return names
+
+
+#------------------------------------------------------------------
 # [bong][2026-12-16] MD-005 : 업무 기본등급 JSON 컬럼 → dict (조회 결과 하나를 제자리에서 바꿈)
 #------------------------------------------------------------------
 def _decode_business_columns(result_dict:dict):
+    # [bong][2026-12-16] MD-006 : 정책 · 모델 · 옵션 JSON 컬럼도 여기서 함께 풂
+    for column_name, field_name in [("policy_components_json", "policy_components"), ("models_json", "models"),
+                                    ("options_json", "options")]:
+        column_text = result_dict.pop(column_name, None)
+        result_dict[field_name] = json.loads(column_text) if column_text else None
+
     key_text = result_dict.pop("business_key_json", None)
     result_dict["business_key"] = json.loads(key_text) if key_text else None
     candidate_text = result_dict.pop("business_inferred_candidate_json", None)

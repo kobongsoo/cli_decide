@@ -15,7 +15,8 @@
 #----------------------------------------------------------------------
 # 지원 형식과 처리 방법:
 #   2D  .dxf         → ezdxf 로 글자(TEXT · MTEXT · 블록 속성 · 치수 글자) · 레이어 · 블록 이름 뽑기 + 그림
-#   2D  .dwg         → dwg2dxf 로 DXF 로 바꾼 뒤 위와 같이 처리
+#   2D  .dwg         → DWG 백엔드(--dwg-backend)로 처리 ([bong][2026-12-16] MD-008, src/cad/dwg_backends.py)
+#                       libredwg · oda : DXF 로 바꾼 뒤 위와 같이 처리 / preview : 내장 미리보기 그림만 / none : 안내 오류
 #   3D  .step .stp   → 파일 머리(작성자 · 조직 · 프로그램) · 부품 이름 · 보안 분류 표시 뽑기 + OCP 로 3D 그림
 #   3D  .iges .igs   → 시작 구역 글 · 전역 구역(작성자 · 조직) · 주석 글 뽑기 + OCP 로 3D 그림
 #   3D  .stl         → solid 이름 · 머리 글 뽑기 + trimesh 로 3D 그림
@@ -24,6 +25,7 @@
 #   {
 #     "status": "success" | "error",
 #     "error": "",                      # 실패 이유
+#     "error_code": "",                 # [bong][2026-12-16] MD-008 서버에 그대로 넘길 오류 코드 (예: UNSUPPORTED_FORMAT, 없으면 "")
 #     "format": "dxf" | "dwg" | "step" | "iges" | "stl",
 #     "kind": "2d" | "3d",
 #     "meta": {...},                    # 형식별 작성 정보 (판 · 작성자 · 조직 · 레이어 수 등)
@@ -32,6 +34,10 @@
 #     "llm_text": "...",                # LLM 에 넣을 요약 글 (한국어 머리말 + 뽑은 내용)
 #     "image_path": ".../preview.png",  # 미리보기 그림 (못 그리면 "")
 #     "render_error": "",               # 그림 실패 이유 (글 추출은 성공했을 수 있음)
+#     "titleblock": {...},              # [bong][2026-12-16] MD-009 표제란 영역 글 · 크롭 정보 (build_titleblock_result 참고, 2D 만)
+#     "titleblock_image_path": "",      # [bong][2026-12-16] MD-009 표제란 고해상도 크롭 그림 (없으면 "")
+#     "markings": {...},                # [bong][2026-12-16] MD-010 표시 신호 (cad_markings.extract_markings 참고)
+#     "llm_text_truncated": false,      # [bong][2026-12-16] MD-010 판정 글이 글자 수 상한(--max-chars)에 잘렸는지
 #     "elapsed_sec": 1.23
 #   }
 #----------------------------------------------------------------------
@@ -44,10 +50,27 @@ import subprocess
 import sys
 import time
 
+# [bong][2026-12-16] MD-008 : 같은 폴더의 dwg_backends · dwg_preview 를 단독 모듈로 씀
+#   => 워커는 '-I'(격리) 로 실행돼 스크립트 폴더가 sys.path 에 들어가지 않는다. 경로는 이 파일 위치에서 계산 (사용자 입력 아님)
+#   => 'src.cad' 패키지로 부르면 __init__ 이 서버 모듈(yaml 등)까지 불러와 워커 가상환경에서 실패한다
+WORKER_DIR = os.path.dirname(os.path.abspath(__file__))
+if WORKER_DIR not in sys.path:
+    sys.path.insert(0, WORKER_DIR)
+from dwg_backends import get_converter, PreviewConverter, NONE_MESSAGE, NO_PREVIEW_MESSAGE   # noqa: E402
+# [bong][2026-12-16] MD-009 : 표제란 영역 글 묶기 · 표제란 크롭 (같은 폴더 단독 모듈, 이유는 위와 같음)
+from cad_titleblock import (   # noqa: E402
+    group_titleblock_texts, normalize_crop_mode, ratio_to_image_region, render_titleblock_crop, robust_extents,
+)
+# [bong][2026-12-16] MD-010 : 표시(마킹) 신호 모으기 · 판정 글 절 맞추기 (같은 폴더 단독 모듈, 이유는 위와 같음)
+from cad_markings import (   # noqa: E402
+    build_markings_lines, extract_markings, fit_section, has_marking_signal, normalize_marking_config,
+)
+
 # 전역 상수 선언
 # ──────────────────────────────────────────────────────────────────────
 RESULT_JSON_PREFIX:str = "*RESULT_JSON:"       # 서버(cad_extractor.py)가 표준출력에서 찾는 접두사
 RESULT_JSON_NAME:str = "cad_result.json"       # 결과 JSON 파일 이름
+g_exploded_insert_count:int = 0                # [bong][2026-12-16] MD-009 지금 도면에서 펼친 블록 넣기 수 (record_insert_block_texts)
 PREVIEW_PNG_NAME:str = "preview.png"           # 미리보기 그림 파일 이름
 # [bong][2026-12-15] FreeCAD 문서에서 글로 뽑을 객체 속성 (주석 · 글자 도형 · 설명 · 표 칸)
 FCSTD_TEXT_PROPERTIES:tuple = ("Text", "String", "Description", "LabelText", "CustomText", "Label2")
@@ -135,8 +158,15 @@ FORMAT_TO_KIND:dict = {
 }
 
 MAX_TEXT_FILE_BYTES:int = 50 * 1024 * 1024     # STEP · IGES 글을 읽을 최대 크기 (50MB) => 그 뒤는 안 읽음
+MAX_POSITIONED_TEXTS:int = 5000                # [bong][2026-12-16] MD-009 위치를 기록할 글 최대 개수 (아주 큰 도면에서 메모리 · 시간 보호)
+MAX_EXPLODED_INSERTS:int = 2000               # [bong][2026-12-16] MD-009 고정 글 위치를 보려고 펼칠 블록 넣기 최대 수 (블록이 수만 개인 도면 보호)
+MAX_INSERT_DEPTH:int = 2                       # [bong][2026-12-16] MD-009 블록 안 블록을 따라 들어갈 최대 깊이 (표제란 고정 글 위치용)
 MAX_ONE_TEXT_CHARS:int = 300                   # 글자 하나(문단 하나)의 최대 길이 => 긴 MTEXT 가 요약을 다 차지하지 않게
 MAX_NAME_LIST:int = 60                         # 레이어 · 블록 이름을 요약에 넣을 최대 개수
+MAX_ATTRIBUTES:int = 300                       # [bong][2026-12-16] MD-010 표시 대조에 쓸 블록 속성(태그 · 값) 최대 개수
+MAX_XREFS:int = 100                            # [bong][2026-12-16] MD-010 뽑을 외부 참조 최대 개수
+MARKINGS_HEADING:str = "[표시 신호] (참고용 — 표시만으로 등급을 정하지 않음)"   # [bong][2026-12-16] MD-010 판정 글 절 머리말
+TITLEBLOCK_HEADING:str = "[표제란 영역 글]"   # [bong][2026-12-16] MD-010 (MD-009 머리말을 상수로)
 
 # DXF 판 이름 (ezdxf 의 dxfversion 값 → 사람이 읽는 AutoCAD 판)
 DXF_VERSION_NAMES:dict = {
@@ -170,6 +200,27 @@ DEFAULT_LAYER_NAMES:set = {"0", "DEFPOINTS", "Defpoints"}
 #######################################################################################################
 
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 글 하나를 정리한다. (add_text 에서 뺌 — 위치 기록에도 같은 모양의 글을 쓰려고)
+# => 줄바꿈 · 연속 공백을 공백 하나로, 너무 긴 글은 앞부분만
+# -in : text = '도면 번호\nA-101' (None 이어도 됨)
+# -out: cleaned:str = '도면 번호 A-101' (빈 글이면 "")
+#------------------------------------------------------------------
+def clean_text(text) -> str:
+    if text is None:
+        return ""
+
+    # 1) 줄바꿈 · 연속 공백을 공백 하나로
+    cleaned = " ".join(str(text).split())
+    if not cleaned:
+        return ""
+
+    # 2) 너무 긴 글은 앞부분만
+    if len(cleaned) > MAX_ONE_TEXT_CHARS:
+        cleaned = cleaned[:MAX_ONE_TEXT_CHARS] + "…"
+    return cleaned
+
+
+#------------------------------------------------------------------
 # 글자 목록에 하나를 넣는다. => 앞뒤 공백 정리 · 빈 글 · 중복은 건너뜀
 # -in : texts:list = 지금까지 모은 글 목록 (이 함수가 바로 고침)
 # -in : seen:set = 이미 넣은 글 (중복 확인용)
@@ -177,17 +228,10 @@ DEFAULT_LAYER_NAMES:set = {"0", "DEFPOINTS", "Defpoints"}
 # -in : max_items:int = 최대 개수 (넘으면 더 넣지 않음)
 #------------------------------------------------------------------
 def add_text(texts:list, seen:set, text:str, max_items:int):
-    if text is None:
-        return
-
-    # 1) 줄바꿈 · 연속 공백을 공백 하나로
-    cleaned = " ".join(str(text).split())
+    # [bong][2026-12-16] MD-009 : 1) · 2) 를 clean_text() 로 뺌 (위치 기록에도 같은 글을 쓰려고)
+    cleaned = clean_text(text=text)
     if not cleaned:
         return
-
-    # 2) 너무 긴 글은 앞부분만
-    if len(cleaned) > MAX_ONE_TEXT_CHARS:
-        cleaned = cleaned[:MAX_ONE_TEXT_CHARS] + "…"
 
     # 3) 중복 · 개수 초과면 건너뜀
     if cleaned in seen:
@@ -254,30 +298,149 @@ def write_result(result:dict, out_dir:str) -> str:
 # -out: dxf_path:str = 변환된 DXF 경로 (실패하면 "")
 # -out: error_message:str = 실패 이유 (성공하면 "")
 #------------------------------------------------------------------
+# [bong][2026-12-16] MD-008 : 본체를 src/cad/dwg_backends.py 의 LibreDwgConverter 로 옮김 (예전 호출 호환용으로 남김)
 def convert_dwg_to_dxf(dwg_path:str, out_dir:str, dwg2dxf_path:str, timeout_sec:int=120):
     assert dwg_path, f'dwg_path is empty'
+    converter = get_converter(backend="libredwg", dwg2dxf_path=dwg2dxf_path)
+    return converter.convert(dwg_path=dwg_path, out_dir=out_dir, timeout_sec=timeout_sec)
 
-    # 1) 변환기 확인
-    if not dwg2dxf_path or not os.path.exists(dwg2dxf_path):
-        return "", f"dwg2dxf 변환기가 없습니다: {dwg2dxf_path} (brew install libredwg)"
 
-    # 2) 변환 실행 => -y : 있으면 덮어씀, -o : 출력 파일
-    dxf_path = os.path.join(out_dir, "converted_from_dwg.dxf")
-    command = [dwg2dxf_path, "-y", "-o", dxf_path, dwg_path]
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-008 : DWG 를 설정한 백엔드로 처리한다.
+# => libredwg · oda : DXF 경로를 돌려줌 / preview : 미리보기 그림 결과 / none : UNSUPPORTED_FORMAT 안내
+#    주 백엔드(DXF)가 실패하고 --dwg-fallback preview 면 미리보기로 대신 (근거에 대체 사실을 남김)
+# -in : dwg_path:str, args = 명령행 인자 (dwg_backend · dwg_fallback · dwg2dxf · oda_converter · out_dir)
+# -out: dwg_outcome:dict = {'dxf_path', 'dwg_meta'} (DXF 로 바꿈)
+#                          또는 {'preview': process_2d 결과 모양} (미리보기)
+#                          또는 {'error', 'error_code'} (실패)
+#------------------------------------------------------------------
+def process_dwg_backend(dwg_path:str, args) -> dict:
+    converter = get_converter(backend=args.dwg_backend, dwg2dxf_path=args.dwg2dxf, oda_converter_path=args.oda_converter)
+    dwg_meta:dict = {"dwg_backend": converter.name}
+
+    # 1) none : 읽지 않음
+    if converter.kind == "none":
+        return {"error": NONE_MESSAGE, "error_code": "UNSUPPORTED_FORMAT"}
+
+    # 2) preview : 처음부터 미리보기
+    if converter.kind == "image":
+        return dwg_preview_outcome(dwg_path=dwg_path, out_dir=args.out_dir, dwg_meta=dwg_meta, fallback_reason="")
+
+    # 3) libredwg · oda : DXF 로 변환
+    dxf_path, convert_error = converter.convert(dwg_path=dwg_path, out_dir=args.out_dir)
+    if not convert_error:
+        dwg_meta["dwg_source"] = converter.source
+        return {"dxf_path": dxf_path, "dwg_meta": dwg_meta}
+
+    # 4) 실패 → 대체가 preview 면 미리보기로
+    if args.dwg_fallback == "preview":
+        print(f"[warn]process_dwg_backend=>{converter.name} 변환 실패, 미리보기로 대신: {convert_error}", flush=True)
+        dwg_meta["dwg_fallback"] = "preview"
+        outcome = dwg_preview_outcome(dwg_path=dwg_path, out_dir=args.out_dir, dwg_meta=dwg_meta,
+                                      fallback_reason=f"{converter.name} 변환 실패: {convert_error[:200]}")
+        if outcome.get("error"):
+            outcome["error"] = f"{convert_error} / 대체 미리보기도 실패: {outcome['error']}"
+            outcome["error_code"] = ""   # 주 백엔드가 실패한 것이므로 추출 오류로
+        return outcome
+    return {"error": convert_error, "error_code": ""}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-008 : DWG 내장 미리보기로 판정 재료를 만든다. (글은 없음 — 그림만)
+# -out: {'preview': {'meta', 'texts', 'image_path', 'render_error'}} 또는 {'error', 'error_code': 'UNSUPPORTED_FORMAT'}
+#------------------------------------------------------------------
+def dwg_preview_outcome(dwg_path:str, out_dir:str, dwg_meta:dict, fallback_reason:str) -> dict:
+    converter = PreviewConverter()
+    png_path, preview_error = converter.convert(dwg_path=dwg_path, out_dir=out_dir)
+    if preview_error:
+        return {"error": preview_error, "error_code": "UNSUPPORTED_FORMAT"}
+
+    with open(dwg_path, "rb") as dwg_file:
+        version_text = dwg_file.read(6).decode("latin1", "replace")
+    info = converter.last_info
+    meta = dict(dwg_meta)
+    meta.update({
+        "dwg_source": converter.source,                      # 'embedded_preview'
+        "dwg_version": version_text,                         # 'AC1032'
+        "preview_px": [info["width"], info["height"]],       # 미리보기 가로 · 세로
+        "preview_format": info["format"],                    # 'BMP' | 'PNG'
+        "preview_candidates": info["candidates"],            # 그림 항목 수 (가장 큰 것을 씀)
+    })
+    if fallback_reason:
+        meta["fallback_reason"] = fallback_reason
+    return {"preview": {"meta": meta, "texts": [], "image_path": png_path, "render_error": ""}}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 엔터티의 삽입점(글 위치)을 읽는다. (US0, FR-000)
+# -in : entity = ezdxf 엔터티 (TEXT · MTEXT · ATTRIB · ATTDEF · DIMENSION · INSERT)
+# -out: point:tuple = (x, y) 도면 좌표 (읽지 못하면 None)
+#------------------------------------------------------------------
+def entity_insert_point(entity):
     try:
-        # [bong][2026-12-15] errors="replace" : 변환기가 한글 이름 등을 UTF-8 이 아닌 바이트로 찍으면 디코드 오류로 워커가 죽었다
-        completed = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        return "", f"DWG 변환 시간 초과 ({timeout_sec}초)"
+        entity_type = entity.dxftype()
+        point = None
+        #-------------------------------------------------------------------
+        if entity_type == "DIMENSION":
+            # 치수 글은 글 가운데 점 (없으면 정의점)
+            point = entity.dxf.get("text_midpoint", None)
+            if point is None:
+                point = entity.dxf.get("defpoint", None)
+        #-------------------------------------------------------------------
+        else:
+            point = entity.dxf.get("insert", None)
 
-    # 3) 결과 확인
-    #    => dwg2dxf 는 경고가 있어도 0 이 아닌 값을 돌려줄 때가 있어서, 종료 코드보다 '파일이 생겼는지'로 판단한다.
-    has_output = os.path.exists(dxf_path) and os.path.getsize(dxf_path) > 0
-    if not has_output:
-        stderr_tail = completed.stderr.strip()[-300:]   # 오류 메시지 끝부분만
-        return "", f"DWG 변환 실패 (code={completed.returncode}): {stderr_tail}"
+        if point is None:
+            return None
+        return (float(point[0]), float(point[1]))
+    except Exception:
+        return None
 
-    return dxf_path, ""
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 위치 있는 글 하나를 기록한다. (PositionedText — spec Key Entities)
+# => 중복도 그대로 기록한다 (같은 글이 메모란 · 표제란에 다 있으면 둘 다 위치가 필요)
+# -in : positions:list = 기록 목록 (None 이면 아무것도 안 함 — 그린 공간이 아닌 곳의 글)
+# -in : text = 글, point:tuple = (x, y) 또는 None, source:str = 'TEXT' | 'MTEXT' | 'ATTRIB' | 'ATTDEF' | 'DIMENSION'
+#------------------------------------------------------------------
+def record_position(positions, text, point, source:str):
+    if positions is None or point is None:
+        return
+    if len(positions) >= MAX_POSITIONED_TEXTS:
+        return
+    cleaned = clean_text(text=text)
+    if not cleaned:
+        return
+    positions.append({"text": cleaned, "x": point[0], "y": point[1], "source": source})
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 블록 넣기(INSERT) 안의 고정 글(TEXT · MTEXT) 위치를 기록한다.
+# => 표제란 블록의 '기관' · '도면명' 같은 칸 이름이나 '대외비' 고정 글은 블록 정의 안에 있어서,
+#    블록 정의 좌표가 아니라 '넣은 자리' 좌표로 바꿔야 표제란 영역 안에 있는지 알 수 있다.
+#    (글 자체는 블록 순회에서 따로 모은다 — 여기서는 위치만)
+# -in : insert = INSERT 엔터티, positions:list = 기록 목록
+# -option : depth:int = 중첩 깊이 (default=0, MAX_INSERT_DEPTH 까지만)
+#------------------------------------------------------------------
+def record_insert_block_texts(insert, positions:list, depth:int=0):
+    if positions is None or depth > MAX_INSERT_DEPTH:
+        return
+    # 펼친 블록 수 상한 (도면 하나 처리 = 워커 프로세스 하나라 전역 카운터로 셈, extract_dxf_info 에서 0 으로 되돌림)
+    global g_exploded_insert_count
+    if g_exploded_insert_count >= MAX_EXPLODED_INSERTS:
+        return
+    g_exploded_insert_count += 1
+    try:
+        # virtual_entities() : 블록 정의 엔터티를 넣은 자리(위치 · 크기 · 회전)로 옮긴 사본 (도면은 바뀌지 않음)
+        for virtual_entity in insert.virtual_entities():
+            virtual_type = virtual_entity.dxftype()
+            if virtual_type in ("TEXT", "MTEXT"):
+                record_position(positions=positions, text=virtual_entity.plain_text(),
+                                point=entity_insert_point(virtual_entity), source=virtual_type)
+            elif virtual_type == "INSERT":
+                record_insert_block_texts(insert=virtual_entity, positions=positions, depth=depth + 1)
+    except Exception as e:
+        print(f"[info]record_insert_block_texts=>블록 글 위치 건너뜀: {e}")
 
 
 #------------------------------------------------------------------
@@ -286,52 +449,84 @@ def convert_dwg_to_dxf(dwg_path:str, out_dir:str, dwg2dxf_path:str, timeout_sec:
 # -in : entity = ezdxf 엔터티
 # -in : texts:list, seen:set = 모으는 목록 (add_text 참고)
 # -in : max_items:int = 최대 개수
+# -option : positions:list = [bong][2026-12-16] MD-009 위치 기록 목록 (default=None → 위치를 기록하지 않음)
+#           => 그림을 그리는 공간(모형 공간 또는 그린 배치)의 엔터티일 때만 넘긴다
+# -option : attributes:list = [bong][2026-12-16] MD-010 블록 속성 {'tag','value'} 를 모을 목록 (default=None → 안 모음)
 #------------------------------------------------------------------
-def collect_dxf_entity_text(entity, texts:list, seen:set, max_items:int):
+def collect_dxf_entity_text(entity, texts:list, seen:set, max_items:int, positions:list=None, attributes:list=None):
     entity_type = entity.dxftype()
 
     #-------------------------------------------------------------------
     if entity_type == "TEXT":
         # 한 줄 글 => plain_text() 는 %%c(지름 기호) 같은 특수 부호를 풀어 줌
         add_text(texts=texts, seen=seen, text=entity.plain_text(), max_items=max_items)
+        record_position(positions=positions, text=entity.plain_text(), point=entity_insert_point(entity), source="TEXT")
     #-------------------------------------------------------------------
     elif entity_type == "MTEXT":
         # 여러 줄 글 => plain_text() 는 \P(줄바꿈) · 글꼴 지정 같은 서식 부호를 뺀 순수 글
         add_text(texts=texts, seen=seen, text=entity.plain_text(), max_items=max_items)
+        record_position(positions=positions, text=entity.plain_text(), point=entity_insert_point(entity), source="MTEXT")
     #-------------------------------------------------------------------
     elif entity_type == "ATTDEF":
         # 블록 속성 정의 => 기본값(text) 만 (태그 이름은 'TITLE' 같은 이름이라 블록 이름 쪽에 가까움)
         add_text(texts=texts, seen=seen, text=entity.dxf.get("text", ""), max_items=max_items)
+        record_position(positions=positions, text=entity.dxf.get("text", ""), point=entity_insert_point(entity), source="ATTDEF")
     #-------------------------------------------------------------------
     elif entity_type == "INSERT":
         # 블록 넣기 => 표제란(도면 번호 · 작성자 · 회사)이 보통 여기의 속성(ATTRIB) 값으로 들어 있다.
+        insert_point = entity_insert_point(entity)   # [bong][2026-12-16] MD-009 속성 위치가 없을 때 쓸 블록 삽입점
         for attrib in entity.attribs:
             tag = attrib.dxf.get("tag", "")
             value = attrib.dxf.get("text", "")
             if not value:
                 continue
+            attrib_text = value
             if tag:
-                add_text(texts=texts, seen=seen, text=f"{tag}: {value}", max_items=max_items)
-            else:
-                add_text(texts=texts, seen=seen, text=value, max_items=max_items)
+                attrib_text = f"{tag}: {value}"
+            add_text(texts=texts, seen=seen, text=attrib_text, max_items=max_items)
+
+            # [bong][2026-12-16] MD-010 : 태그 · 값을 따로 남김 (표시 대조 — 'SECURITY=대외비' 처럼 태그와 값을 함께 봄)
+            if attributes is not None and tag and len(attributes) < MAX_ATTRIBUTES:
+                attribute_item = {"tag": clean_text(tag), "value": clean_text(value)}
+                if attribute_item not in attributes:
+                    attributes.append(attribute_item)
+
+            #==============================================================
+            # [bong][2026-12-16] MD-009 : 속성 위치는 속성 자신의 삽입점, 없으면 블록 삽입점 (US0 수용 3)
+            #==============================================================
+            attrib_point = entity_insert_point(attrib)
+            if attrib_point is None:
+                attrib_point = insert_point
+            record_position(positions=positions, text=attrib_text, point=attrib_point, source="ATTRIB")
+
+        # [bong][2026-12-16] MD-009 : 블록 정의 안 고정 글의 위치 (표제란 칸 이름 · 고정 보안 표시)
+        record_insert_block_texts(insert=entity, positions=positions)
     #-------------------------------------------------------------------
     elif entity_type == "DIMENSION":
         # 치수 => '<>' 는 자동 측정값이라 뺌, 직접 입력한 글만
         dimension_text = entity.dxf.get("text", "")
         if dimension_text and dimension_text != "<>" and dimension_text.strip() != "":
             add_text(texts=texts, seen=seen, text=dimension_text, max_items=max_items)
+            record_position(positions=positions, text=dimension_text, point=entity_insert_point(entity), source="DIMENSION")
 
 
 #------------------------------------------------------------------
 # DXF 문서에서 작성 정보 · 이름 · 글을 뽑는다.
 # -in : doc = ezdxf 문서
 # -in : max_items:int = 글 최대 개수 (예: 300)
-# -out: meta:dict = {'version', 'units', 'last_saved_by', 'project_name', 'custom_properties', 'layers', 'blocks', 'entity_counts'}
+# -option : positions:list = [bong][2026-12-16] MD-009 위치 있는 글을 채울 목록 (default=None → 기록 안 함)
+# -option : drawn_layout_name:str = 그림을 그리는 공간 이름 (default='Model') => 이 공간의 글만 위치를 기록
+#           (배치(paper space)를 그리지 않으면 배치의 글은 위치 없이 [도면 글]로 감 — spec Edge Case)
+# -out: meta:dict = {'version', 'units', 'last_saved_by', 'project_name', 'custom_properties', 'layers', 'blocks', 'entity_counts',
+#                    'attributes', 'xrefs'}   ([bong][2026-12-16] MD-010 블록 속성 · 외부 참조)
 # -out: texts:list = 뽑은 글 목록
 #------------------------------------------------------------------
-def extract_dxf_info(doc, max_items:int):
+def extract_dxf_info(doc, max_items:int, positions:list=None, drawn_layout_name:str="Model"):
     texts:list = []
     seen:set = set()
+    attributes:list = []   # [bong][2026-12-16] MD-010 블록 속성 {'tag','value'}
+    global g_exploded_insert_count
+    g_exploded_insert_count = 0   # [bong][2026-12-16] MD-009 블록 펼치기 수 되돌림
 
     # 1) 판 · 단위 · 작성 정보 (파일 머리 변수)
     version_code = doc.dxfversion
@@ -368,21 +563,30 @@ def extract_dxf_info(doc, max_items:int):
         block_names.append(block_name)
 
     # 5) 글 모으기 => 모형 공간 → 배치(도면 영역) → 나머지 블록 순서 (보이는 도면 글이 앞에 오게)
+    #    [bong][2026-12-16] MD-009 : 그리는 공간의 글이면 위치도 기록 (그 밖의 공간은 None → 위치 없음)
     modelspace = doc.modelspace()
+    modelspace_positions = None
+    if drawn_layout_name == "Model":
+        modelspace_positions = positions
     for entity in modelspace:
-        collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items)
+        collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items, positions=modelspace_positions,
+                                attributes=attributes)
 
     for layout in doc.layouts:
         if layout.name == "Model":
             continue   # 모형 공간은 위에서 읽음
+        layout_positions = None
+        if layout.name == drawn_layout_name:
+            layout_positions = positions
         for entity in layout:
-            collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items)
+            collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items, positions=layout_positions,
+                                    attributes=attributes)
 
     for block in doc.blocks:
         if block.name.startswith("*"):
             continue   # 배치 블록은 위에서 읽음, 이름 없는 블록(치수 그림 등)은 글이 중복됨
         for entity in block:
-            collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items)
+            collect_dxf_entity_text(entity=entity, texts=texts, seen=seen, max_items=max_items, attributes=attributes)
 
     # 6) 모형 공간 엔터티 종류별 개수 (LINE 120, CIRCLE 8 ...)
     entity_counts:dict = {}
@@ -399,8 +603,86 @@ def extract_dxf_info(doc, max_items:int):
         "layers": layer_names,
         "blocks": block_names,
         "entity_counts": entity_counts,
+        "attributes": attributes,              # [bong][2026-12-16] MD-010 블록 속성 (태그 · 값)
+        "xrefs": extract_xrefs(doc=doc),       # [bong][2026-12-16] MD-010 외부 참조 (FR-001)
     }
     return meta, texts
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-010 : 외부 참조(xref) 블록의 이름 · 경로를 뽑는다. (FR-001)
+# => 경로가 가리키는 파일은 읽지 않는다 — 경로 글자만 표시 사전과 대조 (spec Edge Case)
+# -in : doc = ezdxf 문서
+# -out: xrefs:list = [{'name': 'MISSILE_ASSY', 'path': '\\server\defense\missile_assy.dwg', 'overlay': False}, ...]
+#------------------------------------------------------------------
+def extract_xrefs(doc) -> list:
+    xrefs:list = []
+    try:
+        for block_layout in doc.blocks:
+            block_entity = block_layout.block   # BLOCK 엔터티 (플래그 · 경로가 여기 있음)
+            if block_entity is None or not block_entity.is_xref:
+                continue
+            xrefs.append({
+                "name": block_layout.name,
+                "path": clean_text(block_entity.dxf.get("xref_path", "")),
+                "overlay": bool(block_entity.is_xref_overlay),   # 덧씌우기(overlay) 참조인지
+            })
+            if len(xrefs) >= MAX_XREFS:
+                break
+    except Exception as e:
+        print(f"[info]extract_xrefs=>외부 참조 읽기 건너뜀: {e}")
+    return xrefs
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 그릴 배치를 고른다. (render_dxf 에서 뺌 — 글 위치도 같은 공간 기준으로 재려고)
+# => 모형 공간이 비었으면 엔터티가 있는 첫 배치(도면 영역)
+# -in : doc = ezdxf 문서
+# -out: layout = 그릴 배치 (모형 공간 포함, 그릴 것이 없으면 빈 모형 공간)
+#------------------------------------------------------------------
+def choose_layout_to_draw(doc):
+    layout_to_draw = doc.modelspace()
+    if len(layout_to_draw) == 0:
+        for layout in doc.layouts:
+            if layout.name != "Model" and len(layout) > 0:
+                layout_to_draw = layout
+                break
+    return layout_to_draw
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 배치를 matplotlib 그림으로 그린다. (render_dxf 에서 뺌 — 표제란 크롭이 같은 그림을 다시 씀)
+# => 흰 바탕에 검은 선 (VLM 이 잘 보도록). 다 쓴 뒤 호출한 쪽이 plt.close(figure) 해야 함
+# -in : doc = ezdxf 문서, layout = 그릴 배치
+# -out: figure, axes = 그린 matplotlib 그림 · 축
+#------------------------------------------------------------------
+def draw_dxf_figure(doc, layout):
+    import matplotlib
+    matplotlib.use("Agg")   # 화면 없이 파일로만 그림
+    import matplotlib.pyplot as plt
+    from ezdxf.addons.drawing import Frontend, RenderContext
+    from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+
+    # 1) 흰 바탕 + 검은 선 설정
+    #    => 도면 기본색(흰 선/검은 바탕)을 그대로 그리면 흰 바탕에서 선이 안 보이는 경우가 있다.
+    config = Configuration(
+        background_policy=BackgroundPolicy.WHITE,
+        color_policy=ColorPolicy.BLACK,
+    )
+
+    # 2) 그리기
+    figure = plt.figure(figsize=(10, 10))
+    axes = figure.add_axes([0, 0, 1, 1])
+    try:
+        render_context = RenderContext(doc)
+        backend = MatplotlibBackend(axes)
+        frontend = Frontend(render_context, backend, config=config)
+        frontend.draw_layout(layout, finalize=True)
+    except Exception:
+        plt.close(figure)   # 실패하면 여기서 정리하고 오류는 그대로 올림
+        raise
+    return figure, axes
 
 
 #------------------------------------------------------------------
@@ -409,46 +691,105 @@ def extract_dxf_info(doc, max_items:int):
 # -in : png_path:str = 저장할 그림 경로
 # -option : dpi:int = 해상도 (default=120, 10인치 그림이면 1200px)
 # -out: error_message:str = 실패 이유 (성공하면 "")
+# => [bong][2026-12-16] MD-009 : 본체를 choose_layout_to_draw · draw_dxf_figure 로 나눔 (동작은 같음)
 #------------------------------------------------------------------
 def render_dxf(doc, png_path:str, dpi:int=120) -> str:
-    import matplotlib
-    matplotlib.use("Agg")   # 화면 없이 파일로만 그림
     import matplotlib.pyplot as plt
-    from ezdxf.addons.drawing import Frontend, RenderContext
-    from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
-    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
-    # 1) 그릴 배치 고르기 => 모형 공간이 비었으면 엔터티가 있는 첫 배치(도면 영역)
-    layout_to_draw = doc.modelspace()
-    if len(layout_to_draw) == 0:
-        for layout in doc.layouts:
-            if layout.name != "Model" and len(layout) > 0:
-                layout_to_draw = layout
-                break
-
+    # 1) 그릴 배치 고르기
+    layout_to_draw = choose_layout_to_draw(doc=doc)
     if len(layout_to_draw) == 0:
         return "그릴 엔터티가 없음"
 
-    # 2) 흰 바탕 + 검은 선 설정
-    #    => 도면 기본색(흰 선/검은 바탕)을 그대로 그리면 흰 바탕에서 선이 안 보이는 경우가 있다.
-    config = Configuration(
-        background_policy=BackgroundPolicy.WHITE,
-        color_policy=ColorPolicy.BLACK,
-    )
-
-    # 3) 그리기
-    figure = plt.figure(figsize=(10, 10))
-    axes = figure.add_axes([0, 0, 1, 1])
+    # 2) 그리기 → 저장
+    figure, axes = draw_dxf_figure(doc=doc, layout=layout_to_draw)
     try:
-        render_context = RenderContext(doc)
-        backend = MatplotlibBackend(axes)
-        frontend = Frontend(render_context, backend, config=config)
-        frontend.draw_layout(layout_to_draw, finalize=True)
         figure.savefig(png_path, dpi=dpi, facecolor="white")
     finally:
         plt.close(figure)   # 메모리 정리
 
     return ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 배치의 도면 범위와 블록 넣기 상자들을 구한다.
+# => 범위는 엔터티마다 상자를 구해 외곽 쓰레기 엔터티를 뺀 범위 (cad_titleblock.robust_extents)
+# => 블록 넣기(INSERT) 상자는 표제란 후보 영역을 넓히는 데 쓴다 (cad_titleblock 맨 위 '블록 보정')
+# -in : layout = ezdxf 배치 (그린 공간)
+# -out: extents:tuple = (x0, y0, x1, y1) 도면 좌표 (못 구하면 None)
+# -out: block_boxes:list = [(x0, y0, x1, y1), ...] 블록 넣기 상자들
+#------------------------------------------------------------------
+def layout_extents(layout):
+    from ezdxf import bbox   # 엔터티 상자 계산 (ezdxf 내장)
+
+    boxes:list = []
+    block_boxes:list = []
+    try:
+        cache = bbox.Cache()   # 같은 블록을 여러 번 넣은 도면에서 블록 상자를 다시 계산하지 않게
+        for entity in layout:
+            # extents([엔터티]) : 그 엔터티 하나의 상자 (블록 넣기는 블록 내용 전체), fast=True 는 곡선을 대략 계산 (빠름)
+            entity_box = bbox.extents([entity], fast=True, cache=cache)
+            if not entity_box.has_data:
+                continue
+            box = (entity_box.extmin.x, entity_box.extmin.y, entity_box.extmax.x, entity_box.extmax.y)
+            boxes.append(box)
+            if entity.dxftype() == "INSERT":
+                block_boxes.append(box)
+    except Exception as e:
+        print(f"[info]layout_extents=>도면 범위 계산 실패: {e}")
+        return None, []
+    return robust_extents(boxes=boxes), block_boxes
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 워커 인자에서 표제란 크롭 설정을 모은다.
+# -in : args = 명령행 인자
+# -out: options:dict = {'mode', 'dpi', 'max_px', 'auto_max_texts', 'auto_min_ink'} (render_titleblock_crop 형식)
+#------------------------------------------------------------------
+def titleblock_crop_options(args) -> dict:
+    return {
+        "mode": normalize_crop_mode(getattr(args, "titleblock_crop", "auto")),
+        "dpi": getattr(args, "titleblock_dpi", 300),
+        "max_px": getattr(args, "titleblock_max_px", 1600),
+        "auto_max_texts": getattr(args, "titleblock_auto_max_texts", 2),
+        "auto_min_ink": getattr(args, "titleblock_auto_min_ink", 0.02),
+    }
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-009 : 표제란 정보(글 묶음 · 크롭)를 결과 JSON 형식으로 만든다. (FR-005)
+# -in : titleblock_texts:list = 표제란 영역 글, text_region:dict = 글 묶음 후보 (없으면 None)
+# -in : crop_info:dict = render_titleblock_crop() 결과 (그리지 않았으면 {})
+# -in : text_first:bool = TITLEBLOCK_TEXT_FIRST
+# -in : positioned_count:int = 위치를 기록한 글 수
+# -out: titleblock:dict = {'text_first', 'text_count', 'texts', 'text_region', 'positioned_texts', 'crop', 'crop_reason', ...}
+#------------------------------------------------------------------
+def build_titleblock_result(titleblock_texts:list, text_region, crop_info:dict, text_first:bool, positioned_count:int) -> dict:
+    text_region_value:list = []
+    if text_region:
+        text_region_value = ratio_to_image_region(ratio=text_region["ratio"])
+
+    titleblock = {
+        "text_first": bool(text_first),                    # 표제란 영역 글을 판정 글 맨 앞에 두었는지
+        "text_count": len(titleblock_texts),               # 표제란 영역 글 수
+        "texts": titleblock_texts,                         # 표제란 영역 글 (위→아래 순서)
+        "text_region": text_region_value,                  # 글 묶음 후보 영역 (그림 기준 비율)
+        "positioned_texts": positioned_count,              # 위치를 기록한 글 수 (0 이면 위치를 모름)
+        "crop": bool(crop_info.get("crop", False)),        # 크롭 그림을 만들었는지
+        "crop_mode": crop_info.get("mode", ""),            # auto | true | false
+        "crop_reason": crop_info.get("reason", ""),        # forced | no_text_high_ink | off | text_available | low_ink | no_extents | error | not_rendered
+        "crop_region": crop_info.get("region", []),        # 크롭 영역 (그림 기준 비율 [x0, y0, x1, y1])
+        "crop_ink_ratio": crop_info.get("ink_ratio", 0.0), # 크롭 후보의 잉크 비율
+        "crop_candidate_rank": crop_info.get("candidate_rank", 0),
+        "crop_candidate_name": crop_info.get("candidate_name", ""),
+        "crop_candidate_name_ko": crop_info.get("candidate_name_ko", ""),
+        "crop_text_count": crop_info.get("text_count", 0), # 크롭 후보 영역 안 글 수
+        "crop_size_px": crop_info.get("size_px", []),
+        "crop_elapsed_sec": crop_info.get("elapsed_sec", 0.0),
+    }
+    if crop_info.get("error"):
+        titleblock["crop_error"] = crop_info["error"]
+    return titleblock
 
 
 #------------------------------------------------------------------
@@ -462,13 +803,17 @@ def process_2d(input_path:str, file_format:str, args) -> dict:
     from ezdxf import recover   # recover : 조금 깨진 DXF 도 고쳐 가며 읽음 (dwg2dxf 결과에 흔함)
 
     # 1) DWG 면 먼저 DXF 로 바꿈
+    # [bong][2026-12-16] MD-008 : 설정한 백엔드로 (none · preview 는 DXF 를 만들지 않음)
     dxf_path = input_path
+    dwg_meta:dict = {}
     if file_format == "dwg":
-        dxf_path, convert_error = convert_dwg_to_dxf(
-            dwg_path=input_path, out_dir=args.out_dir, dwg2dxf_path=args.dwg2dxf,
-        )
-        if convert_error:
-            return {"error": convert_error}
+        dwg_outcome = process_dwg_backend(dwg_path=input_path, args=args)
+        if dwg_outcome.get("error"):
+            return {"error": dwg_outcome["error"], "error_code": dwg_outcome.get("error_code", "")}
+        if "preview" in dwg_outcome:
+            return dwg_outcome["preview"]   # 미리보기 그림만으로 판정
+        dxf_path = dwg_outcome["dxf_path"]
+        dwg_meta = dwg_outcome["dwg_meta"]
 
     # 2) DXF 읽기
     try:
@@ -477,22 +822,69 @@ def process_2d(input_path:str, file_format:str, args) -> dict:
         return {"error": f"DXF 읽기 실패: {e}"}
 
     # 3) 글 · 작성 정보 뽑기
-    meta, texts = extract_dxf_info(doc=doc, max_items=args.max_texts)
+    #    [bong][2026-12-16] MD-009 : 그릴 공간의 글은 삽입점도 함께 기록 (표제란 영역 글 묶음용)
+    layout_to_draw = choose_layout_to_draw(doc=doc)
+    positions:list = []
+    meta, texts = extract_dxf_info(doc=doc, max_items=args.max_texts, positions=positions,
+                                   drawn_layout_name=layout_to_draw.name)
     meta["repair_count"] = len(auditor.fixes)   # 읽으면서 고친 곳 수 (많으면 파일이 깨진 편)
+    meta.update(dwg_meta)   # [bong][2026-12-16] MD-008 : DWG 면 dwg_backend · dwg_source
+    #==============================================================
+    # [bong][2026-12-16] MD-008 : ODA File Converter 는 변환하면서 DXF 머리를 새로 쓴다 (2026-12-16 실물 확인, 16건 모두)
+    #   => $LASTSAVEDBY 를 '변환을 돌린 OS 사용자'(서버 계정)로, $ACADVER 를 출력판(ACAD2018)으로 덮어씀
+    #   => 서버 계정 이름이 '마지막 저장자' 로 판정 근거에 들어가면 틀린 정보라 버리고, 판은 원본 DWG 머리 6바이트에서 읽음
+    #==============================================================
+    if dwg_meta.get("dwg_source") == "dxf_oda":
+        meta["last_saved_by"] = ""
+        with open(input_path, "rb") as dwg_file:
+            original_version = dwg_file.read(6).decode("latin1", "replace")
+        meta["version"] = DXF_VERSION_NAMES.get(original_version, original_version)
+
+    #==============================================================
+    # 3-1) [bong][2026-12-16] MD-009 : 도면 범위 → 표제란 후보 영역 안의 글 묶기 (US0, 그림 없음)
+    #==============================================================
+    extents = None
+    block_boxes:list = []
+    if positions or args.render:
+        extents, block_boxes = layout_extents(layout=layout_to_draw)
+    titleblock_texts, text_region = group_titleblock_texts(positions=positions, extents=extents, block_boxes=block_boxes)
 
     # 4) 그림
+    #    [bong][2026-12-16] MD-009 : render_dxf() 대신 그림을 직접 그려 미리보기를 저장하고,
+    #    같은 그림으로 표제란 크롭(US1)까지 한다 (도면을 두 번 그리지 않음)
     image_path = ""
     render_error = ""
+    crop_options = titleblock_crop_options(args=args)
+    crop_info:dict = {"mode": crop_options["mode"], "reason": "not_rendered"}
     if args.render:
         png_path = os.path.join(args.out_dir, PREVIEW_PNG_NAME)
+        figure = None
         try:
-            render_error = render_dxf(doc=doc, png_path=png_path, dpi=args.dpi)
-            if not render_error:
+            if len(layout_to_draw) == 0:
+                render_error = "그릴 엔터티가 없음"
+            else:
+                figure, axes = draw_dxf_figure(doc=doc, layout=layout_to_draw)
+                figure.savefig(png_path, dpi=args.dpi, facecolor="white")
                 image_path = png_path
+
+                # 4-1) 표제란 크롭 (auto · true 일 때, 실패해도 미리보기 판정은 그대로)
+                crop_info = render_titleblock_crop(figure=figure, axes=axes, extents=extents, positions=positions,
+                                                   options=crop_options, out_dir=args.out_dir, block_boxes=block_boxes)
         except Exception as e:
             render_error = f"DXF 그림 실패: {e}"
+        finally:
+            if figure is not None:
+                import matplotlib.pyplot as plt
+                plt.close(figure)   # 메모리 정리
 
-    return {"meta": meta, "texts": texts, "image_path": image_path, "render_error": render_error}
+    titleblock = build_titleblock_result(
+        titleblock_texts=titleblock_texts, text_region=text_region, crop_info=crop_info,
+        text_first=bool(getattr(args, "titleblock_text_first", 1)), positioned_count=len(positions),
+    )
+
+    return {"meta": meta, "texts": texts, "image_path": image_path, "render_error": render_error,
+            "titleblock": titleblock,                                    # [bong][2026-12-16] MD-009
+            "titleblock_image_path": crop_info.get("image_path", "")}   # [bong][2026-12-16] MD-009 크롭 그림 (없으면 "")
 
 
 #######################################################################################################
@@ -1493,9 +1885,11 @@ def printable_strings(blob:bytes, limit:int=6_000_000) -> list:
 # 상용 원본에서 뽑은 글이 판정에 쓸 만한지 본다.
 # => 파일 경로 · 프로그램 내부 이름(UGS::… · PTC_… · CamelCase) · 한 낱말 · 기호 덩어리는 뺀다.
 # -in : text:str
+# -option : extra_words:tuple = [bong][2026-12-16] MD-010 정책 표시 사전 낱말 (default=() → 기본 NATIVE_SECURITY_WORDS 만)
+#           => 정책에 새 키워드를 넣으면 상용 원본 글에서도 그 낱말이 든 글을 살린다 (워커 목록은 기본값으로만)
 # -out: kind:str = 'security' (보안 표시 — 늘 넣음) | 'free' (일반 글) | '' (뺌)
 #------------------------------------------------------------------
-def classify_native_text(text:str) -> str:
+def classify_native_text(text:str, extra_words:tuple=()) -> str:
     if not (4 <= len(text) <= 200):
         return ""
     if NATIVE_PATH_PATTERN.search(text):
@@ -1503,7 +1897,8 @@ def classify_native_text(text:str) -> str:
     # 1) 보안 표시 : 한글은 그대로 찾고, 영어는 낱말 단위로 찾음
     #    => 'PerUnitArea' 안의 'itar' 처럼 낱말 속에 우연히 든 것을 잡지 않으려고 (2026-12-15 실제로 걸렸음)
     lowered = text.lower()
-    for word in NATIVE_SECURITY_WORDS:
+    for word in tuple(NATIVE_SECURITY_WORDS) + tuple(extra_words):   # [bong][2026-12-16] MD-010 정책 낱말도
+        word = word.lower()
         is_korean_word = re.search(r"[가-힣]", word) is not None
         if is_korean_word and word in text:
             return "security"
@@ -1688,7 +2083,7 @@ def process_native(input_path:str, file_format:str, args) -> dict:
     free_texts:list = []
     for raw_text in raw_strings:
         cleaned = " ".join(raw_text.split())
-        text_kind = classify_native_text(cleaned)
+        text_kind = classify_native_text(cleaned, extra_words=getattr(args, "marking_words", ()))   # [bong][2026-12-16] MD-010
         if text_kind == "security":
             add_text(texts=texts, seen=seen, text=cleaned, max_items=args.max_texts)
         elif text_kind == "free" and cleaned not in free_texts:
@@ -1748,17 +2143,50 @@ def join_names(names:list) -> str:
 # => 형식 · 작성 정보 · 이름 · 도면 글을 한국어 머리말과 함께 줄로 나열
 # => content_chars 는 사람이 넣은 글(도면 글 · 작성자 · 조직 · 레이어/블록 이름)만 센다.
 #    (형식 이름 'DXF' 나 판 'AutoCAD 2018' 처럼 늘 들어가는 글은 세지 않음 → 서버가 'LLM 으로 볼 만한가' 판단)
+# => [bong][2026-12-16] MD-010 : 조립 순서와 절별 몫 (FR-004, plan 결정 4)
+#      [CAD 파일] 머리말
+#      → [표시 신호]      (budget 'markings_chars' 자 · 'markings_lines' 줄까지, 등급 높은 표시부터)
+#      → [표제란 영역 글]  (budget 'titleblock_chars' 자 + 표시 신호가 남긴 몫)
+#      → 작성 정보 · 레이어 · 블록 이름 · [도면 글]  (전체 'max_chars' 에서 앞 절이 쓰고 남은 몫, 넘치면 뒤를 자름)
+#    => 앞 절이 짧으면 남은 몫이 다음 절로 넘어가 짧은 도면에서는 낭비가 없다.
+#    => budget 이 없으면(None) 글자 수 상한 없이 예전처럼 전부 (시험 · 뷰어 호환)
 # -in : file_format:str = 'dxf'
 # -in : kind:str = '2d'
 # -in : meta:dict = 형식별 작성 정보
 # -in : texts:list = 뽑은 글
+# -option : titleblock_texts:list = [bong][2026-12-16] MD-009 표제란 영역 글 (default=None → 예전 모양)
+#           => 있으면 '[표제란 영역 글]' 묶음을 머리말 다음에 두고, 나머지 글은 '[도면 글]' 로 붙인다.
+# -option : markings:dict = [bong][2026-12-16] MD-010 표시 신호 (default=None → [표시 신호] 절 없음)
+# -option : budget:dict = [bong][2026-12-16] MD-010 {'max_chars':1500, 'markings_chars':300, 'markings_lines':10,
+#                                                    'titleblock_chars':600} (default=None → 상한 없음)
+# -option : report:dict = [bong][2026-12-16] MD-010 채워 돌려받을 dict (default=None)
+#           => {'truncated': bool, 'markings_chars', 'titleblock_chars', 'rest_chars', 'markings_hidden', 'titleblock_hidden'}
 # -out: llm_text:str = 요약 글
 # -out: content_chars:int = 쓸 만한 글자 수
 #------------------------------------------------------------------
-def build_llm_text(file_format:str, kind:str, meta:dict, texts:list):
-    lines:list = []
+def build_llm_text(file_format:str, kind:str, meta:dict, texts:list, titleblock_texts:list=None,
+                   markings:dict=None, budget:dict=None, report:dict=None):
     content_chars:int = 0
+    if titleblock_texts is None:
+        titleblock_texts = []
+    if report is None:
+        report = {}
 
+    # 0) 글자 수 몫 (budget 이 없으면 0 = 상한 없음)
+    max_chars:int = 0
+    markings_chars:int = 0
+    markings_lines:int = 0
+    titleblock_chars:int = 0
+    if budget:
+        max_chars = int(budget.get("max_chars", 0) or 0)
+        markings_chars = int(budget.get("markings_chars", 0) or 0)
+        markings_lines = int(budget.get("markings_lines", 0) or 0)
+        titleblock_chars = int(budget.get("titleblock_chars", 0) or 0)
+    has_limit = max_chars > 0
+
+    #==============================================================
+    # 1) 머리말 (형식 · 종류)
+    #==============================================================
     kind_name = "2D 도면" if kind == "2d" else "3D 모델"
     format_name = file_format.upper()
     if file_format == "fcstd":
@@ -1768,11 +2196,56 @@ def build_llm_text(file_format:str, kind:str, meta:dict, texts:list):
         # [bong][2026-12-15] 상용 도면 원본은 '2D 도면' 으로 표시 (프로그램 이름에 '도면' 이 들어 있음)
         if "도면" in format_name:
             kind_name = "2D 도면"
-    lines.append(f"[CAD 파일] 형식: {format_name} {kind_name}")
+    head_lines:list = [f"[CAD 파일] 형식: {format_name} {kind_name}"]
+    used_chars = len(head_lines[0])
 
     #==============================================================
-    # 형식별 작성 정보
+    # 2) [bong][2026-12-16] MD-010 : [표시 신호] — 맨 앞 (US1, FR-004)
     #==============================================================
+    markings_section:list = []
+    if has_marking_signal(markings):
+        marking_item_lines = build_markings_lines(markings=markings)
+        section_limit = 0
+        if has_limit:
+            section_limit = min(markings_chars, max_chars - used_chars - 1) if markings_chars > 0 else max_chars - used_chars - 1
+        markings_section, used_marking_lines = fit_section(heading=MARKINGS_HEADING, lines=marking_item_lines,
+                                                           max_chars=section_limit, max_lines=markings_lines)
+        report["markings_hidden"] = len(marking_item_lines) - len(used_marking_lines)
+    markings_used = len("\n".join(markings_section))
+    if markings_section:
+        used_chars += markings_used + 1
+    report["markings_chars"] = markings_used
+
+    #==============================================================
+    # 3) [bong][2026-12-16] MD-009 : [표제란 영역 글] — 표시 신호 다음 (US0, FR-000)
+    #    [bong][2026-12-16] MD-010 : 몫 = titleblock_chars + 표시 신호가 남긴 몫, 넘친 글은 [도면 글] 로 돌려보냄
+    #==============================================================
+    titleblock_section:list = []
+    titleblock_set:set = set()
+    if titleblock_texts:
+        titleblock_item_lines:list = []
+        for text in titleblock_texts:
+            titleblock_item_lines.append(f"- {text}")
+        section_limit = 0
+        if has_limit:
+            leftover_from_markings = max(0, markings_chars - markings_used)
+            section_limit = titleblock_chars + leftover_from_markings if titleblock_chars > 0 else max_chars
+            section_limit = min(section_limit, max_chars - used_chars - 1)
+        titleblock_section, used_titleblock_lines = fit_section(heading=TITLEBLOCK_HEADING, lines=titleblock_item_lines,
+                                                                max_chars=section_limit)
+        report["titleblock_hidden"] = len(titleblock_item_lines) - len(used_titleblock_lines)
+        # 절에 들어간 글만 '[도면 글]' 에서 뺌 (못 들어간 글은 뒤에서라도 보이게)
+        for line in used_titleblock_lines:
+            titleblock_set.add(line[2:])
+    titleblock_used = len("\n".join(titleblock_section))
+    if titleblock_section:
+        used_chars += titleblock_used + 1
+    report["titleblock_chars"] = titleblock_used
+
+    #==============================================================
+    # 4) 형식별 작성 정보
+    #==============================================================
+    rest_lines:list = []
     info_pairs:list = []   # (이름, 값, 글자 수에 셀지)
     if file_format in ("dxf", "dwg"):
         info_pairs.append(("판", meta.get("version", ""), False))
@@ -1831,37 +2304,71 @@ def build_llm_text(file_format:str, kind:str, meta:dict, texts:list):
         value_text = " ".join(str(info_value).split())
         if not value_text or value_text.lower() in ("unknown", "none"):
             continue
-        lines.append(f"{info_name}: {value_text}")
+        rest_lines.append(f"{info_name}: {value_text}")
         if is_counted and has_word_char(value_text):
             content_chars += len(value_text)
 
     #==============================================================
-    # 레이어 · 블록 이름 (2D)
+    # 5) 레이어 · 블록 이름 (2D)
     #==============================================================
     layer_names = meta.get("layers", [])
     if layer_names:
         joined = join_names(layer_names)
-        lines.append(f"레이어 이름: {joined}")
+        rest_lines.append(f"레이어 이름: {joined}")
         content_chars += len(joined)
 
     block_names = meta.get("blocks", [])
     if block_names:
         joined = join_names(block_names)
-        lines.append(f"블록 이름: {joined}")
+        rest_lines.append(f"블록 이름: {joined}")
         content_chars += len(joined)
 
     #==============================================================
-    # 도면 · 모델 속 글
+    # 6) 도면 · 모델 속 글
+    #    [bong][2026-12-16] MD-009 : 표제란 묶음이 있으면 나머지 글만 '[도면 글]' 로 (같은 글을 두 번 넣지 않음)
     #==============================================================
-    if texts:
-        lines.append("[도면 · 모델 속 글]")
-        for text in texts:
-            lines.append(f"- {text}")
+    if titleblock_texts:
+        for text in titleblock_texts:
             content_chars += len(text)
+        remaining_texts:list = []
+        for text in texts:
+            if text in titleblock_set:
+                continue
+            remaining_texts.append(text)
+        if remaining_texts:
+            rest_lines.append("[도면 글]")
+            for text in remaining_texts:
+                rest_lines.append(f"- {text}")
+                if text not in titleblock_texts:
+                    content_chars += len(text)
+        else:
+            rest_lines.append("[도면 글] 없음")
+    #-------------------------------------------------------------------
+    elif texts:
+        rest_lines.append("[도면 · 모델 속 글]")
+        for text in texts:
+            rest_lines.append(f"- {text}")
+            content_chars += len(text)
+    #-------------------------------------------------------------------
     else:
-        lines.append("[도면 · 모델 속 글] 없음")
+        rest_lines.append("[도면 · 모델 속 글] 없음")
 
-    llm_text = "\n".join(lines)
+    #==============================================================
+    # 7) [bong][2026-12-16] MD-010 : 합치기 — 나머지 절은 남은 몫만큼 (넘치면 뒤를 자름)
+    #==============================================================
+    front_text = "\n".join(head_lines + markings_section + titleblock_section)
+    rest_text = "\n".join(rest_lines)
+    report["truncated"] = False
+    if has_limit:
+        rest_budget = max_chars - len(front_text) - 1   # 줄바꿈 1자
+        if rest_budget < len(rest_text):
+            report["truncated"] = True
+            rest_text = rest_text[:max(0, rest_budget)]
+    report["rest_chars"] = len(rest_text)
+
+    llm_text = front_text
+    if rest_text:
+        llm_text = front_text + "\n" + rest_text
     return llm_text, content_chars
 
 
@@ -1878,11 +2385,52 @@ def parse_args():
     parser.add_argument("--input", required=True, help="CAD 파일 경로 (.dxf .dwg .step .stp .iges .igs .stl .FCStd)")
     parser.add_argument("--out-dir", required=True, help="작업 폴더 (결과 JSON · 그림을 씀)")
     parser.add_argument("--dwg2dxf", default="/opt/homebrew/bin/dwg2dxf", help="LibreDWG 의 dwg2dxf 경로")
+    # [bong][2026-12-16] MD-008 DWG 백엔드
+    parser.add_argument("--dwg-backend", default="libredwg", choices=["libredwg", "oda", "preview", "none"],
+                        help="DWG 처리 방법 (settings CAD.DWG_BACKEND)")
+    parser.add_argument("--dwg-fallback", default="none", choices=["none", "preview"],
+                        help="주 백엔드 변환 실패 때 대체 (settings CAD.DWG_FALLBACK)")
+    parser.add_argument("--oda-converter", default="", help="ODA File Converter 실행 파일 경로 (settings CAD.ODA_CONVERTER)")
     parser.add_argument("--max-texts", type=int, default=300, help="뽑을 글 최대 개수")
     parser.add_argument("--render", type=int, default=1, help="1=미리보기 그림 만듦, 0=안 만듦")
     parser.add_argument("--dpi", type=int, default=120, help="그림 해상도 (10인치 그림 기준, 120 이면 1200px)")
     parser.add_argument("--max-faces", type=int, default=60000, help="3D 그림에 그릴 최대 삼각형 수")
+    # [bong][2026-12-16] MD-009 표제란 (settings CAD.TITLEBLOCK_*)
+    parser.add_argument("--titleblock-text-first", type=int, default=1,
+                        help="1=표제란 영역 글을 판정 글 맨 앞에 묶음, 0=예전처럼 도면 안 순서 (TITLEBLOCK_TEXT_FIRST)")
+    parser.add_argument("--titleblock-crop", default="auto", choices=["auto", "true", "false"],
+                        help="표제란 고해상도 크롭 : auto=글이 적고 잉크가 많을 때만, true=늘, false=끔 (TITLEBLOCK_CROP)")
+    parser.add_argument("--titleblock-dpi", type=int, default=300, help="크롭 해상도 (미리보기와 같은 10인치 축척 기준, TITLEBLOCK_DPI)")
+    parser.add_argument("--titleblock-max-px", type=int, default=1600, help="크롭 그림 긴 변 최대 픽셀 (TITLEBLOCK_MAX_PX)")
+    parser.add_argument("--titleblock-auto-max-texts", type=int, default=2,
+                        help="auto 에서 표제란 영역 글이 이 수 이하일 때만 크롭 (TITLEBLOCK_AUTO_MAX_TEXTS)")
+    parser.add_argument("--titleblock-auto-min-ink", type=float, default=0.02,
+                        help="auto 에서 후보 영역 잉크 비율이 이 값 이상일 때만 크롭 (TITLEBLOCK_AUTO_MIN_INK)")
+    # [bong][2026-12-16] MD-010 표시 신호 · 판정 글 몫 (정책 CAD_MARKING_* · settings LIMITS.MAX_DOC_CHARS · CAD.TEXT_BUDGET)
+    parser.add_argument("--marking-keywords", default="",
+                        help="표시 사전 JSON 파일 {keywords, negations, window} (서버가 정책에서 만들어 줌, 없으면 워커 기본 사전)")
+    parser.add_argument("--max-chars", type=int, default=0, help="판정 글 전체 최대 글자 수 (0=상한 없음, LIMITS.MAX_DOC_CHARS)")
+    parser.add_argument("--markings-chars", type=int, default=300, help="[표시 신호] 절 최대 글자 수 (TEXT_BUDGET.MARKINGS_CHARS)")
+    parser.add_argument("--markings-lines", type=int, default=10, help="[표시 신호] 절 최대 줄 수 (TEXT_BUDGET.MARKINGS_LINES)")
+    parser.add_argument("--titleblock-chars", type=int, default=600, help="[표제란 영역 글] 절 최대 글자 수 (TEXT_BUDGET.TITLEBLOCK_CHARS)")
     return parser.parse_args()
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-16] MD-010 : 표시 사전 설정을 읽는다. (서버가 준 JSON 파일, 없거나 못 읽으면 워커 기본 사전)
+# -in : config_path:str = '<작업 폴더>/marking_keywords.json' (빈 글이면 기본)
+# -out: config:dict = cad_markings.normalize_marking_config 결과
+#------------------------------------------------------------------
+def load_marking_config(config_path:str) -> dict:
+    raw_config = None
+    if config_path:
+        try:
+            with open(config_path, "r", encoding="utf-8") as config_file:
+                raw_config = json.load(config_file)
+        except Exception as e:
+            print(f"[error]load_marking_config=>표시 사전 읽기 실패, 기본 사전 사용: {e}")
+            raw_config = None
+    return normalize_marking_config(raw_config)
 
 
 #------------------------------------------------------------------
@@ -1897,6 +2445,7 @@ def main() -> int:
     result = {
         "status": "error",
         "error": "",
+        "error_code": "",   # [bong][2026-12-16] MD-008
         "format": "",
         "kind": "",
         "meta": {},
@@ -1905,8 +2454,19 @@ def main() -> int:
         "llm_text": "",
         "image_path": "",
         "render_error": "",
+        "titleblock": {},                # [bong][2026-12-16] MD-009 표제란 영역 글 · 크롭 정보
+        "titleblock_image_path": "",     # [bong][2026-12-16] MD-009 표제란 크롭 그림 (없으면 "")
+        "markings": {},                  # [bong][2026-12-16] MD-010 표시 신호
+        "llm_text_truncated": False,     # [bong][2026-12-16] MD-010 판정 글이 글자 수 상한에 잘렸는지
         "elapsed_sec": 0.0,
     }
+
+    # [bong][2026-12-16] MD-010 : 표시 사전 (상용 원본 글 고르기에도 정책 낱말을 씀)
+    marking_config = load_marking_config(config_path=args.marking_keywords)
+    marking_words:list = []
+    for keyword in marking_config["keywords"]:
+        marking_words.append(keyword["word"])
+    args.marking_words = tuple(marking_words)
 
     try:
         # 1) 형식 판별 (확장자)
@@ -1938,13 +2498,36 @@ def main() -> int:
 
         if part.get("error"):
             result["error"] = part["error"]
+            result["error_code"] = part.get("error_code", "")   # [bong][2026-12-16] MD-008 (예: UNSUPPORTED_FORMAT)
             write_result(result=result, out_dir=args.out_dir)
             return 1
 
         # 3) 요약 글
+        #    [bong][2026-12-16] MD-009 : 표제란 영역 글을 맨 앞에 (TITLEBLOCK_TEXT_FIRST 가 켜져 있을 때만)
+        titleblock = part.get("titleblock", {})
+        titleblock_texts_first:list = []
+        if titleblock.get("text_first"):
+            titleblock_texts_first = titleblock.get("texts", [])
+        #==============================================================
+        # [bong][2026-12-16] MD-010 : 표시 신호 모으기 → 판정 글 맨 앞 [표시 신호] (절별 몫 · 글자 수 상한)
+        #   => 표제란 영역 글은 TITLEBLOCK_TEXT_FIRST 와 상관없이 '표제란' 출처로 대조 (위치를 알면)
+        #==============================================================
+        markings = extract_markings(meta=part["meta"], texts=part["texts"], titleblock_texts=titleblock.get("texts", []),
+                                    config=marking_config)
+        budget = {
+            "max_chars": args.max_chars,
+            "markings_chars": args.markings_chars,
+            "markings_lines": args.markings_lines,
+            "titleblock_chars": args.titleblock_chars,
+        }
+        text_report:dict = {}
         llm_text, content_chars = build_llm_text(
             file_format=file_format, kind=kind, meta=part["meta"], texts=part["texts"],
+            titleblock_texts=titleblock_texts_first,
+            markings=markings, budget=budget, report=text_report,
         )
+        result["markings"] = markings
+        result["llm_text_truncated"] = bool(text_report.get("truncated", False))
 
         result["status"] = "success"
         result["meta"] = part["meta"]
@@ -1953,6 +2536,9 @@ def main() -> int:
         result["llm_text"] = llm_text
         result["image_path"] = part["image_path"]
         result["render_error"] = part["render_error"]
+        # [bong][2026-12-16] MD-009 : 표제란 정보 · 크롭 그림 (2D DXF · DWG 변환본만, 그 밖에는 빈 값)
+        result["titleblock"] = titleblock
+        result["titleblock_image_path"] = part.get("titleblock_image_path", "")
 
     except Exception as e:
         result["status"] = "error"
