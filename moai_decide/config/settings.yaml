@@ -99,7 +99,11 @@ AUDIO:
   PROBE_TIMEOUT_SEC: 20               # 스트림 확인(ffmpeg -i) 최대 대기 시간(초)
   MAX_AUDIO_SEC: 7200                 # 음성 단독 STT 상한(초, 120분) — 넘으면 앞부분만 듣고 partial + 검토(audio_truncated)
   SYNC_MAX_SEC: 600                   # 동기 /classify 로 바로 받을 최대 길이(초). 넘고 ASYNC.ENABLED 면 202 + /classify/async 안내
-  CHUNK_CHARS: 0                      # 판정 구간 한 개의 최대 글자 (0 = LIMITS.MAX_DOC_CHARS 와 같게)
+  # [bong][2026-12-17] 0(=1500) → 150 : 실서버 e2e 끝부분 민감 발언 10건 — 1500자 2/10 · 400자 2/10 · 250자 4/10 · 150자 10/10
+  #   => 민감 문장이 긴 공개 안내 사이에 있으면 앞뒤 문장에 묻혀 O 로 판정됨(희석). 공개 안내만 있는 녹음 14건은 150자에서도 모두 O · 자동 확정
+  #   => 대신 LLM 호출이 약 10배 (녹음 1분당 약 1초 더)
+  CHUNK_CHARS: 150                    # 판정 구간 한 개의 최대 글자 (0 = LIMITS.MAX_DOC_CHARS 와 같게)
+  SPLIT_SENTENCES: true               # [bong][2026-12-17] 받아쓰기 조각을 문장 끝(. ? !)에서 나눠 묶음 (시각은 글자 비율로 나눔)
   CHUNK_OVERLAP_SEGMENTS: 1           # 다음 구간 앞에 겹쳐 넣을 앞 구간의 전사 조각 수 (문장 맥락이 끊기지 않게)
   COMBINE_MIN_P: 0.02                 # 구간 확률 noisy-OR 에서 이 확률 미만 구간은 뺌 (구간이 많을 때 검토 폭증 방지)
   MIN_SPEECH_RATIO: 0.05              # 말하는 비율이 이보다 작으면 '말소리 없음' → O + 검토(no_speech)

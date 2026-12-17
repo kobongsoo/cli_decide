@@ -83,6 +83,58 @@ def _make_chunk(segments:list) -> dict:
     return chunk
 
 
+#==============================================================
+# [bong][2026-12-17] 받아쓰기 조각을 문장 단위로 나눔 (실서버 e2e 에서 찾은 '희석' 문제 대응)
+#   => e2e : 1,500자 구간 · 288자 창에서도 민감 발언(S)이 앞뒤 공개 안내 문장에 묻혀 O(0.998)로 판정됨.
+#      민감 문장만 주면 S(0.9998), 공개 문장 1개만 붙어도 S(0.99), 2개 붙으면 반반(0.499).
+#      그래서 구간을 문장 몇 개 크기로 잘게 만들어야 함.
+#   => Whisper 조각 하나에 여러 문장이 들어 있으므로 문장 끝(. ? ! 。)에서 자르고,
+#      문장 시각은 조각 안 글자 위치 비율로 나눠 줌 (결정 구간 시각도 더 정확해짐 — SC-003)
+#==============================================================
+SENTENCE_END_CHARS = ".?!。？！"
+
+
+#------------------------------------------------------------------
+# 조각 목록 → 문장 목록 (시각은 글자 비율로 나눔)
+# -in : transcript:list = [{"start":0, "end":10, "text":"문장1. 문장2."}, ...]
+# -out: sentences:list = [{"start":0, "end":5.0, "text":"문장1."}, {"start":5.0, "end":10, "text":"문장2."}]
+#------------------------------------------------------------------
+def split_into_sentences(transcript:list) -> list:
+    sentences:list = []
+    for segment in transcript:
+        text = _segment_text(segment)
+        if not text:
+            continue
+        start = float(segment.get("start", 0.0) or 0.0)
+        end = float(segment.get("end", start) or start)
+
+        # 1) 문장 끝 글자에서 자름 (끝 글자는 앞 문장에 붙임)
+        #    => 뒤에 공백이 오거나 글이 끝날 때만 자름 ('3.5%' · '1.5억' 같은 소수점은 자르지 않음)
+        pieces:list = []
+        current = ""
+        for char_index, character in enumerate(text):
+            current = current + character
+            is_last = char_index == len(text) - 1
+            next_is_space = (not is_last) and text[char_index + 1].isspace()
+            if character in SENTENCE_END_CHARS and (is_last or next_is_space):
+                pieces.append(current)
+                current = ""
+        if current.strip():
+            pieces.append(current)
+
+        # 2) 글자 위치 비율로 시각을 나눔
+        total_chars = len(text)
+        position = 0
+        for piece in pieces:
+            piece_start = start + (end - start) * position / total_chars
+            position = position + len(piece)
+            piece_end = start + (end - start) * position / total_chars
+            piece_text = piece.strip()
+            if piece_text:
+                sentences.append({"start": round(piece_start, 2), "end": round(piece_end, 2), "text": piece_text})
+    return sentences
+
+
 #------------------------------------------------------------------
 # 상한보다 긴 조각 하나를 글자 수로 잘라 여러 구간으로 만든다. (시각은 그 조각의 시각 그대로)
 # -in : segment:dict, max_chars:int
@@ -288,8 +340,10 @@ def classify_audio(extract_result:dict, llm_classifier, audio_settings:dict, max
     if chunk_chars <= 0:
         chunk_chars = max_chars
     overlap_segments = int(audio_settings.get("CHUNK_OVERLAP_SEGMENTS", 1))
-    chunks = build_chunks(transcript=extract_result.get("transcript") or [], max_chars=chunk_chars,
-                          overlap_segments=overlap_segments)
+    transcript = extract_result.get("transcript") or []
+    if audio_settings.get("SPLIT_SENTENCES", True):
+        transcript = split_into_sentences(transcript)   # [bong][2026-12-17] 문장 단위로 나눠 묶음 (희석 방지)
+    chunks = build_chunks(transcript=transcript, max_chars=chunk_chars, overlap_segments=overlap_segments)
 
     #==============================================================
     # 3) 구간마다 LLM 판정 (문서 판정과 같은 함수 · 같은 입력 모양 — 음성 특징 문구 없음)

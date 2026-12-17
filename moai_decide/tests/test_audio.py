@@ -35,7 +35,7 @@ from src.extractor.video_extractor import build_worker_config   # noqa: E402
 from src.loader.audio_detect import detect_audio_format, DEFAULT_AUDIO_EXTENSIONS, unsupported_audio_message   # noqa: E402
 from src.loader.container_loader import merge_container_settings, source_type_for   # noqa: E402
 from src.classifier.audio_classifier import (               # noqa: E402
-    build_chunks, classify_audio, check_no_speech, format_clock, format_range, pick_deciding_chunk,
+    build_chunks, classify_audio, check_no_speech, split_into_sentences, format_clock, format_range, pick_deciding_chunk,
 )
 from src.server.schemas import ClassifyOptions, ClassifyRequest, SourceType, Status   # noqa: E402
 from src.server.triage import (                              # noqa: E402
@@ -362,6 +362,38 @@ class AudioChunkTest(unittest.TestCase):
         self.assertEqual(build_chunks(transcript=[], max_chars=100), [])
         self.assertEqual(build_chunks(transcript=[seg(0, 1, "  ")], max_chars=100), [])
 
+    def test_split_into_sentences(self):   # [bong][2026-12-17] 문장 나누기 · 시각 글자 비율
+        sentences = split_into_sentences([seg(10, 20, "가나다라. 마바사아?"), seg(20, 22, "  "), seg(22, 30, "끝 없는 문장"),
+                                          seg(30, 40, "이용객이 3.5% 늘었습니다. 1.5억 원입니다.")])
+        texts = [sentence["text"] for sentence in sentences]
+        self.assertEqual(texts, ["가나다라.", "마바사아?", "끝 없는 문장", "이용객이 3.5% 늘었습니다.", "1.5억 원입니다."])   # 소수점은 안 자름
+        self.assertEqual(sentences[0]["start"], 10)
+        self.assertEqual(sentences[0]["end"], 14.55)       # 11글자 중 앞 5글자(공백 포함 6번째 전) → 10 + 10*5/11
+        self.assertEqual(sentences[1]["end"], 20)
+        self.assertEqual(sentences[2]["start"], 22)
+
+    def test_sensitive_sentence_not_diluted(self):   # [bong][2026-12-17] 실서버 e2e 희석 문제 재현 (가짜 LLM : 공개 문장이 섞이면 O)
+        class DilutingClassifier(RecordingFakeClassifier):
+            def classify_with_rationale(self, text:str):
+                self.texts.append(text)
+                sensitive = "직원 주민번호와 계좌번호, 집 주소와 휴대전화 번호를 지금부터 한 사람씩 차례로 불러 드리겠습니다."
+                if sensitive in text and len(sensitive) >= len(text) * 0.4:   # 민감 문장이 글의 40% 이상일 때만 S (희석 흉내)
+                    return fake_result(0.01, 0.97, 0.02), 0
+                return fake_result(*SURE_O), 0
+        segments:list = []
+        for index in range(20):
+            segments.append(seg(index * 10, index * 10 + 10, f"{index}번 강당에서 행사가 열립니다. 누구나 참여할 수 있습니다."))
+        segments.append(seg(200, 215, "직원 주민번호와 계좌번호, 집 주소와 휴대전화 번호를 지금부터 한 사람씩 차례로 불러 드리겠습니다. "
+                                      "3번 강당에서 음악회가 열립니다. 4번 강당에서 강연이 열립니다."))
+        outcome, _ = classify_audio(extract_result=worker_result(segments, duration_sec=215), llm_classifier=DilutingClassifier(),
+                                    audio_settings=merge_audio_settings({}), max_chars=1500)
+        self.assertEqual(outcome["code"], "S")
+        self.assertLessEqual(abs(outcome["deciding_chunk"]["start"] - 200), 30)
+        # 예전 방식(1500자 · 조각 그대로)이면 묻혀서 O
+        outcome_old, _ = classify_audio(extract_result=worker_result(segments, duration_sec=215), llm_classifier=DilutingClassifier(),
+                                        audio_settings=merge_audio_settings({"CHUNK_CHARS": 1500, "SPLIT_SENTENCES": False}), max_chars=1500)
+        self.assertEqual(outcome_old["code"], "O")
+
     def test_clock_format(self):
         self.assertEqual(format_clock(192.4), "03:12")
         self.assertEqual(format_clock(3725), "1:02:05")
@@ -472,7 +504,7 @@ class AudioTriageTest(unittest.TestCase):
         self.assertEqual(merged["EXTENSIONS"], [".mp3", ".wav"])
         self.assertEqual(merged["MAX_AUDIO_SEC"], 7200)
         values = audio_fingerprint_values(merge_audio_settings({}))
-        self.assertEqual(sorted(values.keys()), sorted(["CHUNK_CHARS", "CHUNK_OVERLAP_SEGMENTS", "COMBINE_MIN_P",
+        self.assertEqual(sorted(values.keys()), sorted(["CHUNK_CHARS", "CHUNK_OVERLAP_SEGMENTS", "SPLIT_SENTENCES", "COMBINE_MIN_P",
                                                        "MIN_SPEECH_RATIO", "MIN_TRANSCRIPT_CHARS", "REPEAT_COLLAPSE"]))
         self.assertEqual(merge_container_settings({})["MAX_AUDIO_SEC_TOTAL"], 3600)
 

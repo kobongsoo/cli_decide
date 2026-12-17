@@ -56,8 +56,9 @@ DEFAULT_AUDIO_SETTINGS = {
     "PROBE_TIMEOUT_SEC": 20,
     "MAX_AUDIO_SEC": 7200,
     "SYNC_MAX_SEC": 600,
-    "CHUNK_CHARS": 0,
+    "CHUNK_CHARS": 150,                # [bong][2026-12-17] 0 → 150 (e2e 희석 문제, settings.yaml 주석 참고)
     "CHUNK_OVERLAP_SEGMENTS": 1,
+    "SPLIT_SENTENCES": True,           # [bong][2026-12-17] 받아쓰기 조각을 문장 단위로 나눠 묶음 (희석 방지)
     "COMBINE_MIN_P": 0.02,
     "MIN_SPEECH_RATIO": 0.05,
     "MIN_TRANSCRIPT_CHARS": 20,
@@ -67,7 +68,7 @@ DEFAULT_AUDIO_SETTINGS = {
 
 # 판정 결과에 영향을 주는 AUDIO 값 → 정책 지문 구성 요소 'audio_settings' (MD-006, tasks T013)
 #   => 워커 시간 · 폴더처럼 결과를 바꾸지 않는 값은 넣지 않는다 (지문이 쓸데없이 바뀌어 재분류 대상이 되지 않게)
-AUDIO_FINGERPRINT_KEYS = ["CHUNK_CHARS", "CHUNK_OVERLAP_SEGMENTS", "COMBINE_MIN_P", "MIN_SPEECH_RATIO",
+AUDIO_FINGERPRINT_KEYS = ["CHUNK_CHARS", "CHUNK_OVERLAP_SEGMENTS", "SPLIT_SENTENCES", "COMBINE_MIN_P", "MIN_SPEECH_RATIO",
                           "MIN_TRANSCRIPT_CHARS", "REPEAT_COLLAPSE"]
 
 # 워커 결과 status=error 일 때 워커 error_code → 응답 오류 코드
