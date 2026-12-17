@@ -50,9 +50,15 @@ REASON_CONTAINER_PARTIAL = "container_partial"
 REASON_CONTAINER_ENCRYPTED = "container_encrypted"
 # [bong][2026-12-17] MD-016 : 매칭된 기관 세부항목의 기본 등급(DEFAULT_GRADE)이 판정 등급과 다름 (등급은 바꾸지 않음, 검토 신호만)
 REASON_AGENCY_CRITERIA_MISMATCH = "agency_criteria_mismatch"
+# [bong][2026-12-17] MD-017 : 음성 STT 상한으로 앞부분만 들음 — 뒤를 모르므로 과소 분류 위험보다 먼저 본다
+REASON_AUDIO_TRUNCATED = "audio_truncated"
+# [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧음 — 판정할 대사가 없어 O 로 두되 사람이 확인 (STT 가 놓친 민감 녹음일 수 있음)
+REASON_NO_SPEECH = "no_speech"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
+                          REASON_AUDIO_TRUNCATED,                                                    # [bong][2026-12-17] MD-017
                           REASON_ALWAYS_REVIEW, REASON_LOW_RES_PREVIEW,
+                          REASON_NO_SPEECH,                                                          # [bong][2026-12-17] MD-017
                           REASON_INFERRED_RAISE,
                           REASON_AGENCY_CRITERIA_MISMATCH,                                            # [bong][2026-12-17] MD-016
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
@@ -80,6 +86,8 @@ DEFAULT_TRIAGE_SETTINGS = {
     "DOWNGRADE_NEEDS_APPROVAL": True,
     "REVIEW_INFERRED_RAISE": True,   # [bong][2026-12-16] MD-005 : AI 추정 업무로 올라간 결과를 검토 목록에
     "REVIEW_MARKING_NOT_SUPPORTED": True,   # [bong][2026-12-16] MD-010 : CAD 표시 등급 > 최종 등급이면 검토 목록에
+    "REVIEW_NO_SPEECH": True,               # [bong][2026-12-17] MD-017 : 말소리 없음 음성(O)을 검토 목록에
+    "REVIEW_AUDIO_TRUNCATED": True,         # [bong][2026-12-17] MD-017 : STT 상한으로 잘린 음성을 검토 목록에
 }
 
 
@@ -189,8 +197,10 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #   2. 판정 등급이 ALWAYS_REVIEW_GRADES 안          → needs_review / always_review_grade
 #   2a. [bong][2026-12-16] MD-010 CAD 표시 등급 > 최종 등급 → needs_review / marking_not_supported
 #       (잠정 등급 = 표시 등급과 상향 위험 등급 중 높은 쪽)
+#   2b. [bong][2026-12-17] MD-017 음성이 STT 상한으로 잘림   → needs_review / audio_truncated (등급 · 잠정 등급은 그대로)
 #   3. 판정 S·O 인데 P(C) ≥ C_RISK_THRESHOLD        → needs_review / underclass_risk_c
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
+#   4a'. [bong][2026-12-17] MD-017 음성 말소리 없음      → needs_review / no_speech (저해상도 다음)
 #   4c. [bong][2026-12-17] MD-016 기관 세부항목 기본 등급 ≠ 최종 등급 → needs_review / agency_criteria_mismatch (등급 불변)
 #   5. 판정이 LOW_CONFIDENCE_SKIP_GRADES 밖이고
 #      최고 확률 < AUTO_CONFIRM_THRESHOLD            → needs_review / low_confidence
@@ -206,7 +216,11 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:Optional[dict]=None,
                          final_code:Optional[str]=None, inferred_raise:bool=False,
                          low_resolution:bool=False, marking_grade:Optional[str]=None,
-                         criteria_grade:Optional[str]=None) -> dict:
+                         criteria_grade:Optional[str]=None,
+                         audio_truncated:bool=False, no_speech:bool=False) -> dict:
+    # [bong][2026-12-17] MD-017 : audio_truncated · no_speech 인자 — 음성 결과의 잘림 · 말소리 없음 (음성이 아니면 늘 False)
+    #   => 잘림은 들은 부분이 낮게 나와도 뒤를 모르므로 과소 분류 위험(규칙 3 · 4)보다 먼저 본다 (plan 트리아지 규칙 위치)
+    #   => 말소리 없음은 확률이 O 1.0 이라 다른 규칙에 걸리지 않으므로 저해상도 다음에 본다
     # [bong][2026-12-17] MD-016 : criteria_grade 인자 — 매칭된 기관 세부항목의 기본 등급 (없으면 None)
     #   => 최종 등급과 다르면 규칙 4c 로 검토 (agency_criteria_mismatch). 등급 · 잠정 등급은 바꾸지 않는다 (사용자 결정 : 검토 신호만)
     #   => 과소 분류 위험(규칙 3 · 4) · 표시 등급(2a)보다 뒤 : 확률 · 표시 근거가 더 구체적이라 그쪽 사유를 먼저 보여 줌
@@ -246,6 +260,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     if marking_is_higher and settings.get("REVIEW_MARKING_NOT_SUPPORTED", True):
         return _needs_review(reason=REASON_MARKING_NOT_SUPPORTED, provisional_grade=higher_grade(provisional_grade, marking_grade))
 
+    # [bong][2026-12-17] MD-017 규칙 2b : 음성이 STT 상한으로 잘림 (TRIAGE.REVIEW_AUDIO_TRUNCATED)
+    if audio_truncated and settings.get("REVIEW_AUDIO_TRUNCATED", True):
+        return _needs_review(reason=REASON_AUDIO_TRUNCATED, provisional_grade=provisional_grade)
+
     # 규칙 3 · 4 : 과소 분류 위험
     if risk_grade is not None:
         return _needs_review(reason=risk_reason, provisional_grade=provisional_grade)
@@ -253,6 +271,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     # [bong][2026-12-16] MD-008 규칙 4a : 저해상도 미리보기 판정 → 확률이 높아도 자동 확정하지 않음 (US4 수용 4)
     if low_resolution:
         return _needs_review(reason=REASON_LOW_RES_PREVIEW, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-17] MD-017 규칙 4a' : 말소리 없음 → O 를 자동 확정하지 않음 (TRIAGE.REVIEW_NO_SPEECH)
+    if no_speech and settings.get("REVIEW_NO_SPEECH", True):
+        return _needs_review(reason=REASON_NO_SPEECH, provisional_grade=provisional_grade)
 
     # [bong][2026-12-16] MD-005 규칙 4b : AI 추정 업무로 올라감 → 사람이 확인 (과잉 분류 방향, US3 시나리오 3)
     if inferred_raise and raised_by_business and settings.get("REVIEW_INFERRED_RAISE", True):

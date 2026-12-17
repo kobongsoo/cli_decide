@@ -63,6 +63,9 @@
 #   [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 (AUDIT.ENABLED, 꺼져 있으면 503 — 코드는 src/server/audit_api.py)
 #   POST /audit/batch                   — 등록부(registry_path · csv_text · rows)를 판정과 비교해 행별 불일치 유형 (등급은 안 바꿈)
 #   GET  /audit/{audit_id}              — 점검 결과 다시 조회 · GET /audit/{audit_id}/report?format=csv|html — 리포트
+#   [bong][2026-12-17] MD-017 음성 단독 판정 (AUDIO.ENABLED)
+#   POST /classify 에 source_type=audio (또는 document · video 로 온 음성 파일 · 소리만 든 영상) → 받아쓰기 → 구간 판정
+#     => 길이가 AUDIO.SYNC_MAX_SEC 보다 길고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
 #----------------------------------------------------------------------
 
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
@@ -128,6 +131,11 @@ from src.extractor.doc_parser import close_all_parsers  # [bong][2026-12-09] 서
 from src.extractor.text_extractor import extract_text, has_sufficient_text
 # [bong][2026-12-08] Phase 3: 동영상 추출·분류 모듈 추가
 from src.extractor.video_extractor import extract_video
+# [bong][2026-12-17] MD-017 음성 단독 판정 : 형식 판별 · 워커(스트림 확인 · 받아쓰기) · 구간 판정
+from src.extractor.audio_extractor import (build_audio_worker_config, merge_audio_settings, audio_fingerprint_values,
+                                           stt_available, probe_audio, extract_audio)
+from src.classifier.audio_classifier import classify_audio, format_clock, format_range, REVIEW_HINT_NO_SPEECH
+from src.loader.audio_detect import detect_audio_format, is_audio_url_path, unsupported_audio_message
 # [bong][2026-12-15] CAD 분류 블록 (DXF · DWG · STEP · IGES · STL)
 from src.cad.cad_extractor import is_cad_path, native_cad_hint   # [bong][2026-12-15] 상용 CAD 형식 안내
 from src.cad.cad_classifier import classify_cad
@@ -146,6 +154,9 @@ from src.classifier.llm_classifier import set_cso_agency_summary
 from src.classifier.llm_classifier import LlmClassifier
 from src.classifier.vlm_classifier import VlmClassifier
 from src.classifier.video_classifier import VideoClassifier
+# [bong][2026-12-17] 동영상 VLM 직접 판정 (모자이크 + 대사 → VLM), VIDEO.JUDGE_MODE 로 고름
+from src.classifier.video_direct import (classify_video_direct, merge_video_judge_settings,
+                                         JUDGE_MODE_DIRECT, JUDGE_MODE_SCENE_TEXT, ERROR_NO_MOSAIC)
 # [bong][2026-12-09] 8082 에 C/S/O LoRA 어댑터가 붙었는지 점검
 from src.classifier.llm_selfcheck import LlmSelfCheck
 # [bong][2026-12-08] Phase 4: 결과 저장소 모듈 추가
@@ -369,6 +380,8 @@ def startup_event():
 
     # [bong][2026-12-16] MD-006 : 트리아지 문턱(기본값까지 합친 값) · LoRA 어댑터 지문
     _register_triage_component(settings=settings)
+    _register_audio_component(settings=settings)   # [bong][2026-12-17] MD-017 음성 판정 설정 지문 · 시작 로그
+    _register_video_component(settings=settings)   # [bong][2026-12-17] 동영상 판정 방식 지문 · 시작 로그
     _g_lora_label = lora_label(str((settings.get("MODELS") or {}).get("LLM_ADAPTER_PATH") or ""))
     if _g_lora_label:
         print(f"*LoRA 어댑터: {_g_lora_label}")
@@ -526,6 +539,10 @@ def classify(request:ClassifyRequest):
     redirect_response = _container_sync_redirect(request=request)
     if redirect_response is not None:
         return redirect_response
+    # [bong][2026-12-17] MD-017 : 긴 녹음도 동기로 오래 붙잡지 않고 비동기 경로를 안내 (202)
+    audio_redirect_response = _audio_sync_redirect(request=request)
+    if audio_redirect_response is not None:
+        return audio_redirect_response
     return _classify_and_save(request=request, batch_id=None)
 
 
@@ -681,6 +698,26 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
     is_cad_file_sent_as_other = source_type in (SourceType.DOCUMENT, SourceType.IMAGE) and is_cad_path(request.path)
     if is_cad_request or is_cad_file_sent_as_other:
         return _classify_cad(request, request_id, start_time)
+
+    #==============================================================
+    # [bong][2026-12-17] MD-017 음성 : source_type=audio 이거나, 문서 · 동영상으로 보냈어도 음성 파일 · 소리만 든 영상이면 음성 경로로
+    #   => 예전에는 .mp3 를 document 로 보내면 '글 추출 실패', video 로 보내면 '장면 추출 실패(1001)' 로 끝났다.
+    #   => 목록 밖 음성 형식(.vox 등)은 UNSUPPORTED_FORMAT + 지원 목록, 확장자만 음성이고 내용이 문서면 문서로 (근거에 불일치)
+    #==============================================================
+    audio_route = _detect_audio_route(request=request)
+    if audio_route is not None:
+        route_kind = audio_route["route"]
+        #-------------------------------------------------------------------
+        if route_kind == "unsupported":
+            return _error_response(request=request, request_id=request_id, start_time=start_time,
+                                   code="UNSUPPORTED_FORMAT", message=audio_route["message"])
+        #-------------------------------------------------------------------
+        elif route_kind == "document_mismatch":
+            return _classify_audio_mismatched_document(request=request, request_id=request_id, start_time=start_time,
+                                                       audio_route=audio_route)
+        #-------------------------------------------------------------------
+        elif route_kind == "audio":
+            return _classify_audio(request=request, request_id=request_id, start_time=start_time, audio_route=audio_route)
 
     #-------------------------------------------------------------------
     if source_type == SourceType.IMAGE:
@@ -1295,31 +1332,47 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
 
     처리 흐름:
       1) 동영상 추출 (워커 subprocess: yt-dlp 다운로드 + 장면 + 모자이크 + STT)
-      2) VLM(Qwen4.0)으로 각 장면 + 모자이크 설명 받기
-      3) 3단계 LLM logits 판정 (화면만 / 소리만 / 통합)
-      4) 개인정보 감지 시 등급 상향 (open → secure)
-      5) JSON 결과 반환
+      2) 판정 — [bong][2026-12-17] VIDEO.JUDGE_MODE 로 고름
+         - vlm_direct (기본) : 모자이크 그림 + 받아쓴 대사를 VLM(8085)이 RULES · IMAGE_RULES 와 함께 직접 판정
+                               (대사가 길면 구간마다 판정 → 최고 등급 · noisy-OR) — _classify_video_direct()
+         - scene_text (예전) : VLM 장면 설명글 → 8082 LLM 화면만 / 소리만 / 통합 → 가장 엄한 등급 + 개인정보 상향
+      3) JSON 결과 반환
     """
     settings = _load_settings()
+    judge_settings = merge_video_judge_settings(settings.get("VIDEO"))   # [bong][2026-12-17] 판정 방식
+    judge_mode = judge_settings["JUDGE_MODE"]
 
-    # 동영상 분류기 확인
-    if _g_video_classifier is None:
-        return _error_response(
-            request=request, request_id=request_id, start_time=start_time,
-            code="MODEL_ERROR",
-            message="동영상 분류기가 초기화되지 않았습니다.",
-            detail="VLM/LLM 서버가 켜져 있는지 확인하세요.",
-        )
+    #==============================================================
+    # [bong][2026-12-17] 판정 방식마다 필요한 분류기 확인 (오래 걸리는 추출 전에 먼저 막음)
+    #==============================================================
+    if judge_mode == JUDGE_MODE_DIRECT:
+        # VLM 직접 판정은 8082 LLM 을 쓰지 않음 → VLM 분류기만 확인
+        if _g_vlm_classifier is None:
+            return _error_response(
+                request=request, request_id=request_id, start_time=start_time,
+                code="MODEL_ERROR",
+                message="VLM 분류기가 초기화되지 않아 동영상을 판정할 수 없습니다.",
+                detail="VLM 서버(8085)가 켜져 있는지 확인하세요. (VIDEO.JUDGE_MODE=vlm_direct)",
+            )
+    else:
+        # 동영상 분류기 확인
+        if _g_video_classifier is None:
+            return _error_response(
+                request=request, request_id=request_id, start_time=start_time,
+                code="MODEL_ERROR",
+                message="동영상 분류기가 초기화되지 않았습니다.",
+                detail="VLM/LLM 서버가 켜져 있는지 확인하세요.",
+            )
 
-    # [bong][2026-12-09] 동영상의 화면만·소리만·통합 판정도 8082 LLM 을 쓰므로 같은 점검을 확인
-    #   => 오래 걸리는 추출(워커)을 하기 전에 먼저 막는다.
-    llm_allowed, llm_check_message = _check_llm_ready()
-    if not llm_allowed:
-        return _error_response(
-            request=request, request_id=request_id, start_time=start_time,
-            code="MODEL_ERROR", message="LLM 분류 서버 점검 실패로 분류하지 않았습니다.",
-            detail=llm_check_message,
-        )
+        # [bong][2026-12-09] 동영상의 화면만·소리만·통합 판정도 8082 LLM 을 쓰므로 같은 점검을 확인
+        #   => 오래 걸리는 추출(워커)을 하기 전에 먼저 막는다.
+        llm_allowed, llm_check_message = _check_llm_ready()
+        if not llm_allowed:
+            return _error_response(
+                request=request, request_id=request_id, start_time=start_time,
+                code="MODEL_ERROR", message="LLM 분류 서버 점검 실패로 분류하지 않았습니다.",
+                detail=llm_check_message,
+            )
 
     # 1) 동영상 추출 (워커 subprocess)
     #    options 에서 max_frames, max_audio_sec 를 읽어서 settings 에 반영
@@ -1368,7 +1421,14 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
             code=code, message=msg, detail=detail,
         )
 
-    # 2) VLM 장면 설명 + 3단계 LLM 판정
+    #==============================================================
+    # [bong][2026-12-17] 2-a) VLM 직접 판정 (기본) — 응답 구성까지 따로
+    #==============================================================
+    if judge_mode == JUDGE_MODE_DIRECT:
+        return _classify_video_direct(request=request, request_id=request_id, start_time=start_time,
+                                      settings=settings, judge_settings=judge_settings, extract_result=extract_result)
+
+    # 2-b) VLM 장면 설명 + 3단계 LLM 판정 (scene_text)
     try:
         classification_result = _g_video_classifier.classify_video(
             extract_result=extract_result,
@@ -1480,6 +1540,7 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
         frames_analyzed=frames_analyzed,
         audio_transcribed=audio_transcribed,
         embedding_matched_docs=0,
+        video={"judge_mode": JUDGE_MODE_SCENE_TEXT},   # [bong][2026-12-17] 어느 판정 방식이었는지
     )
 
     # 최종 응답 구성
@@ -1503,6 +1564,623 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
     # [bong][2026-12-09] 결과 저장은 _classify_and_save() 가 한 곳에서 함 (성공·실패 모두, batch_id 포함)
 
     return response
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] 동영상 VLM 직접 판정 → 응답 구성 (VIDEO.JUDGE_MODE=vlm_direct, 기본)
+#   => 모자이크 그림 + 받아쓴 대사를 VLM 이 RULES · IMAGE_RULES 와 함께 보고 첫 토큰 A/B/C 확률로 판정
+#   => 비교 실험(doc/동영상판정방식비교_평가보고서_20261217.md) : 29/30 · 1.5초 (예전 장면 설명글 방식 22/30 · 65초)
+#   => 개인정보 상향(PII_KEYWORDS)은 따로 하지 않음 — RULES 의 개인정보 규칙이 프롬프트에 들어감
+# -in : request, request_id, start_time = _classify_video 와 같음
+# -in : settings:dict = settings.yaml 전체, judge_settings:dict = merge_video_judge_settings() 결과
+# -in : extract_result:dict = 동영상 워커 결과 (성공한 것)
+# -out: response:ClassifyResponse
+#------------------------------------------------------------------
+def _classify_video_direct(request:ClassifyRequest, request_id:str, start_time:float,
+                           settings:dict, judge_settings:dict, extract_result:dict) -> ClassifyResponse:
+    #==============================================================
+    # 1) 판정 (작업 폴더는 판정이 끝나면 지움 — 모자이크는 outcome 에 base64 로 남음)
+    #==============================================================
+    try:
+        outcome, direct_error = classify_video_direct(extract_result=extract_result, vlm_classifier=_g_vlm_classifier,
+                                                      judge_settings=judge_settings)
+    except Exception as e:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="MODEL_ERROR", message=f"동영상 VLM 직접 판정 실패: {e}",
+        )
+    finally:
+        _remove_video_work_dir(extract_result=extract_result, settings=settings)
+
+    if direct_error == ERROR_NO_MOSAIC:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="EXTRACTION_ERROR", message="동영상에서 장면 모자이크를 만들지 못했습니다.",
+        )
+    if direct_error != 0:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="MODEL_ERROR", message="동영상 VLM 직접 판정 실패 (VLM 응답에 A/B/C 확률 없음 또는 서버 오류)",
+        )
+
+    #==============================================================
+    # 2) 근거 문장
+    #==============================================================
+    final_grade = outcome["label"]
+    final_code = outcome["code"]
+    final_probs = outcome["probs"]
+    final_confidence = outcome["confidence"]
+
+    transcript = extract_result.get("transcript", []) or []
+    scenes = extract_result.get("scenes", []) or []
+    video_title = (extract_result.get("video") or {}).get("title", "")
+    deciding_chunk = outcome.get("deciding_chunk")
+
+    # primary_reason : 영상 제목 + 장면 수
+    if video_title:
+        primary_reason = f"동영상 분석: {video_title}"
+    else:
+        primary_reason = f"동영상 분석 (장면 {len(scenes)}개)"
+
+    # detail : 등급 설명 + 확률 + 판정 방식 (+ 결정 구간) (+ 대사 발췌)
+    detail = build_grade_detail(grade=final_grade, probs=final_probs)
+    if outcome["has_transcript"]:
+        detail += " | 판정 방식: VLM 직접 (장면 모자이크 + 대사)"
+    else:
+        detail += " | 판정 방식: VLM 직접 (장면 모자이크만, 대사 없음)"
+    if outcome["chunk_count"] > 1 and deciding_chunk:
+        detail += f" | 대사 {outcome['chunk_count']}구간 중 {deciding_chunk['range']} 구간이 등급을 정함"
+
+    # 대사 발췌는 SECURITY.INCLUDE_EXCERPT 가 true 일 때만 (결정 구간 앞 200자)
+    include_excerpt = settings.get("SECURITY", {}).get("INCLUDE_EXCERPT", True)
+    if include_excerpt and deciding_chunk and deciding_chunk.get("text"):
+        detail += f" | 대사: {deciding_chunk['text'][:200]}"
+
+    policy_item, policy_reason = build_policy_reason(grade=final_grade)
+    detail = f"{policy_reason} | {detail}"   # 등급 근거 문장을 맨 앞에
+
+    #==============================================================
+    # 3) 세부 호수 추정 (참고용) — 모자이크 그림 + 제목 · 대사 (구간이 여럿이면 결정 구간 대사만)
+    #==============================================================
+    material_transcript = transcript
+    if outcome["chunk_count"] > 1 and deciding_chunk:
+        material_transcript = [{"text": deciding_chunk["text"]}]
+    video_material = build_video_material(video_title=video_title, mosaic_description="", scene_details=[],
+                                          transcript=material_transcript)
+    item_estimate = _run_item_estimate(grade=final_grade, text=video_material, kind="동영상",
+                                       image_b64=outcome["mosaic_b64"], mime_type=outcome["mime_type"])
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=primary_reason, detail=detail, estimate=item_estimate,
+    )
+
+    rationale = Rationale(
+        primary_reason=primary_reason,
+        detail=detail,
+        policy_item=policy_item,
+        keywords=[],
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
+        **criteria_rationale_fields(item_estimate),
+    )
+
+    #==============================================================
+    # 4) 처리 통계 · 판정 정보 (대사 글은 넣지 않음)
+    #==============================================================
+    deciding_summary = None
+    if deciding_chunk:
+        deciding_summary = {
+            "start": deciding_chunk["start"],
+            "end": deciding_chunk["end"],
+            "range": deciding_chunk["range"],
+            "code": deciding_chunk["code"],
+            "confidence": deciding_chunk["confidence"],
+        }
+    video_info = {
+        "judge_mode": JUDGE_MODE_DIRECT,
+        "scene_count": len(scenes),
+        "has_transcript": outcome["has_transcript"],
+        "transcript_chars": outcome["transcript_chars"],
+        "chunk_count": outcome["chunk_count"],
+        "deciding_chunk": deciding_summary,
+        "chunks": outcome["chunks"],
+    }
+
+    processing = ProcessingInfo(
+        extracted_text_length=outcome["transcript_chars"],
+        pages_processed=0,
+        frames_analyzed=len(scenes),
+        audio_transcribed=len(transcript) > 0,
+        embedding_matched_docs=0,
+        video=video_info,
+    )
+
+    elapsed_ms = int((time.time() - start_time) * 1000)
+    response = ClassifyResponse(
+        request_id=request_id,
+        source_type=request.source_type,
+        input_path=request.path,
+        status=Status.SUCCESS,
+        result=ClassifyResult(
+            label=final_grade,
+            code=final_code,
+            confidence=final_confidence,
+            probs=final_probs,
+            rationale=rationale,
+            processing=processing,
+        ),
+        error=None,
+        elapsed_ms=elapsed_ms,
+    )
+    return response
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-017 음성 파일 단독 판정
+#   흐름 : 경로 고르기(_detect_audio_route) → LLM 점검 → 받아쓰기(워커) → 구간 판정(audio_classifier)
+#          → 근거(결정 구간 시각 · 발췌는 INCLUDE_EXCERPT) → 세부 호수 추정(결정 구간 글) → 응답 processing.audio
+#   => 전사 원문은 응답 · DB 에 넣지 않는다 (발췌 설정을 따르는 근거 발췌만 예외, FR-012). 워커 작업 폴더는 추출기가 지운다.
+#   => 트리아지 사유 : 말소리 없음 → no_speech, STT 상한으로 잘림 → audio_truncated (_audio_review_flags)
+#######################################################################################################
+
+AUDIO_EXCERPT_CHARS = 200            # 근거 발췌 최대 글자 (동영상 대사 발췌와 같게)
+AUDIO_MISMATCH_DOC_EXT = {"PDF": ".pdf", "RTF": ".rtf", "XML": ".xml", "HTML": ".html"}   # 확장자만 음성인 문서 → 문서 파서가 알아볼 확장자
+
+
+#------------------------------------------------------------------
+# AUDIO 설정 (빠진 키는 기본값) — 확장자는 소문자 '.mp3' 모양
+# -option : settings:dict = settings.yaml 전체 (default=None → _load_settings())
+# -out: audio_settings:dict
+#------------------------------------------------------------------
+def _audio_settings(settings:Optional[dict]=None) -> dict:
+    if settings is None:
+        settings = _load_settings()
+    return merge_audio_settings(settings.get("AUDIO"))
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] 동영상 판정 방식 설정을 정책 지문 구성 요소로 등록하고 시작 로그를 남긴다.
+#   => JUDGE_MODE(vlm_direct | scene_text) · 구간 크기가 바뀌면 같은 동영상의 등급이 달라질 수 있다.
+# -in : settings:dict = settings.yaml 전체
+#------------------------------------------------------------------
+def _register_video_component(settings:dict):
+    judge_settings = merge_video_judge_settings(settings.get("VIDEO"))
+    _g_policy_registry.register_settings(name="video_settings", values=judge_settings, section="settings.yaml VIDEO")
+    print(f"*동영상 판정 방식: {judge_settings['JUDGE_MODE']} (대사 구간 {judge_settings['DIRECT_CHUNK_CHARS']}자)")
+
+
+#------------------------------------------------------------------
+# 음성 판정 설정을 정책 지문 구성 요소로 등록하고 시작 로그를 남긴다. (MD-006 · tasks T013)
+#   => 구간 크기 · 겹침 · 합치기 문턱 · 말소리 문턱 · 반복 거르기가 바뀌면 같은 녹음의 등급이 달라질 수 있다.
+# -in : settings:dict = settings.yaml 전체
+#------------------------------------------------------------------
+def _register_audio_component(settings:dict):
+    audio_settings = _audio_settings(settings)
+    if not audio_settings.get("ENABLED"):
+        print("*음성 판정: 꺼짐 (AUDIO.ENABLED=false)")
+        return
+    _g_policy_registry.register_settings(name="audio_settings", values=audio_fingerprint_values(audio_settings),
+                                         section="settings.yaml AUDIO")
+    print(f"*음성 판정: 확장자 {len(audio_settings['EXTENSIONS'])}개 · 상한 {audio_settings['MAX_AUDIO_SEC']}초 · "
+          f"동기 상한 {audio_settings['SYNC_MAX_SEC']}초")
+
+
+#------------------------------------------------------------------
+# 요청을 음성 경로로 보낼지 정한다. (FR-002 · FR-014)
+#   1) source_type=audio  → 음성 (목록 밖 확장자면 거부, 내용이 문서면 문서로)
+#   2) document · video  → 음성 파일(확장자 · 표지)이면 음성, MP4 · ASF · WebM 은 스트림 확인 뒤 영상이 없으면 음성
+#   3) URL               → audio 는 음성, document 는 경로 확장자가 음성이면 음성, video 는 지금처럼 동영상
+#   4) image · cad       → 손대지 않음
+# -in : request:ClassifyRequest
+# -out: route:dict 또는 None (None 이면 지금 경로 그대로)
+#       => {"route": "audio" | "unsupported" | "document_mismatch", "routed_from": 'document'|'video'|None,
+#           "detection": dict|None, "probe": dict|None, "message": str, "note": str}
+#------------------------------------------------------------------
+def _detect_audio_route(request:ClassifyRequest) -> Optional[dict]:
+    source_type = request.source_type
+    is_audio_request = source_type == SourceType.AUDIO
+    can_reroute = source_type in (SourceType.DOCUMENT, SourceType.VIDEO)
+    if not is_audio_request and not can_reroute:
+        return None
+
+    settings = _load_settings()
+    audio_settings = _audio_settings(settings)
+    extensions = audio_settings["EXTENSIONS"]
+
+    # 기본 경로 dict (음성으로 보낼 때)
+    route:dict = {"route": "audio", "routed_from": None, "detection": None, "probe": None, "message": "", "note": ""}
+    if not is_audio_request:
+        route["routed_from"] = source_type.value
+
+    #-------------------------------------------------------------------
+    # 0) 기능이 꺼져 있으면 : audio 요청만 거부, 나머지는 예전 경로
+    #-------------------------------------------------------------------
+    if not audio_settings.get("ENABLED"):
+        if is_audio_request:
+            return {"route": "unsupported", "message": "음성 판정이 꺼져 있습니다 (AUDIO.ENABLED=false).",
+                    "routed_from": None, "detection": None, "probe": None, "note": ""}
+        return None
+
+    path = request.path
+
+    #-------------------------------------------------------------------
+    # 1) URL : 내려받기 전이라 경로 확장자로만 (유튜브 같은 영상 사이트는 동영상 경로 그대로)
+    #-------------------------------------------------------------------
+    if is_url(path):
+        if is_audio_request:
+            return route
+        url_path = urllib.parse.urlparse(path).path
+        is_audio_link = is_audio_url_path(url_path=url_path, extensions=extensions)
+        if source_type == SourceType.DOCUMENT and is_audio_link and not is_youtube_url(path):
+            return route
+        return None
+
+    #-------------------------------------------------------------------
+    # 2) 파일이 없으면 : audio 는 음성 경로에서 '파일 없음' 오류, 나머지는 예전 경로
+    #-------------------------------------------------------------------
+    if not os.path.isfile(path):
+        if is_audio_request:
+            return route
+        return None
+
+    detection = detect_audio_format(path=path, extensions=extensions)
+    route["detection"] = detection
+    route["note"] = detection["mismatch_note"]
+
+    # 3) 목록 밖 음성 형식 (.vox 등) → 거부 + 지원 목록
+    if detection["unsupported"]:
+        route["route"] = "unsupported"
+        route["message"] = unsupported_audio_message(extension=detection["extension"], extensions=extensions)
+        return route
+
+    # 4) 확장자는 음성인데 내용이 문서 → 문서로 (audio · document 요청만)
+    is_document_content = (not detection["is_audio"]) and bool(detection["mismatch_note"])
+    if is_document_content:
+        if source_type in (SourceType.AUDIO, SourceType.DOCUMENT):
+            route["route"] = "document_mismatch"
+            return route
+        return None
+
+    #-------------------------------------------------------------------
+    # 5) 음성 표지 · 확장자
+    #-------------------------------------------------------------------
+    if detection["is_audio"]:
+        if not detection["needs_stream_check"]:
+            return route
+
+        # MP4 · ASF · WebM : 영상 스트림이 있는지 워커로 확인 (서버에는 ffmpeg 가 없음)
+        audio_cfg = build_audio_worker_config(settings)
+        probe, probe_error_code, _probe_message = probe_audio(path=path, audio_cfg=audio_cfg)
+        if probe_error_code:
+            # 확인 실패 (워커 없음 · 못 읽음) → audio 요청은 음성 경로에서 오류를 알리고, 나머지는 예전 경로
+            if is_audio_request:
+                return route
+            return None
+        route["probe"] = probe
+        has_video_stream = bool(probe.get("has_video"))
+        has_audio_stream = bool(probe.get("has_audio"))
+        if is_audio_request:
+            return route                       # 음성이라고 보냈으면 영상 스트림이 있어도 소리만 판정
+        if has_video_stream or not has_audio_stream:
+            return None                        # 영상이 있으면 지금처럼 동영상 3단계 판정 (SC-007)
+        return route                           # 소리만 든 .mp4 · .3gp · .webm · .m4a · .wma
+
+    #-------------------------------------------------------------------
+    # 6) 확장자 · 표지 모두 음성이 아님 : audio 요청이면 워커에 맡김 (ffmpeg 가 읽으면 판정, 못 읽으면 AUDIO_DECODE_FAILED)
+    #-------------------------------------------------------------------
+    if is_audio_request:
+        return route
+    return None
+
+
+#------------------------------------------------------------------
+# 동기 /classify 로 온 긴 녹음이면 202 와 비동기 경로 안내를 돌려준다. (US2 수용 4 — MD-011 SYNC_MAX_ITEMS 와 같은 방식)
+#   => ASYNC 가 꺼져 있으면 안내하지 않고 동기로 처리한다. URL 은 길이를 모르므로 동기 처리.
+# -in : request:ClassifyRequest
+# -out: response:JSONResponse(202) 또는 None
+#------------------------------------------------------------------
+def _audio_sync_redirect(request:ClassifyRequest):
+    settings = _load_settings()
+    audio_settings = _audio_settings(settings)
+    async_enabled = bool((settings.get("ASYNC") or {}).get("ENABLED"))
+    if not audio_settings.get("ENABLED") or not async_enabled:
+        return None
+    if is_url(request.path):
+        return None
+
+    # 허용되지 않은 경로면 여기서 판단하지 않음 → 원래 흐름이 PATH_NOT_ALLOWED 오류를 냄
+    path_ok, _ = validate_source_path(path=request.path, settings=settings)
+    if not path_ok or not os.path.isfile(request.path):
+        return None
+
+    audio_route = _detect_audio_route(request=request)
+    if audio_route is None or audio_route["route"] != "audio":
+        return None
+
+    # 길이 : 스트림 확인을 이미 했으면 그 값, 아니면 지금 확인
+    probe = audio_route.get("probe")
+    if not probe:
+        probe, probe_error_code, _probe_message = probe_audio(path=request.path, audio_cfg=build_audio_worker_config(settings))
+        if probe_error_code:
+            return None   # 못 읽는 파일은 동기 경로가 오류를 알림
+    duration_sec = float(probe.get("duration_sec", 0.0) or 0.0)
+    sync_max_sec = int(audio_settings.get("SYNC_MAX_SEC", 600))
+    if duration_sec <= sync_max_sec:
+        return None
+
+    content = {
+        "status": "use_async",
+        "message": f"녹음 길이가 {int(duration_sec)}초로 동기 처리 상한({sync_max_sec}초)을 넘습니다. "
+                   f"POST /classify/async 로 보내 주세요 (doc_id · callback_url 지정).",
+        "source_type": "audio",
+        "duration_sec": duration_sec,
+        "sync_max_sec": sync_max_sec,
+        "async_endpoint": "/classify/async",
+        "input_path": request.path,
+    }
+    return JSONResponse(status_code=202, content=content)
+
+
+#------------------------------------------------------------------
+# 음성 결과의 트리아지 신호를 읽는다. (음성이 아니면 둘 다 False)
+# -in : response:ClassifyResponse
+# -out: flags:dict = {"truncated": bool, "no_speech": bool}
+#------------------------------------------------------------------
+def _audio_review_flags(response:ClassifyResponse) -> dict:
+    flags:dict = {"truncated": False, "no_speech": False}
+    if response is None or response.result is None or response.result.processing is None:
+        return flags
+    audio_info = response.result.processing.audio or {}
+    flags["truncated"] = bool(audio_info.get("truncated"))
+    flags["no_speech"] = bool(audio_info.get("no_speech"))
+    return flags
+
+
+#------------------------------------------------------------------
+# 확장자만 음성이고 내용이 문서인 파일을 문서로 판정한다. (spec Edge Cases '확장자와 내용 불일치')
+#   => 문서 파서는 확장자로 형식을 고르므로, 알아볼 수 있는 문서(PDF · RTF · XML · HTML)는
+#      임시 폴더에 올바른 확장자로 복사해 판정한다 (원본은 그대로, MD-011 과 같은 방식).
+# -in : request · request_id · start_time = 원본 요청 정보
+# -in : audio_route:dict = _detect_audio_route 결과 (note = 불일치 문장)
+# -out: response:ClassifyResponse (input_path · source_type 은 원본 요청 값, 근거에 불일치 문장)
+#------------------------------------------------------------------
+def _classify_audio_mismatched_document(request:ClassifyRequest, request_id:str, start_time:float,
+                                        audio_route:dict) -> ClassifyResponse:
+    note = audio_route.get("note", "")
+    detection = audio_route.get("detection") or {}
+    document_name = detection.get("document_name", "")                 # 'PDF' 등 (audio_detect 가 표지로 알아낸 이름)
+    document_ext = AUDIO_MISMATCH_DOC_EXT.get(document_name, "")
+
+    temp_dir = ""
+    document_path = request.path
+    try:
+        if document_ext:
+            temp_root = _audio_settings().get("TMP_DIR") or tempfile.gettempdir()
+            os.makedirs(temp_root, exist_ok=True)
+            temp_dir = tempfile.mkdtemp(prefix=f"mismatch_{request_id[:8]}_", dir=temp_root)
+            document_path = os.path.join(temp_dir, "mismatch" + document_ext)
+            shutil.copyfile(request.path, document_path)
+
+        document_request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=document_path, options=request.options)
+        response = _classify_document(request=document_request, request_id=request_id, start_time=start_time)
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+    # 응답은 원본 요청 기준으로 되돌리고 불일치 문장을 붙임
+    response.input_path = request.path
+    response.source_type = request.source_type
+    if response.result is not None:
+        detail = response.result.rationale.detail or ""
+        response.result.rationale.detail = (detail + " | " + note).strip(" |")
+    elif response.error is not None:
+        response.error.detail = ((response.error.detail or "") + " | " + note).strip(" |")
+    return response
+
+
+#------------------------------------------------------------------
+# 음성 판정 근거 문장을 만든다. (primary_reason · detail)
+# -in : outcome:dict = classify_audio() 결과
+# -in : extract_result:dict = 워커 결과
+# -in : audio_route:dict = _detect_audio_route 결과
+# -in : include_excerpt:bool = SECURITY.INCLUDE_EXCERPT
+# -out: primary_reason:str, detail:str, policy_item:str
+#------------------------------------------------------------------
+def _build_audio_rationale(outcome:dict, extract_result:dict, audio_route:dict, include_excerpt:bool):
+    grade = outcome["label"]
+    policy_item, policy_reason = build_policy_reason(grade=grade)
+    duration_sec = float(extract_result.get("duration_sec", 0.0) or 0.0)
+    transcribed_sec = float(extract_result.get("transcribed_sec", 0.0) or 0.0)
+    speech_features = extract_result.get("speech_features") or {}
+    language = extract_result.get("language") or "미상"
+    deciding_chunk = outcome.get("deciding_chunk")
+
+    #-------------------------------------------------------------------
+    # 1) 주 근거 한 줄
+    #-------------------------------------------------------------------
+    if outcome.get("review_hint") == REVIEW_HINT_NO_SPEECH:
+        primary_reason = f"말소리 없음 · 판정할 대사 없음 ({outcome.get('no_speech_reason', '')}) — 사람 검토 필요"
+    elif deciding_chunk is not None:
+        primary_reason = f"{format_range(deciding_chunk['start'], deciding_chunk['end'])} 구간 대사 — {policy_reason}"
+    else:
+        primary_reason = f"음성 대사 판정 — {policy_reason}"
+
+    #-------------------------------------------------------------------
+    # 2) 상세 : 등급 근거 · 확률 · 음성 정보 · 합치기 · 잘림 · 경로 바꿈 · 불일치 · 발췌
+    #-------------------------------------------------------------------
+    detail_parts:list = [policy_reason, build_grade_detail(grade=grade, probs=outcome["probs"])]
+    detail_parts.append(f"음성 길이 {format_clock(duration_sec)} · 들은 길이 {format_clock(transcribed_sec)} · "
+                        f"언어 {language} · 말하는 비율 {speech_features.get('speech_ratio', 0.0)} · "
+                        f"판정 구간 {outcome.get('chunk_count', 0)}개")
+    if outcome.get("chunk_count", 0) > 1:
+        detail_parts.append("최종 등급은 구간 중 가장 높은 등급, 확률은 구간 확률의 noisy-OR")
+    if extract_result.get("truncated"):
+        heard_minutes = int(transcribed_sec // 60)
+        detail_parts.append(f"녹음이 길어 앞 {heard_minutes}분만 들었음 — 그 뒤 대사는 판정에 들어가지 않음 (사람 검토)")
+    if extract_result.get("repeat_dropped"):
+        detail_parts.append(f"반복 문구 {extract_result['repeat_dropped']}개를 환각으로 보고 뺌")
+    routed_from = audio_route.get("routed_from")
+    if routed_from:
+        detail_parts.append(f"source_type={routed_from} 로 왔지만 음성 파일이라 음성으로 판정함")
+    if audio_route.get("note"):
+        detail_parts.append(audio_route["note"])
+    if include_excerpt and deciding_chunk is not None and deciding_chunk.get("text"):
+        detail_parts.append(f"대사: {deciding_chunk['text'][:AUDIO_EXCERPT_CHARS]}")
+
+    detail = " | ".join(detail_parts)
+    return primary_reason, detail, policy_item
+
+
+#------------------------------------------------------------------
+# 음성 결과 processing.audio 를 만든다. (FR-009 — 전사 원문은 넣지 않음)
+# -in : outcome:dict, extract_result:dict, audio_route:dict
+# -out: audio_info:dict
+#------------------------------------------------------------------
+def _build_audio_info(outcome:dict, extract_result:dict, audio_route:dict) -> dict:
+    speech_features = extract_result.get("speech_features") or {}
+    deciding_chunk = outcome.get("deciding_chunk")
+    deciding_summary = None
+    if deciding_chunk is not None:
+        deciding_summary = {
+            "start": deciding_chunk["start"],
+            "end": deciding_chunk["end"],
+            "range": format_range(deciding_chunk["start"], deciding_chunk["end"]),
+            "code": deciding_chunk["code"],
+            "confidence": deciding_chunk["confidence"],
+        }
+    timing = extract_result.get("timing") or {}
+
+    audio_info = {
+        "format": extract_result.get("format", ""),
+        "codec": extract_result.get("codec", ""),
+        "sample_rate": extract_result.get("sample_rate", 0),
+        "duration_sec": extract_result.get("duration_sec", 0.0),
+        "transcribed_sec": extract_result.get("transcribed_sec", 0.0),
+        "truncated": bool(extract_result.get("truncated")),
+        "max_audio_sec": extract_result.get("max_audio_sec"),
+        "language": extract_result.get("language", ""),
+        "speech_ratio": speech_features.get("speech_ratio", 0.0),
+        "segment_count": len(extract_result.get("transcript") or []),
+        "repeat_dropped": extract_result.get("repeat_dropped", 0),
+        "chunk_count": outcome.get("chunk_count", 0),
+        "deciding_chunk": deciding_summary,
+        "chunks": outcome.get("chunks", []),
+        "probs_combined": outcome.get("combined"),
+        "no_speech": outcome.get("review_hint") == REVIEW_HINT_NO_SPEECH,
+        "routed_from": audio_route.get("routed_from"),
+        "stt_sec": timing.get("stt_sec", 0.0),
+    }
+    return audio_info
+
+
+#------------------------------------------------------------------
+# 음성을 C/S/O 로 분류한다. (FR-001 · FR-003 · FR-004 · FR-005 · FR-006 · FR-007 · FR-009 · FR-010)
+# -in : request:ClassifyRequest = 분류 요청 (source_type 은 원래 값 그대로 응답에 씀)
+# -in : request_id:str, start_time:float
+# -in : audio_route:dict = _detect_audio_route 결과
+# -out: response:ClassifyResponse
+#------------------------------------------------------------------
+def _classify_audio(request:ClassifyRequest, request_id:str, start_time:float, audio_route:dict) -> ClassifyResponse:
+    settings = _load_settings()
+    audio_settings = _audio_settings(settings)
+
+    # 1) LLM 분류기 · 점검 (문서 경로와 똑같이 — 오래 걸리는 받아쓰기 전에 먼저 막음, US1 수용 5)
+    if _g_classifier is None:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="MODEL_ERROR", message="LLM 분류기가 초기화되지 않았습니다. 서버 로그를 확인하세요.",
+            detail="LLM 서버(http://localhost:8082)가 켜져 있는지, cso_policy.yaml이 올바른지 확인하세요.",
+        )
+    llm_allowed, llm_check_message = _check_llm_ready()
+    if not llm_allowed:
+        return _error_response(
+            request=request, request_id=request_id, start_time=start_time,
+            code="MODEL_ERROR", message="LLM 분류 서버 점검 실패로 분류하지 않았습니다.",
+            detail=llm_check_message,
+        )
+
+    # 2) 받아쓰기 환경 (리눅스 설치형은 mlx-whisper 가 없음 → 분명히 거부, tasks T014)
+    audio_cfg = build_audio_worker_config(settings)
+    stt_ok, stt_message = stt_available(audio_cfg)
+    if not stt_ok:
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code="MODEL_ERROR", message="음성 받아쓰기 모델 없음", detail=stt_message)
+
+    # 3) 받아쓰기 (요청 옵션 max_audio_sec 가 있으면 그 값, 없으면 AUDIO.MAX_AUDIO_SEC)
+    max_audio_sec = request.options.max_audio_sec
+    if not max_audio_sec or max_audio_sec <= 0:
+        max_audio_sec = int(audio_settings.get("MAX_AUDIO_SEC", 7200))
+    extract_result, extract_error_code, extract_message = extract_audio(source=request.path, audio_cfg=audio_cfg,
+                                                                        max_audio_sec=int(max_audio_sec))
+    if extract_error_code:
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code=extract_error_code, message=extract_message,
+                               detail=audio_route.get("note", ""))
+
+    # 4) 구간 판정 (문서와 같은 LLM · 같은 입력 상한)
+    max_chars = int((settings.get("LIMITS") or {}).get("MAX_DOC_CHARS", 1500))
+    outcome, classify_error = classify_audio(extract_result=extract_result, llm_classifier=_g_classifier,
+                                             audio_settings=audio_settings, max_chars=max_chars)
+    if classify_error != 0:
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code="MODEL_ERROR", message=f"LLM 분류 실패 (code={classify_error})")
+
+    # 5) 근거 (결정 구간 시각 · 발췌는 INCLUDE_EXCERPT 일 때만)
+    include_excerpt = bool((settings.get("SECURITY") or {}).get("INCLUDE_EXCERPT", True))
+    primary_reason, detail, policy_item = _build_audio_rationale(outcome=outcome, extract_result=extract_result,
+                                                                 audio_route=audio_route, include_excerpt=include_excerpt)
+
+    # 6) 세부 호수 추정 (참고용) — 결정 구간의 글로 (FR-010)
+    deciding_chunk = outcome.get("deciding_chunk") or {}
+    item_estimate = _run_item_estimate(grade=outcome["label"], text=deciding_chunk.get("text", ""), kind="음성")
+    primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
+        primary_reason=primary_reason, detail=detail, estimate=item_estimate,
+    )
+    rationale = Rationale(
+        primary_reason=primary_reason,
+        detail=detail,
+        policy_item=policy_item,
+        keywords=outcome.get("keywords", []),
+        estimated_item=estimated_item,
+        estimated_items=estimated_items,
+        **criteria_rationale_fields(item_estimate),   # MD-016 기관 세부항목
+    )
+
+    # 7) 처리 정보 (전사 글자 수 · 음성 정보)
+    transcript = extract_result.get("transcript") or []
+    transcript_length = 0
+    for segment in transcript:
+        transcript_length = transcript_length + len(str(segment.get("text", "")))
+    processing = ProcessingInfo(
+        extracted_text_length=transcript_length,
+        pages_processed=0,
+        frames_analyzed=0,
+        audio_transcribed=len(transcript) > 0,
+        embedding_matched_docs=0,
+        audio=_build_audio_info(outcome=outcome, extract_result=extract_result, audio_route=audio_route),
+    )
+
+    # 8) 응답 (잘렸으면 partial=true — 트리아지 audio_truncated)
+    is_truncated = bool(extract_result.get("truncated"))
+    partial_value = None
+    if is_truncated:
+        partial_value = True
+    return ClassifyResponse(
+        request_id=request_id,
+        source_type=request.source_type,
+        input_path=request.path,
+        status=Status.SUCCESS,
+        result=ClassifyResult(
+            label=outcome["label"],
+            code=outcome["code"],
+            confidence=outcome["confidence"],
+            probs=outcome["probs"],
+            rationale=rationale,
+            processing=processing,
+            partial=partial_value,
+        ),
+        error=None,
+        elapsed_ms=int((time.time() - start_time) * 1000),
+    )
 
 
 #----------------------------------------------------------------------
@@ -2503,7 +3181,9 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        final_code=final_code, inferred_raise=inferred_raise,   # [bong][2026-12-16] MD-005
                                        low_resolution=_is_low_resolution_preview(response),   # [bong][2026-12-16] MD-008
                                        marking_grade=_marking_review_grade(response),          # [bong][2026-12-16] MD-010
-                                       criteria_grade=_criteria_review_grade(response))        # [bong][2026-12-17] MD-016
+                                       criteria_grade=_criteria_review_grade(response),        # [bong][2026-12-17] MD-016
+                                       audio_truncated=_audio_review_flags(response)["truncated"],   # [bong][2026-12-17] MD-017
+                                       no_speech=_audio_review_flags(response)["no_speech"])         # [bong][2026-12-17] MD-017
         review = dict(decided)
         #==============================================================
         # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
@@ -3318,6 +3998,14 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     criteria_judged = rationale is not None and rationale.agency and rationale.criteria_status in ("matched", "none")
     if criteria_judged:
         used_names.append(f"agency_criteria:{rationale.agency}")
+    # [bong][2026-12-17] MD-017 : 음성 판정 결과면 구간 크기 · 말소리 문턱 등 음성 설정 지문
+    is_audio_result = result.processing is not None and bool(result.processing.audio)
+    if is_audio_result:
+        used_names.append("audio_settings")
+    # [bong][2026-12-17] 동영상 결과면 판정 방식 지문
+    is_video_result = result.processing is not None and bool(result.processing.video)
+    if is_video_result:
+        used_names.append("video_settings")
     return used_names
 
 
@@ -3568,6 +4256,7 @@ def _marking_review_grade(response:ClassifyResponse) -> Optional[str]:
 
 ENCRYPTED_AS_VALUES = ["needs_review", "S", "error"]   # 암호 항목 처리 정책 값
 CONTAINER_LABELS = {"zip": "압축파일", "7z": "압축파일", "eml": "메일", "msg": "메일"}   # 근거 문장에 쓸 이름
+AUDIO_BUDGET_SKIP = "audio_budget"   # [bong][2026-12-17] MD-017 : 음성 받아쓰기 총 길이 예산을 다 써서 미검사한 항목 (partial)
 
 
 #------------------------------------------------------------------
@@ -3780,7 +4469,16 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
     children:list = []
     child_stats:dict = {"classified_count": 0, "dedup_count": 0, "error_count": 0, "skipped_count": 0,
                         "extracted_text_length": 0, "pages_processed": 0, "frames_analyzed": 0,
-                        "review_children": []}
+                        "review_children": [],
+                        "audio_budget_skipped": 0, "audio_transcribed": False, "audio_sec_used": 0.0}   # [bong][2026-12-17] MD-017
+
+    #==============================================================
+    # [bong][2026-12-17] MD-017 : 요청 하나의 음성 받아쓰기 총 길이 예산 (CONTAINER.MAX_AUDIO_SEC_TOTAL, 0 이하면 제한 없음)
+    #   => zip 안에 1시간 녹음이 10개면 동기 요청 하나가 수십 분을 붙잡는다. 예산을 다 쓰면 그 뒤 음성 항목은 미검사(partial).
+    #==============================================================
+    container_settings = merge_container_settings(_load_settings().get("CONTAINER"))
+    audio_budget_sec = float(container_settings.get("MAX_AUDIO_SEC_TOTAL", 0) or 0)
+    audio_item_max_sec = int(_audio_settings().get("MAX_AUDIO_SEC", 7200))
 
     # 하위 트리아지 설정 : 표본 점검은 끔 (우연히 뽑힌 하위 항목 때문에 컨테이너를 검토로 보내지 않게)
     triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
@@ -3839,7 +4537,25 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
         #-------------------------------------------------------------------
         assert is_path_inside_dir(path=entry["local_path"], base_dir=work_dir), f'child path escapes work_dir: {entry["local_path"]}'
         child_request_id = f"{request_id}#{index + 1}"
-        child_request = ClassifyRequest(source_type=entry["source_type"], path=entry["local_path"], options=child_options)
+        this_child_options = child_options
+        #-------------------------------------------------------------------
+        # [bong][2026-12-17] MD-017 : 음성 항목은 남은 예산만큼만 받아씀, 예산을 다 썼으면 미검사
+        #-------------------------------------------------------------------
+        is_audio_entry = entry["source_type"] == "audio"
+        has_audio_budget = audio_budget_sec > 0
+        if is_audio_entry and has_audio_budget:
+            remaining_sec = audio_budget_sec - child_stats["audio_sec_used"]
+            if remaining_sec < 1:
+                child["status"] = "skipped"
+                child["skipped"] = AUDIO_BUDGET_SKIP
+                child["note"] = f"요청 하나의 음성 받아쓰기 총 길이 상한({int(audio_budget_sec)}초)을 다 써서 미검사"
+                child_stats["audio_budget_skipped"] += 1
+                child_stats["skipped_count"] += 1
+                children.append(child)
+                continue
+            item_max_sec = int(min(remaining_sec, audio_item_max_sec))
+            this_child_options = child_options.model_copy(update={"max_audio_sec": item_max_sec})
+        child_request = ClassifyRequest(source_type=entry["source_type"], path=entry["local_path"], options=this_child_options)
         try:
             child_response = _classify_dispatch(request=child_request, request_id=child_request_id,
                                                 start_time=time.time(), allow_container=False)
@@ -3855,13 +4571,22 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
             child_stats["extracted_text_length"] += child_response.result.processing.extracted_text_length
             child_stats["pages_processed"] += child_response.result.processing.pages_processed
             child_stats["frames_analyzed"] += child_response.result.processing.frames_analyzed
+            # [bong][2026-12-17] MD-017 : 받아쓴 길이만큼 예산 차감 (소리만 든 영상 항목도 음성으로 판정됐으면 포함)
+            child_audio_info = child_response.result.processing.audio or {}
+            if child_audio_info:
+                child_stats["audio_sec_used"] += float(child_audio_info.get("transcribed_sec", 0.0) or 0.0)
+                if child_response.result.processing.audio_transcribed:
+                    child_stats["audio_transcribed"] = True
 
             # 하위 트리아지 (MD-003 규칙 그대로, 표본만 끔) → needs_review 면 컨테이너도 검토 (수용 시나리오 9)
+            child_audio_flags = _audio_review_flags(child_response)   # [bong][2026-12-17] MD-017 음성 잘림 · 말소리 없음
             if is_triage_on:
                 child_review = decide_review_status(code=child["code"], probs=child["probs"], request_id=child_request_id,
                                                     triage_settings=child_triage_settings,
                                                     low_resolution=_is_low_resolution_preview(child_response),
-                                                    marking_grade=_marking_review_grade(child_response))
+                                                    marking_grade=_marking_review_grade(child_response),
+                                                    audio_truncated=child_audio_flags["truncated"],   # [bong][2026-12-17] MD-017
+                                                    no_speech=child_audio_flags["no_speech"])         # [bong][2026-12-17] MD-017
                 child["review_status"] = child_review["review_status"]
                 child["review_reason"] = child_review["review_reason"]
                 child["provisional_grade"] = child_review["provisional_grade"]
@@ -3936,7 +4661,10 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         probs_list.append({"critical": 0.0, "secure": 1.0, "open": 0.0})   # 암호 항목 = 확실한 S 로 간주
 
     # 3) 볼 수 있는 항목이 하나도 없고 못 본 내용도 없으면 오류 (빈 압축 · 모두 지원 안 하는 형식)
-    has_unseen = expander.partial or encrypted_count > 0
+    # [bong][2026-12-17] MD-017 : 음성 예산으로 미검사한 항목도 '못 본 내용' (partial)
+    audio_budget_skipped = int(child_stats.get("audio_budget_skipped", 0))
+    is_partial = expander.partial or audio_budget_skipped > 0
+    has_unseen = is_partial or encrypted_count > 0
     if not probs_list and not has_unseen:
         error_texts:list = []
         for child in children:
@@ -3989,6 +4717,10 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
     skipped_total = 0
     for skipped_count in expander.skipped_counts.values():
         skipped_total += skipped_count
+    skipped_reasons = dict(expander.skipped_counts)
+    if audio_budget_skipped > 0:   # [bong][2026-12-17] MD-017
+        skipped_total += audio_budget_skipped
+        skipped_reasons[AUDIO_BUDGET_SKIP] = audio_budget_skipped
     notes:list = []
     for child in children:
         if child["note"]:
@@ -4001,12 +4733,12 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         "classified_count": child_stats["classified_count"],            # 실제로 분류기를 부른 수 (중복 제외, SC-005)
         "dedup_count": child_stats["dedup_count"],
         "skipped_count": skipped_total,                                  # 목록에 안 올린 상한 뒤 항목까지 포함
-        "skipped_reasons": dict(expander.skipped_counts),
+        "skipped_reasons": skipped_reasons,                              # [bong][2026-12-17] MD-017 : audio_budget 포함
         "encrypted_count": encrypted_count,
         "encrypted_as": encrypted_as,
         "encrypted_review": encrypted_count > 0 and encrypted_as == "needs_review",   # → container_encrypted
         "error_count": child_stats["error_count"],
-        "partial": expander.partial,
+        "partial": is_partial,                                           # [bong][2026-12-17] MD-017 : 음성 예산 미검사 포함
         "warnings": list(expander.warnings),
         "notes": notes,
         "review_children": child_stats["review_children"],
@@ -4021,7 +4753,7 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         extracted_text_length=child_stats["extracted_text_length"],
         pages_processed=child_stats["pages_processed"],
         frames_analyzed=child_stats["frames_analyzed"],
-        audio_transcribed=False,
+        audio_transcribed=bool(child_stats.get("audio_transcribed")),   # [bong][2026-12-17] MD-017 : 음성 항목을 받아썼으면 true
         embedding_matched_docs=0,
     )
 
@@ -4038,7 +4770,7 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
             rationale=rationale,
             processing=processing,
             children=children,
-            partial=expander.partial,
+            partial=is_partial,   # [bong][2026-12-17] MD-017 : 음성 예산 미검사 포함
             probs_combined=combined,
             container=container_info,
         ),

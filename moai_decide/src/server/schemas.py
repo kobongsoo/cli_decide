@@ -23,6 +23,7 @@
 #                      TextClassifyResponse · TextApiStats
 #   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 : ClassifyOptions.system_id · repository, ClassifyResponse 태그,
 #                      N2sfSystemSummary · N2sfSummaryResponse · N2sfAggregate · N2sfReportResponse
+#   [bong][2026-12-17] MD-017 음성 단독 판정 : SourceType.AUDIO, ProcessingInfo.audio, ClassifyOptions.max_audio_sec 기본 None
 #----------------------------------------------------------------------
 
 from datetime import datetime, timezone
@@ -42,6 +43,7 @@ class SourceType(str, Enum):
     IMAGE = "image"         # 이미지 (JPEG, PNG 등)
     VIDEO = "video"         # 동영상 (MP4, YouTube URL 등)
     CAD = "cad"             # [bong][2026-12-15] CAD 도면 · 모델 (DXF, DWG, STEP, IGES, STL) => 확장자가 CAD 면 document · image 로 보내도 CAD 로 처리
+    AUDIO = "audio"         # [bong][2026-12-17] MD-017 음성 (mp3 · wav · m4a …) => 음성 파일 · 소리만 든 영상은 document · video 로 보내도 음성으로 처리
 
 
 #------------------------------------------------------------------
@@ -80,7 +82,10 @@ class ClassifyOptions(BaseModel):
     """분류 요청 시 선택 옵션"""
     max_pages:int = Field(default=20, description="문서 최대 처리 페이지 수")
     max_frames:int = Field(default=12, description="동영상 최대 장면 수")
-    max_audio_sec:int = Field(default=1200, description="음성 최대 전사 시간(초)")
+    # [bong][2026-12-17] MD-017 : 기본값 1200 → None (종류별 기본 상한을 쓰게)
+    #   => 예전에는 요청마다 1200 이 들어가 음성 단독(120분 상한)도 20분에서 잘렸다.
+    #   => None 이면 동영상은 LIMITS.MAX_AUDIO_SEC(1200), 음성은 AUDIO.MAX_AUDIO_SEC(7200)
+    max_audio_sec:Optional[int] = Field(default=None, description="음성 최대 전사 시간(초). 비우면 동영상 LIMITS.MAX_AUDIO_SEC · 음성 AUDIO.MAX_AUDIO_SEC")
     # [bong][2026-12-09] 아직 구현되지 않았음을 설명에 밝힘 (M1) => 예전 설명만 보면 켜면 동작하는 것처럼 보였다.
     use_embedding:bool = Field(default=False, description="(미구현 — 값을 줘도 무시됨) 임베딩 기반 유사 문서 검색 활성화 여부")
     # [bong][2026-12-16] MD-004 택소노미 : 이름을 주면 C/S/O 와 함께 그 분류체계의 dc_id 판정 (문서 · CAD)
@@ -103,7 +108,7 @@ class ClassifyOptions(BaseModel):
 #----------------------------------------------------------------------
 class ClassifyRequest(BaseModel):
     """POST /classify 요청 본문"""
-    source_type:SourceType = Field(description="입력 유형 (document/image/video/cad)")  # [bong][2026-12-15] cad 추가
+    source_type:SourceType = Field(description="입력 유형 (document/image/video/cad/audio)")  # [bong][2026-12-15] cad 추가 · [bong][2026-12-17] MD-017 audio 추가
     path:str = Field(description="로컬 파일 경로 또는 HTTP/HTTPS URL")
     options:ClassifyOptions = Field(default_factory=ClassifyOptions, description="선택 옵션")
 
@@ -149,6 +154,10 @@ class ProcessingInfo(BaseModel):
     engine_version:Optional[str] = Field(default=None, description="판정 엔진 판 'moai_decide 0.2.0'")
     # [bong][2026-12-16] MD-008 : CAD 결과만 — DWG 를 어떻게 읽었는지 (dwg_source = dxf_libredwg | dxf_oda | embedded_preview)
     cad:Optional[dict] = Field(default=None, description="CAD 정보 {format, kind, dwg_backend, dwg_source, preview_px, preview_format, fallback_reason, titleblock_text_count, titleblock_crop, titleblock_crop_reason | titleblock_crop_skipped, titleblock_region, titleblock_ink_ratio, titleblock_reading, markings{marking_grade, review_grade, layers_flagged, xrefs, attr_tags_flagged, keywords_found, negated, step_security}, llm_text_truncated}")   # [bong][2026-12-16] MD-009 표제란 필드 추가 · MD-010 표시 신호
+    # [bong][2026-12-17] MD-017 : 음성 결과만 — 길이 · 들은 길이 · 언어 · 말하는 비율 · 구간 수 · 결정 구간 (FR-009). 전사 원문은 넣지 않음
+    audio:Optional[dict] = Field(default=None, description="음성 정보 {format, codec, sample_rate, duration_sec, transcribed_sec, truncated, language, speech_ratio, segment_count, repeat_dropped, chunk_count, deciding_chunk{start, end, range, code, confidence}, chunks[{start, end, code, probs}], no_speech, routed_from, stt_sec}")
+    # [bong][2026-12-17] 동영상 결과만 — 판정 방식(vlm_direct | scene_text) · 대사 구간 (대사 글은 넣지 않음)
+    video:Optional[dict] = Field(default=None, description="동영상 판정 정보 {judge_mode, scene_count, has_transcript, transcript_chars, chunk_count, deciding_chunk{start, end, range, code, confidence}, chunks[{start, end, code, label, probs, confidence}]}")
 
 
 #------------------------------------------------------------------
@@ -277,7 +286,7 @@ class BatchClassifyResponse(BaseModel):
 class AsyncClassifyRequest(BaseModel):
     """POST /classify/async 요청 본문"""
     doc_id:str = Field(min_length=1, max_length=200, description="문서중앙화의 문서 고유 ID (예: 'DOC-123'). 같은 doc_id + 같은 파일이면 기존 작업을 돌려줌")
-    source_type:SourceType = Field(description="입력 유형 (document/image/video/cad)")
+    source_type:SourceType = Field(description="입력 유형 (document/image/video/cad/audio)")   # [bong][2026-12-17] MD-017 audio 추가
     path:str = Field(description="로컬 파일 경로 또는 HTTP/HTTPS URL")
     options:ClassifyOptions = Field(default_factory=ClassifyOptions, description="선택 옵션 (/classify 와 같음)")
     callback_url:Optional[str] = Field(default=None, description="분류가 끝나면 결과를 POST 할 주소 (ASYNC.CALLBACK_ALLOW_HOSTS 의 호스트만)")

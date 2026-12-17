@@ -226,13 +226,16 @@ class ServerFlowTest(unittest.TestCase):
 
         saved_extract = app_module.extract_video
         saved_video = app_module._g_video_classifier
+        saved_vlm = app_module._g_vlm_classifier
         app_module.extract_video = fake_extract
         app_module._g_video_classifier = object()   # 추출 단계까지 가도록 자리만 채움
+        app_module._g_vlm_classifier = object()   # [bong][2026-12-17] 기본 판정 방식(vlm_direct)은 VLM 분류기를 먼저 확인
         try:
             app_module.classify(self._request(os.path.join(self.work_dir, "x.mp4"), source_type="video", max_frames=3))
         finally:
             app_module.extract_video = saved_extract
             app_module._g_video_classifier = saved_video
+            app_module._g_vlm_classifier = saved_vlm
         self.assertEqual(captured["settings"]["VIDEO"]["MAX_FRAMES"], 3)
 
 

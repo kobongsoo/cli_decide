@@ -40,6 +40,8 @@ from typing import Optional
 
 # [bong][2026-12-16] 보안 검사 공통 함수 (작업 폴더 안 경로인지 · 압축 항목 이름이 안전한지)
 from src.server.security import is_path_inside_dir, is_safe_archive_member
+# [bong][2026-12-17] MD-017 : 음성 항목 확장자 기본 목록
+from src.loader.audio_detect import DEFAULT_AUDIO_EXTENSIONS
 
 # 선택 패키지 : 없으면 그 형식만 '지원 안 함'
 # [bong][2026-12-16] Outlook .msg : extract-msg(GPL) → 자체 모듈(olefile 기반). olefile 이 없으면 msg 만 '지원 안 함'
@@ -87,6 +89,9 @@ MIMETYPE_TO_EXTENSION = {
 # 항목 확장자 → 하위 분류 source_type (CAD 는 document 로 보내면 _classify_dispatch 가 CAD 블록으로 보냄)
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff"]
 VIDEO_EXTENSIONS = [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"]
+# [bong][2026-12-17] MD-017 : 음성 항목 확장자 (settings AUDIO.EXTENSIONS 기본값과 같게 — audio_detect.DEFAULT_AUDIO_EXTENSIONS)
+#   => 예전에는 메일에 붙은 .wav 음성 사서함 파일이 document 로 가서 문서 파서가 실패하고 겉 결과가 partial 이 됐다.
+AUDIO_EXTENSIONS = list(DEFAULT_AUDIO_EXTENSIONS)
 
 # 항목을 건너뛴 이유 (children[].skipped)
 SKIP_DEPTH = "depth_limit"            # 깊이 상한으로 미검사
@@ -115,6 +120,7 @@ DEFAULT_CONTAINER_SETTINGS = {
     "ENCRYPTED_AS": "needs_review", # 암호 항목 처리 : needs_review | S | error
     "INLINE_IMAGE_MIN_KB": 20,      # 메일 인라인 이미지가 이 크기 미만이면 건너뜀 (서명 로고)
     "COMBINE_MIN_P": 0.02,          # noisy-OR 합치기에서 이 확률 미만 항목은 뺌 (항목이 많을 때 검토 폭증 방지)
+    "MAX_AUDIO_SEC_TOTAL": 3600,    # [bong][2026-12-17] MD-017 : 요청 하나에서 받아쓸 음성 총 길이(초). 다 쓰면 그 뒤 음성 항목은 미검사(partial)
     "DOCUMENT_ZIP_MARKERS": ["[Content_Types].xml", "mimetype", "Document.xml", "3D/3dmodel.model"],
     "TMP_DIR": "/tmp/moai_decide/container",
     "KEEP_WORK_DIR": False,         # true 면 처리 뒤 작업 폴더를 남김 (문제 조사용)
@@ -144,8 +150,9 @@ def merge_container_settings(container_settings:Optional[dict]) -> dict:
 #------------------------------------------------------------------
 # 항목 이름의 확장자로 하위 분류 source_type 을 정한다.
 # -in : name:str = 'photo.JPG'
-# -out: source_type:str = 'image' | 'video' | 'document'
+# -out: source_type:str = 'image' | 'video' | 'audio' | 'document'
 #       => CAD(dxf · dwg …)는 document 로 보내면 _classify_dispatch 가 CAD 블록으로 보낸다.
+#       => [bong][2026-12-17] MD-017 : 음성 확장자는 'audio' (소리만 든 .mp4 는 'video' 로 보내면 _classify_dispatch 가 스트림 확인 뒤 음성으로)
 #------------------------------------------------------------------
 def source_type_for(name:str) -> str:
     extension = os.path.splitext(name or "")[1].lower()
@@ -153,6 +160,8 @@ def source_type_for(name:str) -> str:
         return "image"
     if extension in VIDEO_EXTENSIONS:
         return "video"
+    if extension in AUDIO_EXTENSIONS:   # [bong][2026-12-17] MD-017
+        return "audio"
     return "document"
 
 

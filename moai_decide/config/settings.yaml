@@ -77,6 +77,35 @@ VIDEO:
   NO_SPEECH_THRESHOLD: 0.6                   # STT '말 아님' 임계값 (높을수록 잘 버림)
   WORKER_TIMEOUT_SEC: 600                    # 워커 subprocess 최대 대기 시간(초)
   KEEP_WORK_DIR: false                       # [bong][2026-12-09] true 면 분류 후에도 작업 폴더(장면 이미지 등)를 남김 (디버깅용)
+  # [bong][2026-12-17] 판정 방식 (doc/동영상판정방식비교_평가보고서_20261217.md — 직접 29/30 · 1.5초, 장면 설명글 22/30 · 65초)
+  #   vlm_direct : 장면 모자이크 + 받아쓴 대사를 VLM(8085)이 RULES · IMAGE_RULES 와 함께 직접 판정 (8082 LLM 안 씀)
+  #   scene_text : 예전 방식 — VLM 장면 설명글 → 8082 LLM 화면만 · 소리만 · 통합 → 가장 엄한 등급 + 개인정보 상향
+  JUDGE_MODE: "vlm_direct"
+  DIRECT_CHUNK_CHARS: 4000                   # vlm_direct : 대사가 이보다 길면 구간으로 나눠 구간마다 판정 (최고 등급 · noisy-OR)
+  DIRECT_COMBINE_MIN_P: 0.0                  # vlm_direct : 구간 확률 합칠 때 이보다 작은 값은 버림 (0 = 모두 씀)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-17] MD-017 음성 파일 단독 판정 (src/worker/audio_worker.py · src/classifier/audio_classifier.py)
+#   => 음성을 받아쓰고(STT) 전사를 구간으로 묶어 문서와 같은 LLM 8082 로 모두 판정 → 최고 등급 · noisy-OR 확률
+#   => 워커 파이썬 · STT 모델 · 언어 · '말 아님' 임계값은 위 VIDEO 절 값을 같이 씀
+#   => 리눅스 설치형은 받아쓰기 모델(mlx-whisper)이 없어 음성 요청을 MODEL_ERROR 로 거부함
+#----------------------------------------------------------------------
+AUDIO:
+  ENABLED: true                       # false 면 음성 판정을 하지 않음 (source_type=audio 는 UNSUPPORTED_FORMAT, 다른 종류로 온 음성은 예전 경로)
+  EXTENSIONS: [".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".amr", ".gsm"]   # spec '지원 형식' 1) — 대문자도 같게 봄
+  WORKER_SCRIPT: "src/worker/audio_worker.py"   # 서버 루트 기준 상대 경로
+  TMP_DIR: "/tmp/moai_decide_audio"   # 요청별 작업 폴더를 만들 곳 (전사 JSON 이 들어가므로 처리 뒤 반드시 지움)
+  WORKER_TIMEOUT_SEC: 3600            # 받아쓰기 워커 최대 대기 시간(초) — 120분 녹음 STT 를 담을 만큼
+  PROBE_TIMEOUT_SEC: 20               # 스트림 확인(ffmpeg -i) 최대 대기 시간(초)
+  MAX_AUDIO_SEC: 7200                 # 음성 단독 STT 상한(초, 120분) — 넘으면 앞부분만 듣고 partial + 검토(audio_truncated)
+  SYNC_MAX_SEC: 600                   # 동기 /classify 로 바로 받을 최대 길이(초). 넘고 ASYNC.ENABLED 면 202 + /classify/async 안내
+  CHUNK_CHARS: 0                      # 판정 구간 한 개의 최대 글자 (0 = LIMITS.MAX_DOC_CHARS 와 같게)
+  CHUNK_OVERLAP_SEGMENTS: 1           # 다음 구간 앞에 겹쳐 넣을 앞 구간의 전사 조각 수 (문장 맥락이 끊기지 않게)
+  COMBINE_MIN_P: 0.02                 # 구간 확률 noisy-OR 에서 이 확률 미만 구간은 뺌 (구간이 많을 때 검토 폭증 방지)
+  MIN_SPEECH_RATIO: 0.05              # 말하는 비율이 이보다 작으면 '말소리 없음' → O + 검토(no_speech)
+  MIN_TRANSCRIPT_CHARS: 20            # 전사 글자(띄어쓰기 뺌)가 이보다 적으면 '말소리 없음' → O + 검토(no_speech)
+  REPEAT_COLLAPSE: 3                  # 같은 문구가 이 횟수 이상 연속이면 1번만 남김 (Whisper 반복 환각 거르기, 0=끔)
+  KEEP_WORK_DIR: false                # true 면 처리 뒤 작업 폴더를 남김 (문제 조사용 — 전사 원문이 남으니 운영에서는 false)
 
 DOCPARSER:
   # [bong][2026-12-08] 볼륨 이름이 중국어(数据)로 잘못 적혀 있던 것 수정 => /Volumes/데이터
@@ -234,6 +263,8 @@ TRIAGE:
   DOWNGRADE_NEEDS_APPROVAL: true      # true 면 하향 변경은 승인자 /approve 뒤에 반영 (상향은 바로)
   REVIEW_INFERRED_RAISE: true          # [bong][2026-12-16] MD-005 : AI 추정 업무로 최종 등급이 올라간 결과를 검토 목록에 (inferred_business_raise)
   REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
+  REVIEW_NO_SPEECH: true               # [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧은 음성(O)을 검토 목록에 (no_speech)
+  REVIEW_AUDIO_TRUNCATED: true         # [bong][2026-12-17] MD-017 : STT 상한으로 앞부분만 들은 음성을 검토 목록에 (audio_truncated)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-16] MD-004 택소노미(고객 분류체계) 자동 분류 PoC
@@ -294,6 +325,7 @@ CONTAINER:
   ENCRYPTED_AS: "needs_review"        # 암호 항목 : needs_review(기본, container_encrypted 검토) | S(S 로 간주) | error(요청 오류)
   INLINE_IMAGE_MIN_KB: 20             # 메일 본문 인라인 이미지가 이 크기(KB) 미만이면 건너뜀 (서명 로고 · 아이콘)
   COMBINE_MIN_P: 0.02                 # 겉 확률 noisy-OR 에서 이 확률 미만 항목은 뺌 (항목이 많을 때 검토 폭증 방지)
+  MAX_AUDIO_SEC_TOTAL: 3600           # [bong][2026-12-17] MD-017 : 요청 하나에서 받아쓸 음성 총 길이(초). 다 쓰면 그 뒤 음성 항목은 미검사(partial)
   DOCUMENT_ZIP_MARKERS:               # zip 맨 위에 이 이름이 있으면 문서 (컨테이너 아님)
     - "[Content_Types].xml"           # OOXML : docx · xlsx · pptx
     - "mimetype"                      # ODF · hwpx · epub
