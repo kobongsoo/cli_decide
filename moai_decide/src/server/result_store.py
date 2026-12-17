@@ -9,6 +9,7 @@
 #   - 요청 ID로 결과 조회
 #   - 전체 결과 목록 조회 (페이지네이션)
 #   - 통계 조회 (등급별 건수, 평균 처리 시간)
+#   - [bong][2026-12-17] MD-015 정보시스템 · 저장소 태그 저장, 시스템별 등급 집계용 묶음 수 (get_system_group_counts)
 #----------------------------------------------------------------------
 # 사용 예시:
 #   from src.server.result_store import ResultStore
@@ -101,6 +102,10 @@ ADDED_COLUMNS = [
     ("options_json", "TEXT"),
     # [bong][2026-12-16] MD-011 컨테이너(압축 · 메일) 결과 {children, partial, probs_combined, container} — 컨테이너만, 그 밖은 NULL
     ("container_json", "TEXT"),
+    # [bong][2026-12-17] MD-015 정보시스템 · 저장소 태그 (요청 options.system_id · repository, 없으면 NULL)
+    #   => options_json 에도 남지만 GROUP BY · 인덱스를 쓰려고 전용 컬럼에 따로 저장 (plan Phase 0)
+    ("system_id", "TEXT"),
+    ("repository", "TEXT"),
 ]
 # [bong][2026-12-16] MD-006 등급 변경 원인
 CAUSE_POLICY_CHANGE = "policy_change"     # 판정 구성 요소(정책 · 문턱 · 매핑 · 택소노미) 지문이 직전과 다름
@@ -117,6 +122,7 @@ ADDED_INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_content_sha256 ON classify_results(content_sha256)",   # [bong][2026-12-16] 해시로 라벨 다시 찾기
     "CREATE INDEX IF NOT EXISTS idx_review_status ON classify_results(review_status)",     # [bong][2026-12-16] 검토 대기 목록
     "CREATE INDEX IF NOT EXISTS idx_input_path ON classify_results(input_path)",           # [bong][2026-12-16] MD-006 doc_id 없는 결과의 직전 결과 찾기
+    "CREATE INDEX IF NOT EXISTS idx_system_id ON classify_results(system_id)",             # [bong][2026-12-17] MD-015 시스템별 집계
 ]
 
 # [bong][2026-12-16] MD-006 : 등급 변경 이력 (같은 문서의 최종 등급이 바뀔 때마다, FR-004)
@@ -426,6 +432,14 @@ class ResultStore:
             if options is not None:
                 options_json = json.dumps(options, ensure_ascii=False, sort_keys=True)
 
+            # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 전용 컬럼으로 (없으면 NULL)
+            #   => 재분류(MD-006)는 저장된 options 를 그대로 다시 보내므로 태그가 저절로 이어진다 (FR-003)
+            system_id_value = None
+            repository_value = None
+            if options is not None:
+                system_id_value = options.get("system_id")
+                repository_value = options.get("repository")
+
             # [bong][2026-12-16] MD-005 : 업무 기본등급 칸은 응답 result 에서 읽음
             #   => 트리아지가 꺼져 review 가 없어도 최종 등급(final_grade)은 저장
             final_grade_value = review.get("final_grade")
@@ -453,9 +467,11 @@ class ResultStore:
                 content_sha256, policy_version, engine_version,
                 review_status, review_reason, provisional_grade, final_grade, manual_override, reviewer, reviewed_at,
                 taxonomy_json, grade_source, business_default, business_key_json, business_inferred_candidate_json,
-                policy_components_json, models_json, policy_loaded_at, options_json, container_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                policy_components_json, models_json, policy_loaded_at, options_json, container_json,
+                system_id, repository
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
+            # [bong][2026-12-17] MD-015 : system_id · repository 컬럼 추가 (자리표시자 37 → 39개)
 
             cursor.execute(insert_sql, (
                 request_id, batch_id, source_type, input_path, status,
@@ -467,6 +483,7 @@ class ResultStore:
                 taxonomy_json, grade_source_value, business_default_value, business_key_json, business_candidate_json,
                 policy_components_json, models_json, policy_loaded_at, options_json,
                 container_json,   # [bong][2026-12-16] MD-011
+                system_id_value, repository_value,   # [bong][2026-12-17] MD-015
             ))
 
             last_id = cursor.lastrowid
@@ -1071,6 +1088,51 @@ class ResultStore:
         return rows
 
     #######################################################################################################
+    # get_latest_by_doc_ids — 문서 ID 목록의 문서마다 가장 최근 결과 하나 (GET /grades)
+    # [bong][2026-12-17] 새로 추가 (MD-007 등급 조회)
+    # => 읽기만 한다. idx_doc_id 를 쓰고, 문서마다 MAX(id) = 가장 나중에 저장한 결과 (list_latest_results 와 같은 기준)
+    # => SQL 값은 모두 ? 바인딩 (자리표시자 개수만 ID 수에 맞춰 만듦 — 값은 문자열에 넣지 않음)
+    # -in : doc_ids:list = ['DOC-1', 'DOC-2']
+    # -option : success_only:bool = True 면 성공한 결과 중 최신 (최신이 실패일 때 직전 성공 찾기용, default=False)
+    # -out: rows:dict = {doc_id: {doc_id, request_id, status, code, final_grade, provisional_grade, manual_override,
+    #                             review_status, grade_source, confidence, policy_version, created_at, error_code}}
+    #                   => 결과가 없는 doc_id 는 키가 없음
+    #######################################################################################################
+    def get_latest_by_doc_ids(self, doc_ids:list, success_only:bool = False) -> dict:
+        assert doc_ids is not None, f'doc_ids is empty'
+        rows:dict = {}
+        if len(doc_ids) == 0:
+            return rows
+
+        # 한 번에 넣는 자리표시자 수 (SQLite 변수 개수 한도보다 충분히 작게, 넘으면 나눠서 조회)
+        CHUNK_SIZE = 500
+        select_columns = ("doc_id, request_id, status, code, final_grade, provisional_grade, manual_override, "
+                          "review_status, grade_source, confidence, policy_version, created_at, error_code")
+        # 성공만 볼 때는 안쪽 MAX(id) 를 성공 행에서만 고름
+        status_filter_sql = ""
+        if success_only:
+            status_filter_sql = " AND status = 'success'"
+
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for start_index in range(0, len(doc_ids), CHUNK_SIZE):
+                chunk_ids = doc_ids[start_index:start_index + CHUNK_SIZE]
+                placeholders = ",".join(["?"] * len(chunk_ids))   # '?,?,?' (값이 아니라 자리표시자만)
+                select_sql = (
+                    f"SELECT {select_columns} FROM classify_results WHERE id IN ("
+                    f" SELECT MAX(id) FROM classify_results WHERE doc_id IN ({placeholders}){status_filter_sql}"
+                    " GROUP BY doc_id)"
+                )
+                for db_row in conn.execute(select_sql, chunk_ids).fetchall():
+                    row = dict(db_row)
+                    rows[row["doc_id"]] = row
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_latest_by_doc_ids=>{e}")
+        return rows
+
+    #######################################################################################################
     # 재분류 배치 저장 · 조회 (MD-006 US2)
     # [bong][2026-12-16] 새로 추가
     #######################################################################################################
@@ -1216,6 +1278,88 @@ class ResultStore:
             if len(report["items"]) < limit:
                 report["items"].append(history)
         return report
+
+    #######################################################################################################
+    # get_system_group_counts — 정보시스템별 등급 집계용 '묶음 수' (GET /reports/n2sf, MD-015 US2)
+    # [bong][2026-12-17] 새로 추가
+    # => 1) 기간 · 입력 유형으로 거른 결과 중 문서 키(doc_id, 없으면 'path:'+입력 경로)마다 가장 큰 id = 문서 단위 최신 결과
+    #       (list_latest_results 와 같은 기준. 같은 문서가 여러 시스템에 있으면 가장 최근 결과의 태그 하나만 — 사용자 결정 1)
+    #    2) 그 최신 결과를 시스템 · 저장소로 거른 뒤, 등급 계산에 필요한 칸 조합마다 건수만 센다 (GROUP BY)
+    #    => 행 수가 수십만이어도 돌려주는 줄은 '칸 조합' 수만큼이라 작다. 등급 계산(잠정 등급 비교 등)은 report_n2sf.py 가 함
+    # => SQL 값은 모두 ? 바인딩 (자리표시자 개수만 입력 유형 수에 맞춰 만듦)
+    # -option : system_id:str = 'HR-01' 이면 그 시스템만 (default=None 전부)
+    # -option : unassigned_only:bool = True 면 태그 없는 결과만 ('(미지정)' 묶음, default=False)
+    # -option : repository:str = 'nas1' 이면 그 저장소만 (default=None)
+    # -option : since · until:str = 'YYYY-MM-DD' 또는 ISO 시각, 결과를 만든 시각(created_at) 기준 (until 이 날짜만이면 그날 끝까지)
+    # -option : exclude_source_types:list = ['text'] — 집계에서 뺄 입력 유형 (default=None 빼지 않음)
+    # -out: rows:list = [{system_id, repository, status, review_status, code, final_grade, provisional_grade,
+    #                     key_weak(0|1), policy_version, doc_count}]   (오류면 [])
+    #######################################################################################################
+    def get_system_group_counts(self, system_id:Optional[str] = None, unassigned_only:bool = False,
+                                repository:Optional[str] = None, since:str = "", until:str = "",
+                                exclude_source_types:Optional[list] = None) -> list:
+        rows:list = []
+
+        #==============================================================
+        # 1) 안쪽 조건 (최신 결과를 고르기 전에 거름) : 기간 · 입력 유형
+        #==============================================================
+        inner_parts:list = []
+        inner_values:list = []
+        if since:
+            inner_parts.append("created_at >= ?")
+            inner_values.append(since)
+        if until:
+            until_value = until
+            if len(until_value) == 10:
+                until_value = until_value + "T99"   # 날짜만 주면 그날 모든 시각 포함 ('T99' 는 어떤 시각 글자보다 큼, get_change_report 와 같음)
+            inner_parts.append("created_at <= ?")
+            inner_values.append(until_value)
+        if exclude_source_types:
+            placeholders = ",".join(["?"] * len(exclude_source_types))   # '?,?' (값이 아니라 자리표시자만)
+            inner_parts.append(f"source_type NOT IN ({placeholders})")
+            for source_type in exclude_source_types:
+                inner_values.append(source_type)
+        inner_where_sql = ""
+        if inner_parts:
+            inner_where_sql = "WHERE " + " AND ".join(inner_parts)
+
+        #==============================================================
+        # 2) 바깥 조건 (최신 결과에 붙은 태그로 거름) : 시스템 · 저장소
+        #==============================================================
+        outer_parts:list = []
+        outer_values:list = []
+        if unassigned_only:
+            outer_parts.append("system_id IS NULL")
+        elif system_id:
+            outer_parts.append("system_id = ?")
+            outer_values.append(system_id)
+        if repository:
+            outer_parts.append("repository = ?")
+            outer_values.append(repository)
+        outer_where_sql = ""
+        for outer_part in outer_parts:
+            outer_where_sql = outer_where_sql + " AND " + outer_part
+
+        #==============================================================
+        # 3) 문서 단위 최신 결과 → 칸 조합마다 건수
+        #==============================================================
+        select_sql = (
+            "SELECT system_id, repository, status, review_status, code, final_grade, provisional_grade, "
+            "CASE WHEN doc_id IS NULL OR doc_id = '' THEN 1 ELSE 0 END AS key_weak, policy_version, COUNT(*) AS doc_count "
+            "FROM classify_results WHERE id IN ("
+            f" SELECT MAX(id) FROM classify_results {inner_where_sql} GROUP BY COALESCE(doc_id, 'path:' || input_path)"
+            f"){outer_where_sql} "
+            "GROUP BY system_id, repository, status, review_status, code, final_grade, provisional_grade, key_weak, policy_version"
+        )
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(select_sql, tuple(inner_values) + tuple(outer_values)).fetchall():
+                rows.append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_system_group_counts=>{e}")
+        return rows
 
     def get_statistics(self) -> dict:
         """

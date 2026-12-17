@@ -44,6 +44,15 @@
 #   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (CONTAINER.ENABLED)
 #   POST /classify 에 zip · 7z · eml · msg 를 넣으면 안의 항목을 하나씩 분류해 최고 등급을 승계 (result.children)
 #     => 항목이 CONTAINER.SYNC_MAX_ITEMS 보다 많고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
+#   [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회 (GRADES_API.ENABLED, 꺼져 있으면 503)
+#   GET  /grades?doc_ids=D1,D2          — 문서마다 지금 유효 등급 · 정책 버전 · 검토 상태 · 외부 AI 전송 허용 여부
+#   POST /grades/lookup                 — 같은 조회를 본문 {"doc_ids": [...]} 로 (ID 가 많을 때)
+#   [bong][2026-12-17] MD-014 짧은 텍스트 실시간 판정 (TEXT_API.ENABLED, 꺼져 있으면 404)
+#   POST /classify/text                 — 파일 없이 텍스트로 C/S/O · 확률 · 근거 키워드 위치 (LLM 8082 만, 캐시 · 동시 한도)
+#   GET  /classify/text/stats           — 요청 수 · 캐시 적중률 · BUSY 거절 · 지연 p50 · p95
+#   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 (요청 options.system_id · repository 태그, REPORT_N2SF.ENABLED)
+#   GET  /reports/n2sf                  — 시스템별 요약 목록 (태그 없는 결과는 '(미지정)')
+#   GET  /reports/n2sf?system_id=HR-01  — 그 시스템의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 · 키 약함 (JSON)
 #----------------------------------------------------------------------
 
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
@@ -166,6 +175,19 @@ from src.server.container_merge import (combine_noisy_or, combined_to_probs, pic
                                         build_inherit_reason, build_container_detail)
 from src.server.triage import merge_container_review, CODE_TO_LABEL, GRADE_RANK, REVIEW_NEEDS_REVIEW
 from src.server.security import is_path_inside_dir
+# [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회
+#   => grades.effective_grade 는 위 label.bundle.effective_grade 와 이름이 겹쳐서 가져오지 않음 (build_grade_entry 안에서만 씀)
+from src.server.grades import merge_grades_settings, normalize_doc_ids, build_grade_entry
+from src.server.schemas import GradeEntry, GradesResponse, GradesLookupRequest
+# [bong][2026-12-17] MD-014 짧은 텍스트 실시간 판정
+from src.server.schemas import TextClassifyRequest, TextClassifyResponse, TextClassifyResult, KeywordSpan, TextApiStats
+from src.server.security import validate_text_input
+from src.server.text_api import (merge_text_api_settings, normalize_text, cache_key, text_sha256, judged_end_in_original,
+                                 TextResultCache, TextGate, TextApiMetrics, SOURCE_TYPE_TEXT)
+from src.classifier.llm_classifier import find_keyword_spans, ERROR_TIMEOUT
+# [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계
+from src.server.schemas import N2sfSummaryResponse, N2sfReportResponse
+from src.server.report_n2sf import merge_report_settings, is_valid_tag_query, build_system_summary, build_system_report
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -422,6 +444,14 @@ def startup_event():
     for missing_path in _unregistered_policy_files():
         print(f"[warn]정책 지문에 들어가지 않은 정책 파일 (꺼진 기능이면 무시): {missing_path}")
 
+    # [bong][2026-12-17] MD-014 : 텍스트 판정 캐시 · 동시 한도 · 지표 준비 (설정값 로그)
+    text_settings = merge_text_api_settings(settings)
+    if text_settings.get("ENABLED"):
+        _reset_text_api_state()
+        _text_api_state(text_settings=text_settings)
+        print(f"*텍스트 판정 API: 동시 {text_settings['MAX_CONCURRENCY']}건 · 대기 {text_settings['QUEUE_WAIT_MS']}ms · "
+              f"캐시 {text_settings['CACHE_SIZE']}건 · 판정 상한 {text_settings['JUDGE_MAX_CHARS']}자 · 저장 {text_settings['SAVE_RESULTS']}")
+
     print("=" * 80)
     print("서버 준비 완료")
     print("=" * 80)
@@ -521,6 +551,10 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
 
     # [bong][2026-12-16] MD-005 : 업무 기본등급 상속 → final_grade · grade_source (성공 결과만, 트리아지보다 먼저)
     business_used = _apply_business_grade(request=request, response=response)   # [bong][2026-12-16] MD-006 조회 여부
+
+    # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 응답에도 (성공 · 실패 모두, 없으면 null)
+    response.system_id = request.options.system_id
+    response.repository = request.options.repository
 
     # 4) 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
     result_store = get_result_store()
@@ -2979,6 +3013,10 @@ def reload_business_grades():
         failed_error = _g_business_error
         _g_business_table, _g_business_error, _g_business_warnings = previous   # 이전 매핑 유지
         raise HTTPException(status_code=409, detail=f"매핑 다시 읽기 실패 (이전 매핑 유지): {failed_error}")
+    # [bong][2026-12-17] MD-014 : 정책을 다시 읽었으면 텍스트 판정 캐시를 비움
+    #   => 캐시 키에 정책 묶음 지문이 들어 있어 지문이 바뀌면 어차피 미적중이지만, 운영자가 '다시 읽기'를 눌렀으면 새로 판정하는 것이 자연스럽다
+    if _g_text_cache is not None:
+        _g_text_cache.clear()
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "policy_version": _g_policy_registry.version,
@@ -3140,6 +3178,12 @@ def _select_reclassify_targets(criteria:dict):
         raise HTTPException(status_code=400, detail=message)
     reclassify_settings = _load_settings().get("RECLASSIFY") or {}
     rows = get_result_store().list_latest_results(include_errors=bool(reclassify_settings.get("INCLUDE_ERRORS", False)))
+    # [bong][2026-12-17] MD-014 : 텍스트 판정 결과(TEXT_API.SAVE_RESULTS)는 원문이 없어 다시 분류할 수 없으므로 뺌
+    file_rows:list = []
+    for row in rows:
+        if row.get("source_type") != SOURCE_TYPE_TEXT:
+            file_rows.append(row)
+    rows = file_rows
     selection = select_targets(rows=rows, criteria=criteria, current_components=_g_policy_registry.fingerprints(),
                                current_models=_current_models())
     return criteria, selection
@@ -3770,3 +3814,533 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         error=None,
         elapsed_ms=int((time.time() - start_time) * 1000),
     )
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회 (RAG · AI 활용 등급 게이트 1단계)
+#   => 인덱서 · 외부 AI 프록시가 색인 · 전송 직전에 문서 ID 묶음으로 지금 등급을 묻는다 (읽기 전용, 모델 호출 없음).
+#   => 규칙은 src/server/grades.py, 계약은 doc/MD-007_등급조회_연동계약.md
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 등급 조회 설정을 돌려준다. 꺼져 있으면 503.
+# -out: grades_settings:dict = merge_grades_settings() 결과
+#------------------------------------------------------------------
+def _require_grades_api() -> dict:
+    grades_settings = merge_grades_settings(_load_settings())
+    if not grades_settings.get("ENABLED", True):
+        raise HTTPException(status_code=503,
+                            detail="등급 조회가 꺼져 있습니다. settings.yaml 의 GRADES_API.ENABLED 를 true 로 바꾸고 서버를 다시 시작하세요.")
+    return grades_settings
+
+
+#------------------------------------------------------------------
+# 문서 ID 목록으로 등급 조회 응답을 만든다. (GET · POST 가 같이 씀)
+# -in : raw_ids:list = ['DOC-1', 'DOC-2', ...] (정리 전)
+# -out: response:GradesResponse = 요청 순서대로 문서마다 GradeEntry (중복은 한 번)
+#------------------------------------------------------------------
+def _lookup_grades(raw_ids:list) -> GradesResponse:
+    # 1) 설정 · 입력 검사 (꺼짐 503, 비었거나 너무 많거나 너무 긴 ID 400)
+    grades_settings = _require_grades_api()
+    max_ids = int(grades_settings["MAX_IDS"])
+    max_id_length = int(grades_settings["MAX_ID_LENGTH"])
+    doc_ids, error_message = normalize_doc_ids(raw_ids=raw_ids, max_ids=max_ids, max_id_length=max_id_length)
+    if error_message:
+        raise HTTPException(status_code=400, detail=error_message)
+
+    # 2) 문서마다 최신 결과 (쿼리 1회)
+    result_store = get_result_store()
+    latest_rows = result_store.get_latest_by_doc_ids(doc_ids=doc_ids)
+
+    # 3) 최신 결과가 실패인 문서만 직전 성공 결과를 한 번 더 찾음 (참고용 last_success_grade)
+    failed_doc_ids:list = []
+    for doc_id in doc_ids:
+        row = latest_rows.get(doc_id)
+        if row is not None and row.get("status") != "success":
+            failed_doc_ids.append(doc_id)
+    last_success_rows:dict = {}
+    if len(failed_doc_ids) > 0:
+        last_success_rows = result_store.get_latest_by_doc_ids(doc_ids=failed_doc_ids, success_only=True)
+
+    # 4) 요청 순서대로 항목 만들기
+    items:list = []
+    for doc_id in doc_ids:
+        entry = build_grade_entry(doc_id=doc_id, row=latest_rows.get(doc_id),
+                                  last_success_row=last_success_rows.get(doc_id), grades_settings=grades_settings)
+        items.append(GradeEntry(**entry))
+
+    return GradesResponse(count=len(items), max_ids=max_ids, items=items)
+
+
+#------------------------------------------------------------------
+# GET /grades?doc_ids=DOC-1,DOC-2 — 문서 ID 묶음의 지금 등급 · 외부 AI 전송 허용 여부
+# -in : doc_ids:str = 쉼표로 나눈 문서 ID 'DOC-1,DOC-2,DOC-3'
+# -out: GradesResponse = {"count": 3, "max_ids": 500, "items": [GradeEntry, ...]}
+#       => 400 : ID 없음 · 상한 초과 · 너무 긴 ID / 401 : API 키 / 503 : GRADES_API.ENABLED=false
+#------------------------------------------------------------------
+@app.get("/grades", response_model=GradesResponse)
+def get_grades(doc_ids:str = ""):
+    raw_ids = doc_ids.split(",")   # 'A,B,,C' → ['A', 'B', '', 'C'] (빈 값은 normalize_doc_ids 가 버림)
+    return _lookup_grades(raw_ids=raw_ids)
+
+
+#------------------------------------------------------------------
+# POST /grades/lookup — GET /grades 와 같은 조회를 본문으로 (ID 가 많아 URL 이 길어질 때)
+# -in : request:GradesLookupRequest = {"doc_ids": ["DOC-1", "DOC-2"]}
+# -out: GradesResponse (GET /grades 와 같음)
+#------------------------------------------------------------------
+@app.post("/grades/lookup", response_model=GradesResponse)
+def lookup_grades(request:GradesLookupRequest):
+    return _lookup_grades(raw_ids=request.doc_ids)
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-014 짧은 텍스트 실시간 등급 판정 (생성형 AI 게이트 · DLP 가 외부로 보내기 직전에 부름)
+#   => 파일 없이 텍스트를 받아 문서 경로와 같은 LLM 판정(classify_with_rationale, 첫 토큰 logits)으로 C/S/O 를 돌려준다.
+#   => 1초 목표를 위해 세부 호수 추정(VLM 8085) · 택소노미는 하지 않는다 (FR-011, plan R3).
+#   => 같은 텍스트는 해시 키 캐시로 바로, 몰리면 대기 제한 뒤 BUSY(503) (US3).
+#   => 원문은 캐시 · 로그 · DB 어디에도 남기지 않는다 (해시 · 길이만, FR-007).
+#   => 규격 : specs/MD-014-text-classify-api, 도우미 : src/server/text_api.py
+#######################################################################################################
+
+# 텍스트 판정 상태 (처음 쓸 때 또는 서버 시작 때 _text_api_state 가 만듦)
+_g_text_cache:Optional[TextResultCache] = None
+_g_text_gate:Optional[TextGate] = None
+_g_text_metrics:Optional[TextApiMetrics] = None
+_g_text_state_lock = threading.Lock()
+
+# 오류 코드 → HTTP 상태 코드 (plan 'API 계약')
+TEXT_ERROR_HTTP_STATUS = {
+    "TEXT_EMPTY": 400,          # 빈 글 · 공백만 · 최소 길이 미만
+    "TEXT_INVALID": 400,        # NUL 문자
+    "TEXT_TOO_LONG": 413,       # 허용 길이 초과
+    "TEXT_API_DISABLED": 404,   # TEXT_API.ENABLED=false
+    "BUSY": 503,                # 동시 한도 대기 시간 초과 (Retry-After 헤더)
+    "MODEL_ERROR": 503,         # 분류기 없음 · LLM 점검 실패 · LLM 오류
+    "MODEL_TIMEOUT": 504,       # LLM 제한 시간 초과
+    "INTERNAL_ERROR": 500,      # 예상하지 못한 오류
+}
+
+
+#------------------------------------------------------------------
+# 텍스트 판정 캐시 · 동시 한도 · 지표를 돌려준다. 없으면 설정값으로 만든다.
+# -in : text_settings:dict = merge_text_api_settings() 결과
+# -out: (cache:TextResultCache, gate:TextGate, metrics:TextApiMetrics)
+#------------------------------------------------------------------
+def _text_api_state(text_settings:dict):
+    global _g_text_cache, _g_text_gate, _g_text_metrics
+    with _g_text_state_lock:
+        if _g_text_cache is None:
+            _g_text_cache = TextResultCache(max_entries=int(text_settings["CACHE_SIZE"]),
+                                            ttl_sec=float(text_settings["CACHE_TTL_SEC"]))
+        if _g_text_gate is None:
+            _g_text_gate = TextGate(max_concurrency=int(text_settings["MAX_CONCURRENCY"]))
+        if _g_text_metrics is None:
+            _g_text_metrics = TextApiMetrics(window=int(text_settings["METRICS_WINDOW"]))
+        return _g_text_cache, _g_text_gate, _g_text_metrics
+
+
+#------------------------------------------------------------------
+# 텍스트 판정 상태를 비운다. (서버 시작 · 시험에서 설정을 바꾼 뒤 — 다음 요청 때 새 설정으로 다시 만듦)
+#------------------------------------------------------------------
+def _reset_text_api_state():
+    global _g_text_cache, _g_text_gate, _g_text_metrics
+    with _g_text_state_lock:
+        _g_text_cache = None
+        _g_text_gate = None
+        _g_text_metrics = None
+
+
+#------------------------------------------------------------------
+# 텍스트 판정 오류 응답을 만든다. (HTTP 상태 코드는 TEXT_ERROR_HTTP_STATUS)
+# -in : request_id:str, start_time:float = 요청 시작 시각
+# -in : code:str = 'TEXT_EMPTY' 등, message:str = 설명 (원문을 넣지 말 것)
+# -option : detail:str = 상세 (default="")
+# -option : policy_version:str = 정책 묶음 지문 (default=None)
+# -out: (response:TextClassifyResponse, http_status:int)
+#------------------------------------------------------------------
+def _text_error(request_id:str, start_time:float, code:str, message:str, detail:str="",
+                policy_version:Optional[str]=None):
+    elapsed_ms = int((time.time() - start_time) * 1000)
+    response = TextClassifyResponse(
+        request_id=request_id,
+        status=Status.ERROR,
+        result=None,
+        error=ErrorInfo(code=code, message=message, detail=detail),
+        cached=False,
+        policy_version=policy_version,
+        elapsed_ms=elapsed_ms,
+    )
+    http_status = TEXT_ERROR_HTTP_STATUS.get(code, 500)
+    return response, http_status
+
+
+#------------------------------------------------------------------
+# 텍스트 판정용 트리아지 신호를 계산한다. (검토 목록에는 올리지 않음, FR-012)
+# => 표본 점검(SAMPLE_RATE)은 끈다. 사람이 볼 검토 목록이 없으므로 무작위 '검토 필요'는 게이트 동작만 흔든다.
+# -in : code:str = 'O', probs:dict = {critical, secure, open}, request_id:str
+# -in : text_settings:dict = TEXT_API 설정 (APPLY_TRIAGE_HINT)
+# -out: (review_status:str|None, review_reason:str|None) — 꺼져 있거나 실패하면 (None, None)
+#------------------------------------------------------------------
+def _text_triage_hint(code:str, probs:dict, request_id:str, text_settings:dict):
+    if not text_settings.get("APPLY_TRIAGE_HINT", True):
+        return None, None
+    try:
+        triage_settings = merge_triage_settings(_load_settings().get("TRIAGE"))
+        if not triage_settings.get("ENABLED"):
+            return None, None
+
+        hint_settings = dict(triage_settings)
+        hint_settings["SAMPLE_RATE"] = 0.0     # 표본 점검 끔 (위 설명)
+        hint_settings["SAMPLE_RATES"] = {}
+        decided = decide_review_status(code=code, probs=probs, request_id=request_id, triage_settings=hint_settings)
+        return decided.get("review_status"), decided.get("review_reason")
+    except Exception as e:
+        print(f"[error]_text_triage_hint=>{type(e).__name__}")   # 원문이 섞일 수 없지만 예외 문구도 남기지 않음
+        return None, None
+
+
+#------------------------------------------------------------------
+# 캐시에 넣을 판정 값 (원문 · span 없음) 을 만든다.
+# -in : classify_result:dict = classify_with_rationale 결과, review:tuple = (review_status, review_reason), model_ms:int
+# -out: cache_value:dict = {label, code, confidence, probs, primary_reason, detail, policy_item, keywords, review_status, review_reason, model_ms}
+#------------------------------------------------------------------
+def _text_cache_value(classify_result:dict, review:tuple, model_ms:int) -> dict:
+    rationale_data = classify_result.get("rationale") or {}
+    return {
+        "label": classify_result["grade"],
+        "code": classify_result["code"],
+        "confidence": classify_result["confidence"],
+        "probs": dict(classify_result["probs"]),
+        "primary_reason": rationale_data.get("primary_reason", ""),
+        "detail": rationale_data.get("detail", ""),           # 잘림 문구는 요청마다 붙임 (원문 길이에 따라 다름)
+        "policy_item": rationale_data.get("policy_item", "O"),
+        "keywords": list(rationale_data.get("keywords") or []),   # 사전 단어 목록뿐 (원문 아님)
+        "review_status": review[0],
+        "review_reason": review[1],
+        "model_ms": int(model_ms),
+    }
+
+
+#------------------------------------------------------------------
+# 캐시 값 + 이번 요청 원문으로 응답 결과를 조립한다. (span 은 원문으로 매번 계산)
+# -in : cache_value:dict = _text_cache_value() 결과
+# -in : original_text:str = 요청 원문, normalized_text:str = 정규화 글
+# -in : judge_max_chars:int = 1500, want_spans:bool = span 을 돌려줄지
+# -out: result:TextClassifyResult
+#------------------------------------------------------------------
+def _build_text_result(cache_value:dict, original_text:str, normalized_text:str, judge_max_chars:int,
+                       want_spans:bool) -> TextClassifyResult:
+    # 1) 잘림 여부 · 판정 글자 수
+    is_truncated = len(normalized_text) > judge_max_chars
+    judged_chars = len(normalized_text)
+    if is_truncated:
+        judged_chars = judge_max_chars
+
+    detail = cache_value.get("detail", "")
+    if is_truncated:
+        detail = detail + f" | 텍스트가 길어 앞 {judged_chars}자만 보고 판정함"   # 문서 경로의 표시와 같은 취지 (US1 시나리오 4)
+
+    # 2) 키워드 위치 : 원문 기준. 잘렸으면 원문에서 판정 범위 끝을 구해 in_judged_part 표시 (US2 시나리오 3)
+    spans:list = []
+    if want_spans:
+        judged_len = -1   # 음수 = 전체가 판정 범위
+        if is_truncated:
+            judged_len = judged_end_in_original(original_text=original_text, judged_chars=judged_chars)
+        for span in find_keyword_spans(text=original_text, judged_len=judged_len):
+            spans.append(KeywordSpan(**span))
+
+    return TextClassifyResult(
+        label=cache_value["label"],
+        code=cache_value["code"],
+        confidence=cache_value["confidence"],
+        probs=cache_value["probs"],
+        primary_reason=cache_value.get("primary_reason", ""),
+        detail=detail,
+        policy_item=cache_value.get("policy_item", "O"),
+        keywords=cache_value.get("keywords", []),
+        spans=spans,
+        truncated=is_truncated,
+        judged_chars=judged_chars,
+        text_length=len(original_text),
+        review_status=cache_value.get("review_status"),
+        review_reason=cache_value.get("review_reason"),
+    )
+
+
+#------------------------------------------------------------------
+# 텍스트 판정 결과를 저장한다. (TEXT_API.SAVE_RESULTS=true 일 때만, 원문 · 발췌 없이 — FR-013)
+# => input_path = 'text:sha256:<정규화 글 해시>', source_type = 'text'. 검토 목록에는 올리지 않음(review 컬럼 NULL)
+# -in : response:TextClassifyResponse = 성공 응답, normalized_text:str = 해시용
+#------------------------------------------------------------------
+def _save_text_result(response:TextClassifyResponse, normalized_text:str):
+    try:
+        result = response.result
+        response_dict = {
+            "request_id": response.request_id,
+            "source_type": SOURCE_TYPE_TEXT,
+            "input_path": "text:sha256:" + text_sha256(normalized_text),
+            "status": "success",
+            "result": {
+                "label": result.label,
+                "code": result.code,
+                "confidence": result.confidence,
+                "probs": result.probs,
+                "rationale": {"primary_reason": result.primary_reason, "detail": result.detail,
+                              "policy_item": result.policy_item, "keywords": result.keywords},
+                "processing": {"extracted_text_length": result.judged_chars,
+                               "policy_version": response.policy_version, "models": _current_models()},
+                "final_grade": result.code,
+            },
+            "error": None,
+            "elapsed_ms": response.elapsed_ms,
+            "timestamp": response.timestamp,
+        }
+        get_result_store().save_result(response_dict, policy_version=response.policy_version,
+                                       engine_version=_engine_version())
+    except Exception as e:
+        print(f"[error]_save_text_result=>{type(e).__name__}: 저장 실패 (request_id={response.request_id})")
+
+
+#------------------------------------------------------------------
+# 텍스트를 판정한다. (plan '처리 순서')
+#   1) 켜짐 · 입력 검사 → 정규화   2) 캐시 조회   3) 분류기 · LLM 점검   4) 동시 한도
+#   5) LLM 판정 (TIMEOUT_SEC)      6) span · 트리아지 신호   7) 캐시 · (선택) 저장
+# -in : request:TextClassifyRequest = {"text": "...", "context": "paste", "include_spans": true}
+# -in : request_id:str, start_time:float
+# -out: (response:TextClassifyResponse, http_status:int, headers:dict, normalized_text:str)
+#------------------------------------------------------------------
+def _classify_text(request:TextClassifyRequest, request_id:str, start_time:float):
+    settings = _load_settings()
+    text_settings = merge_text_api_settings(settings)
+    original_text = request.text or ""
+    policy_version = _g_policy_registry.version or None
+
+    # 1) 켜짐 · 입력 검사 (모델 호출 없음)
+    if not text_settings.get("ENABLED", True):
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="TEXT_API_DISABLED",
+                                            message="텍스트 판정 API 가 꺼져 있습니다 (settings.yaml TEXT_API.ENABLED).")
+        return response, http_status, {}, ""
+
+    input_ok, input_code, input_message = validate_text_input(text=original_text, settings=settings)
+    if not input_ok:
+        detail = ""
+        if input_code == "TEXT_TOO_LONG":
+            detail = f"max_input_chars={text_settings['MAX_INPUT_CHARS']}"   # 허용 길이를 기계가 읽을 수 있게 (US1 시나리오 3)
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code=input_code,
+                                            message=input_message, detail=detail, policy_version=policy_version)
+        return response, http_status, {}, ""
+
+    normalized_text = normalize_text(original_text)
+    judge_max_chars = int(text_settings["JUDGE_MAX_CHARS"])
+    want_spans = bool(request.include_spans) and bool(text_settings.get("INCLUDE_SPANS", True))
+    cache, gate, metrics = _text_api_state(text_settings=text_settings)
+
+    # 2) 캐시 조회 (키 = 정규화 글 ‖ 정책 지문 ‖ 모델 ‖ LoRA ‖ 판정 상한)
+    model_name = ""
+    if _g_classifier is not None:
+        model_name = str(getattr(_g_classifier, "model", "") or "")
+    key = cache_key(normalized_text=normalized_text, policy_version=policy_version or "", model=model_name,
+                    lora=_g_lora_label, judge_max_chars=judge_max_chars)
+    cached_value = cache.get(key)
+    if cached_value is not None:
+        result = _build_text_result(cache_value=cached_value, original_text=original_text, normalized_text=normalized_text,
+                                    judge_max_chars=judge_max_chars, want_spans=want_spans)
+        response = TextClassifyResponse(request_id=request_id, status=Status.SUCCESS, result=result, cached=True,
+                                        policy_version=policy_version, model_ms=0,
+                                        elapsed_ms=int((time.time() - start_time) * 1000))
+        return response, 200, {}, normalized_text
+
+    # 3) 분류기 · LLM 점검 (문서 경로와 같은 규칙, FR-010)
+    if _g_classifier is None:
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="MODEL_ERROR",
+                                            message="LLM 분류기가 초기화되지 않았습니다. 서버 로그를 확인하세요.",
+                                            policy_version=policy_version)
+        return response, http_status, {}, normalized_text
+    llm_allowed, llm_check_message = _check_llm_ready()
+    if not llm_allowed:
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="MODEL_ERROR",
+                                            message="LLM 분류 서버 점검 실패로 분류하지 않았습니다.",
+                                            detail=llm_check_message, policy_version=policy_version)
+        return response, http_status, {}, normalized_text
+
+    # 4) 동시 한도 : QUEUE_WAIT_MS 안에 자리를 못 얻으면 BUSY + Retry-After (FR-008)
+    if not gate.acquire(wait_ms=int(text_settings["QUEUE_WAIT_MS"])):
+        retry_after = str(int(text_settings["RETRY_AFTER_SEC"]))
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="BUSY",
+                                            message=f"판정 요청이 몰려 있습니다. {retry_after}초 뒤 다시 보내세요.",
+                                            detail=f"max_concurrency={gate.max_concurrency}", policy_version=policy_version)
+        return response, http_status, {"Retry-After": retry_after}, normalized_text
+
+    # 5) LLM 판정 (앞 judge_max_chars 글자만, 이 경로 전용 제한 시간 — FR-004 · FR-009)
+    try:
+        model_start = time.time()
+        classify_result, classify_error = _g_classifier.classify_with_rationale(
+            normalized_text, timeout=float(text_settings["TIMEOUT_SEC"]), max_chars=judge_max_chars)
+        model_ms = int((time.time() - model_start) * 1000)
+    finally:
+        gate.release()
+
+    if classify_error == ERROR_TIMEOUT:
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="MODEL_TIMEOUT",
+                                            message=f"LLM 판정이 제한 시간({text_settings['TIMEOUT_SEC']}초)을 넘겼습니다.",
+                                            policy_version=policy_version)
+        return response, http_status, {}, normalized_text
+    if classify_error != 0:
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="MODEL_ERROR",
+                                            message=f"LLM 분류 실패 (code={classify_error})", policy_version=policy_version)
+        return response, http_status, {}, normalized_text
+
+    # 6) 트리아지 신호 · 캐시 저장 (span 은 캐시하지 않음)
+    review = _text_triage_hint(code=classify_result["code"], probs=classify_result["probs"], request_id=request_id,
+                               text_settings=text_settings)
+    cache_value = _text_cache_value(classify_result=classify_result, review=review, model_ms=model_ms)
+    cache.put(key, cache_value)
+
+    # 7) 응답 조립
+    result = _build_text_result(cache_value=cache_value, original_text=original_text, normalized_text=normalized_text,
+                                judge_max_chars=judge_max_chars, want_spans=want_spans)
+    response = TextClassifyResponse(request_id=request_id, status=Status.SUCCESS, result=result, cached=False,
+                                    policy_version=policy_version, model_ms=model_ms,
+                                    elapsed_ms=int((time.time() - start_time) * 1000))
+
+    # 8) (선택) 저장 — 원문 없음
+    if text_settings.get("SAVE_RESULTS"):
+        _save_text_result(response=response, normalized_text=normalized_text)
+    return response, 200, {}, normalized_text
+
+
+#------------------------------------------------------------------
+# POST /classify/text — 텍스트 실시간 C/S/O 판정
+# -in : request:TextClassifyRequest = {"text": "이 파일은 영업비밀이며 고객 계좌 목록을 담고 있습니다", "context": "paste"}
+# -out: JSON TextClassifyResponse
+#       => 200 성공 / 400 TEXT_EMPTY · TEXT_INVALID / 413 TEXT_TOO_LONG / 404 꺼짐 / 401 API 키
+#          503 BUSY(Retry-After) · MODEL_ERROR / 504 MODEL_TIMEOUT
+#       => 예) {"status":"success","cached":false,"result":{"code":"S","probs":{...},"keywords":["영업비밀","계좌"],
+#               "spans":[{"keyword":"영업비밀","start":7,"end":11,"in_judged_part":true}, ...]}, "elapsed_ms":431}
+#------------------------------------------------------------------
+@app.post("/classify/text", response_model=TextClassifyResponse)
+def classify_text(request:TextClassifyRequest):
+    request_id = str(uuid4())
+    start_time = time.time()
+    normalized_text = ""
+
+    try:
+        response, http_status, headers, normalized_text = _classify_text(request=request, request_id=request_id,
+                                                                         start_time=start_time)
+    except Exception as e:
+        # 예상하지 못한 오류 : 예외 문구에 원문이 섞일 수 있어 종류만 남김 (FR-007)
+        print(f"[error]classify_text=>{type(e).__name__} (request_id={request_id})")
+        response, http_status = _text_error(request_id=request_id, start_time=start_time, code="INTERNAL_ERROR",
+                                            message="텍스트 판정 중 서버 오류가 났습니다. 서버 로그를 확인하세요.")
+        headers = {}
+
+    # 지표 기록 (꺼짐 응답은 상태가 없을 수 있으므로 지표가 있을 때만)
+    error_code = ""
+    if response.error is not None:
+        error_code = response.error.code
+    if _g_text_metrics is not None and error_code != "TEXT_API_DISABLED":
+        _g_text_metrics.record(elapsed_ms=response.elapsed_ms, cached=response.cached, error_code=error_code)
+
+    # 로그 : 원문 대신 길이 · 해시 앞 12자 · 등급 · 지연만 (T014)
+    hash_prefix = "-"
+    if normalized_text:
+        hash_prefix = text_sha256(normalized_text)[:12]
+    grade_text = error_code
+    if response.result is not None:
+        grade_text = response.result.code
+    print(f"*[text] request_id={request_id} client_ref={request.client_ref or '-'} context={request.context.value} "
+          f"len={len(request.text or '')} hash={hash_prefix} result={grade_text} cached={response.cached} "
+          f"model_ms={response.model_ms} elapsed_ms={response.elapsed_ms}")
+
+    return JSONResponse(status_code=http_status, content=response.model_dump(mode="json"), headers=headers)
+
+
+#------------------------------------------------------------------
+# GET /classify/text/stats — 텍스트 판정 경로 지표 (FR-014)
+# -out: TextApiStats = {requests, cache_hits, cache_hit_rate, busy_rejects, errors_by_code, p50_ms, p95_ms, ...}
+#       => 404 : TEXT_API.ENABLED=false
+#------------------------------------------------------------------
+@app.get("/classify/text/stats", response_model=TextApiStats)
+def classify_text_stats():
+    text_settings = merge_text_api_settings(_load_settings())
+    if not text_settings.get("ENABLED", True):
+        raise HTTPException(status_code=404, detail="텍스트 판정 API 가 꺼져 있습니다 (settings.yaml TEXT_API.ENABLED).")
+
+    cache, gate, metrics = _text_api_state(text_settings=text_settings)
+    stats = metrics.snapshot()
+    stats["cache_entries"] = cache.size()
+    stats["max_concurrency"] = gate.max_concurrency
+    stats["in_flight"] = gate.in_flight()
+    return TextApiStats(**stats)
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 (N2SF 보안성검토 근거, US2)
+#   => 분류 요청 options.system_id · repository 로 붙인 태그별로 '문서 단위 최신 결과'의 현재 등급을 센다.
+#   => 시스템 등급 후보 = 가장 높은 현재 등급 (N2SF : 시스템 등급 = 처리 정보 중 최고 등급). 확정은 보안 담당자.
+#   => API 키는 다른 엔드포인트와 같은 전역 검사(_verify_api_key) 아래 (FR-010)
+#   => 1단계는 JSON 만. format=html · csv (근거 표본 · 하향 이력 포함 제출용 리포트)는 US3 에서
+#   => 규격 : specs/MD-015-n2sf-system-report, 집계 규칙 : src/server/report_n2sf.py
+#######################################################################################################
+REPORT_FORMAT_JSON = "json"
+REPORT_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}"   # 기간 인자는 'YYYY-MM-DD' 또는 그 뒤에 시각이 붙은 ISO 형식
+
+
+#------------------------------------------------------------------
+# 집계 조회 인자를 검사한다. (틀리면 HTTPException)
+# -in : system_id · repository · since · until · format (GET /reports/n2sf 의 인자 그대로)
+# -out: 없음 (422 : 태그 · 기간 형식 오류, 400 : 아직 없는 형식(html · csv))
+#------------------------------------------------------------------
+def _check_report_query(system_id:Optional[str], repository:Optional[str], since:Optional[str], until:Optional[str],
+                        report_format:str):
+    # 1) 출력 형식 : 1단계는 json 만
+    if report_format != REPORT_FORMAT_JSON:
+        raise HTTPException(status_code=400,
+                            detail=f"format={report_format} 은 아직 지원하지 않습니다 (1단계는 json 만, html · csv 는 MD-015 US3).")
+
+    # 2) 태그 : 요청 options 와 같은 형식 (시스템 이름은 '(미지정)' 도 허용)
+    if system_id is not None and not is_valid_tag_query(value=system_id, allow_unassigned=True):
+        raise HTTPException(status_code=422, detail="system_id 형식이 틀렸습니다 (영문 · 숫자 · 한글 · . _ : / - 1~100자, 또는 '(미지정)').")
+    if repository is not None and not is_valid_tag_query(value=repository):
+        raise HTTPException(status_code=422, detail="repository 형식이 틀렸습니다 (영문 · 숫자 · 한글 · . _ : / - 1~100자).")
+
+    # 3) 기간 : 'YYYY-MM-DD' 로 시작해야 함 (created_at 과 글자로 비교하므로 다른 형식이면 결과가 틀어짐)
+    for period_name, period_value in [("since", since), ("until", until)]:
+        if period_value and re.match(REPORT_DATE_PATTERN, period_value) is None:
+            raise HTTPException(status_code=422, detail=f"{period_name} 는 'YYYY-MM-DD' 또는 ISO 시각이어야 합니다.")
+
+
+#------------------------------------------------------------------
+# GET /reports/n2sf — 정보시스템별 등급 집계
+# -option : system_id:str = 'HR-01' 이면 그 시스템 집계, 없으면 시스템별 요약 목록 ('(미지정)' = 태그 없는 결과)
+# -option : repository:str = 'nas1' 이면 그 저장소만 (system_id 와 함께)
+# -option : since · until:str = 결과를 만든 시각 기간 'YYYY-MM-DD' (until 이 날짜만이면 그날 끝까지)
+# -option : format:str = 'json' (default, html · csv 는 US3)
+# -out: N2sfSummaryResponse (system_id 없음) 또는 N2sfReportResponse (system_id 있음)
+#       => 결과 0건인 시스템도 200 (total 0, candidate_grade null)
+#       => 400 : 아직 없는 형식 / 422 : 인자 형식 / 401 : API 키 / 503 : REPORT_N2SF.ENABLED=false
+#------------------------------------------------------------------
+@app.get("/reports/n2sf")
+def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = None, since:Optional[str] = None,
+                    until:Optional[str] = None, format:str = REPORT_FORMAT_JSON):
+    # 1) 켜짐 확인 · 설정
+    report_settings = merge_report_settings(_load_settings())
+    if not report_settings.get("ENABLED", True):
+        raise HTTPException(status_code=503, detail="정보시스템 등급 집계가 꺼져 있습니다 (settings.yaml REPORT_N2SF.ENABLED).")
+
+    # 2) 인자 검사
+    _check_report_query(system_id=system_id, repository=repository, since=since, until=until, report_format=format)
+
+    # 3) system_id 가 없으면 시스템별 요약 목록
+    store = get_result_store()
+    if system_id is None:
+        summary = build_system_summary(store=store, report_settings=report_settings, since=since or "", until=until or "")
+        return N2sfSummaryResponse(**summary)
+
+    # 4) 시스템 하나의 집계
+    report = build_system_report(store=store, report_settings=report_settings, system_id=system_id,
+                                 repository=repository, since=since or "", until=until or "")
+    print(f"*[n2sf] system_id={system_id} repository={repository or '-'} total={report['summary']['total']} "
+          f"candidate={report['summary']['candidate_grade']} pending={report['summary']['pending']}")
+    return N2sfReportResponse(**report)

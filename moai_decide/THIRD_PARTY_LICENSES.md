@@ -18,47 +18,47 @@
 **SC-002 확인**: DWG 쪽은 고객 구성 세 가지 모두 LibreDWG 를 넣지 않으므로 GPL 0개다.
 **다만 DWG 와 별개로**, 동영상 분류 워커가 쓰는 `imageio-ffmpeg` 의 ffmpeg 실행 파일이 `--enable-gpl --enable-libx264 --enable-libx265` 로 빌드돼 있다(아래 4절). 고객 배포판에 동영상 분류를 넣는다면 **LGPL 빌드 ffmpeg 로 바꾸거나 고객이 직접 설치**하게 해야 GPL 0개가 된다. → 법무 확인 필요 항목.
 
-## 2. 서버 (Python 3.9, `/usr/bin/python3`) — 배포: 번들(설치 스크립트가 pip 로 설치)
+## 2. 서버 (Python 3.12, 서버 전용 `.venv`) — 배포: 번들(설치 스크립트가 pip 로 설치)
+
+> [bong][2026-12-17] 시스템 파이썬 3.9(`/usr/bin/python3`)에서 서버 전용 가상환경 `.venv`(3.12)로 옮기며 판을 새 환경 기준으로 고침. 3.12 에서 필요 없어져 빠진 것: exceptiongroup(3.11 부터 표준), Deprecated · wrapt(pikepdf 10 부터 안 씀), pyzstd(py7zr 1.1 부터 backports-zstd), numpy(서버 코드는 안 씀 — CAD · 동영상 워커만 씀).
 
 | 패키지 | 판 | 라이선스 | 비고 |
 |---|---|---|---|
-| fastapi | 0.128.8 | MIT | |
-| starlette | 0.49.3 | BSD-3-Clause | fastapi 의존 |
-| uvicorn | 0.39.0 | BSD-3-Clause | |
+| fastapi | 0.168.1 | MIT | |
+| annotated-doc | 0.0.7 | MIT | fastapi 의존 (3.12 환경에서 새로 들어옴) |
+| opentelemetry-api | 1.46.1 | Apache-2.0 | fastapi 의존 (3.12 환경에서 새로 들어옴) |
+| starlette | 1.10.0 | BSD-3-Clause | fastapi 의존 |
+| uvicorn | 0.58.0 | BSD-3-Clause | |
 | h11 | 0.16.0 | MIT | |
-| anyio | 4.12.1 | MIT | |
-| click | 8.1.8 | BSD | |
-| pydantic | 2.13.5 | MIT | |
-| pydantic_core | 2.46.5 | MIT | |
-| annotated-types | 0.7.0 | MIT | |
-| typing-inspection | 0.4.2 | MIT | |
+| anyio | 4.16.0 | MIT | |
+| click | 8.5.1 | BSD | |
+| pydantic | 2.14.4 | MIT | |
+| pydantic_core | 2.50.5 | MIT | |
+| annotated-types | 0.8.0 | MIT | |
+| typing-inspection | 0.4.5 | MIT | |
 | typing_extensions | 4.16.0 | PSF-2.0 | |
-| exceptiongroup | 1.3.2 | MIT | |
-| PyYAML | 6.0.3 | MIT | |
-| requests | 2.32.5 | Apache-2.0 | |
-| urllib3 | 2.6.3 | MIT | |
-| idna | 3.20 | BSD-3-Clause | |
+| PyYAML | 6.0.5 | MIT | |
+| requests | 2.34.2 | Apache-2.0 | |
+| urllib3 | 2.8.1 | MIT | |
+| idna | 3.22 | BSD-3-Clause | |
 | charset-normalizer | 3.5.3 | MIT | |
 | certifi | 2026.11.20 | **MPL-2.0** | 파일 단위 약한 copyleft — 고치지 않고 그대로 배포하면 소스 공개 의무 없음(원본 위치 안내) |
-| pikepdf | 9.11.0 | **MPL-2.0** | 위와 같음. 안에 qpdf(Apache-2.0) 포함 |
+| pikepdf | 10.18.4 | **MPL-2.0** | 위와 같음. 안에 qpdf(Apache-2.0) 포함 |
 | lxml | 6.2.1 | BSD-3-Clause | pikepdf 의존 |
-| Deprecated | 1.3.1 | MIT | pikepdf 의존 |
-| wrapt | 2.5.2 | BSD-2-Clause | |
-| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | |
-| pillow | 11.3.0 | MIT-CMU (HPND) | 그림 처리 · DWG 미리보기 PNG 변환 |
-| numpy | 2.0.2 | BSD-3-Clause | |
+| packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | |
+| pillow | 13.0.0 | MIT-CMU (HPND) | 그림 처리 · DWG 미리보기 PNG 변환 |
 | openpyxl | 3.1.5 | MIT | 개발 도구(tools/taxonomy_eval.py)만 — 배포판 제외 가능 |
 | et_xmlfile | 2.0.0 | MIT | openpyxl 의존 |
 | **— 압축파일 · 이메일 재귀 분류 (MD-011, 2026-12-16 추가) —** | | | |
 | olefile | 0.47 | BSD | Outlook .msg(OLE) 읽기 — 자체 모듈 `src/loader/msg_reader.py` 가 씀 |
 | compressed-rtf | 1.0.7 | MIT | (선택) RTF 본문만 있는 .msg 풀기 · tnefparse 의 선택 의존 |
 | tnefparse | 1.4.0 | **LGPLv3** | winmail.dat(TNEF) 풀기. 순수 파이썬 · 고치지 않고 별도 패키지로 import — 고객이 바꿔 끼울 수 있음 |
-| py7zr | 1.0.0 | **LGPL-2.1-or-later** | 7z 풀기. 순수 파이썬 · 고치지 않음 |
-| pyppmd | 1.2.0 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
-| pybcj | 1.0.6 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| py7zr | 1.1.4 | **LGPL-2.1-or-later** | 7z 풀기. 순수 파이썬 · 고치지 않음 |
+| pyppmd | 1.3.3 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| pybcj | 1.0.8 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
+| backports-zstd | 1.9.0 | PSF-2.0 | py7zr 의존 (pyzstd 대신, 3.12 환경에서 새로 들어옴) |
 | inflate64 | 1.0.4 | **LGPL-2.1-or-later** | py7zr 의존 (C 확장, 동적 로드) |
 | multivolumefile | 0.2.3 | **LGPL-2.1+** | py7zr 의존 |
-| pyzstd | 0.18.0 | BSD-3-Clause | py7zr 의존 |
 | pycryptodomex | 3.24.2 | BSD, Public Domain | py7zr 의존 (암호 7z 판별) |
 | brotli | 1.2.1 | MIT | py7zr 의존 |
 | psutil | 7.2.2 | BSD-3-Clause | py7zr 의존 |

@@ -61,6 +61,18 @@ GRADE_LETTERS = ["A", "B", "C"]
 # 기호 → 등급 이름 매핑
 LETTER_TO_GRADE = dict(zip(GRADE_LETTERS, ["critical", "secure", "open"]))
 
+# [bong][2026-12-17] MD-014 : 근거 키워드 사전을 모듈 상수로 분리 (예전에는 _extract_keywords 안의 지역 변수)
+#   => 텍스트 판정 API 가 같은 사전으로 키워드 위치(span)를 찾기 위해. 목록 · 순서는 예전과 똑같음 (동작 불변)
+KEYWORD_LIST = [
+    "비공개", "비밀", "대외비", "국가안보", "국방", "외교",
+    "수사", "재판", "개인정보", "주민등록번호", "계좌",
+    "영업비밀", "입찰", "감사", "인사", "부동산",
+    "보도자료", "공고", "공개",
+]
+
+# [bong][2026-12-17] MD-014 : LLM 요청이 제한 시간을 넘겼을 때의 에러코드 (예전에는 5001 '서버 요청 실패'에 섞여 있었음)
+ERROR_TIMEOUT = 5004
+
 
 #==============================================================
 # [bong][2026-12-09] '글 → A/B/C logits 분류' 공통 함수 (L3)
@@ -176,6 +188,69 @@ def run_cso_logits(policy:CsoPolicy, text:str, base_url:str, model:str, variants
     }
 
 
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-014 : 원문에서 근거 키워드의 위치(span)를 모두 찾는다. (DLP 마스킹용)
+# => 키워드마다 겹치지 않게 앞에서부터 모두 찾는다. (같은 키워드가 두 번 나오면 span 두 개)
+# => 서로 다른 키워드끼리는 겹칠 수 있다. 예) '영업비밀' 안의 '비밀' — 호출 측이 합집합으로 가리면 됨
+# => 위치는 파이썬 문자열 인덱스(코드 포인트) 기준이라 text[start:end] == keyword 가 늘 성립한다.
+# -in : text:str = '주민등록번호와 계좌 정보가 포함된 영업비밀'
+# -option : judged_len:int = 원문 앞에서 이 위치(코드 포인트)까지가 LLM 이 실제로 본 부분 (음수=전체, default=-1)
+# -option : keyword_list:list = 찾을 키워드 목록 (None 이면 KEYWORD_LIST)
+# -out: spans:list = [{'keyword':'주민등록번호', 'start':0, 'end':6, 'in_judged_part':True}, ...] (start 순)
+#------------------------------------------------------------------
+def find_keyword_spans(text:str, judged_len:int=-1, keyword_list:Optional[List[str]]=None) -> List[dict]:
+    spans:List[dict] = []
+    if not text:
+        return spans   # 빈 글이면 찾을 것이 없음
+
+    if keyword_list is None:
+        keyword_list = KEYWORD_LIST
+
+    # 1) 키워드마다 앞에서부터 겹치지 않게 모두 찾기
+    for keyword in keyword_list:
+        if not keyword:
+            continue   # 빈 키워드는 무한 반복이 되므로 건너뜀
+        search_from = 0
+        while True:
+            start = text.find(keyword, search_from)   # 못 찾으면 -1
+            if start < 0:
+                break
+            end = start + len(keyword)
+
+            # 판정 범위 안인지 : judged_len 이 음수면 전체가 판정 범위, 아니면 키워드 끝이 judged_len 이하일 때만
+            in_judged_part = True
+            if judged_len >= 0 and end > judged_len:
+                in_judged_part = False
+
+            spans.append({"keyword": keyword, "start": start, "end": end, "in_judged_part": in_judged_part})
+            search_from = end   # 같은 키워드는 겹치지 않게 끝 다음부터 다시 찾음
+
+    # 2) 시작 위치 순으로 정렬 (같은 시작이면 긴 키워드 먼저 — '영업비밀' 다음 '비밀' 이 아니라 시작이 다르므로 대부분 의미 없음)
+    sorted_spans = sorted(spans, key=lambda span: (span["start"], -(span["end"] - span["start"])))
+    return sorted_spans
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-014 : 예외가 '제한 시간 초과'로 생긴 것인지 확인한다.
+# => run_cso_logits 는 요청 실패를 모두 RuntimeError 로 감싸 올리므로 원인 사슬(__cause__)을 따라가며 본다.
+#    urllib 은 연결 단계 시간 초과를 URLError(reason=TimeoutError), 읽기 단계 시간 초과를 TimeoutError 로 올린다.
+# -in : error:BaseException = 잡은 예외
+# -out: is_timeout:bool = True 면 시간 초과
+#------------------------------------------------------------------
+def is_timeout_error(error:BaseException) -> bool:
+    current = error
+    depth = 0
+    while current is not None and depth < 10:   # 사슬이 꼬여도 무한 반복하지 않게 10단계까지만
+        if isinstance(current, TimeoutError):
+            return True   # socket.timeout 은 3.10 부터 TimeoutError 의 별칭
+        reason = getattr(current, "reason", None)   # URLError.reason
+        if isinstance(reason, TimeoutError):
+            return True
+        current = current.__cause__
+        depth = depth + 1
+    return False
+
+
 #######################################################################################################
 class LlmClassifier:
     """LLM logits 기반 C/S/O 분류기.
@@ -230,12 +305,15 @@ class LlmClassifier:
         """
         return build_cso_messages(policy=self.policy, text=text)
 
-    def classify(self, text:str) -> Tuple[dict, int]:
+    def classify(self, text:str, timeout:float=300.0, max_chars:int=0) -> Tuple[dict, int]:
         """텍스트를 C/S/O로 분류한다.
 
         -in : text = 분류할 문서 텍스트
+        -option : timeout = LLM 요청 제한 시간(초) (default=300 — 예전 동작) [bong][2026-12-17] MD-014 추가
+        -option : max_chars = 글을 앞에서 이 글자 수까지만 넣음 (0=자르지 않음 — 예전 동작) [bong][2026-12-17] MD-014 추가
         -out: Tuple[dict, int] = (분류 결과 dict, 에러코드)
                에러코드: 0=성공, 5001=서버 요청 실패, 5002=logprob 파싱 실패, 5003=빈 글 ([bong][2026-12-09] 추가)
+                        5004=제한 시간 초과 ([bong][2026-12-17] MD-014 추가 — 예전에는 5001 에 섞여 있었음)
 
         분류 결과 dict:
           {
@@ -262,8 +340,13 @@ class LlmClassifier:
                 policy=self.policy, text=text,
                 base_url=self.base_url, model=self.model, variants=self.variants,
                 logit_bias=self.bias, top_logprobs=self.top_logprobs,
+                max_chars=max_chars, timeout=timeout,   # [bong][2026-12-17] MD-014 : 기본값이면 예전과 같음
             )
         except RuntimeError as e:
+            # [bong][2026-12-17] MD-014 : 시간 초과는 따로 5004 로 (텍스트 판정 API 가 MODEL_TIMEOUT 으로 구분)
+            if is_timeout_error(e):
+                print(f"[error]LlmClassifier.classify=>제한 시간 초과 ({timeout}초)")
+                return {}, ERROR_TIMEOUT
             print(f"[error]LlmClassifier.classify=>서버 요청 실패: {e}")
             return {}, 5001
         except Exception as e:
@@ -272,16 +355,17 @@ class LlmClassifier:
 
         return classify_result, 0
 
-    def classify_with_rationale(self, text:str) -> Tuple[dict, int]:
+    def classify_with_rationale(self, text:str, timeout:float=300.0, max_chars:int=0) -> Tuple[dict, int]:
         """텍스트를 분류하고 근거도 생성한다.
 
         logits 분류만으로는 상세 근거를 알 수 없으므로,
         분류 결과에 확률 기반으로 등급별 근거 조문 호수를 매핑한다.
 
+        -option : timeout · max_chars = classify() 와 같음 (기본값이면 예전 동작) [bong][2026-12-17] MD-014 추가
         -out: Tuple[dict, int] = (분류 결과 + 근거 dict, 에러코드)
         """
         # 기본 분류 실행
-        result, error = self.classify(text)
+        result, error = self.classify(text, timeout=timeout, max_chars=max_chars)   # [bong][2026-12-17] MD-014 : 인자 전달
         if error != 0:
             return {}, error
 
@@ -308,7 +392,7 @@ class LlmClassifier:
             "primary_reason": primary_reason,
             "detail": self._generate_rationale_detail(primary_grade, probs),
             "policy_item": policy_item,
-            "keywords": self._extract_keywords(text),
+            "keywords": self._extract_keywords(self._judged_part(text=text, max_chars=max_chars)),   # [bong][2026-12-17] MD-014 : 판정한 부분에서만
         }
 
         # 결과에 근거 추가
@@ -329,12 +413,8 @@ class LlmClassifier:
         Phase 6에서 파인튜닝으로 개선 예정.
         """
         # 기본 키워드 목록 (cso_policy.yaml의 조문 내용에서 추출)
-        keyword_list = [
-            "비공개", "비밀", "대외비", "국가안보", "국방", "외교",
-            "수사", "재판", "개인정보", "주민등록번호", "계좌",
-            "영업비밀", "입찰", "감사", "인사", "부동산",
-            "보도자료", "공고", "공개",
-        ]
+        # [bong][2026-12-17] MD-014 : 모듈 상수 KEYWORD_LIST 로 옮김 (목록 · 순서 그대로)
+        keyword_list = KEYWORD_LIST
 
         found = []
         text_lower = text.lower()
@@ -344,3 +424,14 @@ class LlmClassifier:
 
         # 최대 10개만 반환
         return found[:10]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-17] MD-014 : LLM 에 실제로 넣은 부분(앞 max_chars 글자)을 돌려준다.
+    # => 키워드도 판정한 부분에서만 뽑아야 '근거'가 맞는다. max_chars=0 이면 전체 (예전 동작)
+    # -in : text:str = 분류할 글, max_chars:int = 1500
+    # -out: judged_text:str = 앞부분 (또는 전체)
+    #------------------------------------------------------------------
+    def _judged_part(self, text:str, max_chars:int) -> str:
+        if max_chars > 0:
+            return text[:max_chars]
+        return text

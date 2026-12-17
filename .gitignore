@@ -3,3 +3,5 @@
 # 유튜브에서 받은 시험용 동영상은 올리지 않음 (저작권). 코드 주석의 주소로 다시 받아 쓴다
 moai_decide/tests/samples/videos/
 .venv_cad/
+
+.venv/

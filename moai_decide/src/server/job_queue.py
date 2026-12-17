@@ -283,7 +283,7 @@ class JobStore:
                 # 1) 멱등 확인 : 같은 문서 · 같은 파일 · 같은 정책의 살아 있는 작업이 있는지
                 existing_row = conn.execute(
                     "SELECT * FROM classify_jobs WHERE doc_id = ? AND file_hash = ? AND policy_hash = ? "
-                    "AND status != ? ORDER BY created_at DESC LIMIT 1",
+                    "AND status != ? ORDER BY created_at DESC, rowid DESC LIMIT 1",   # [bong][2026-12-17] 같은 밀리초면 나중에 넣은 것
                     (doc_id, file_hash, policy_hash, JOB_ERROR),
                 ).fetchone()
                 if existing_row is not None:
@@ -347,9 +347,15 @@ class JobStore:
                 current_time = now_iso()
 
                 # 1) 다음 작업 고르기
+                #==============================================================
+                # [bong][2026-12-17] 같은 시각(밀리초)에 들어온 작업은 먼저 넣은 순서(rowid)로 꺼냄
+                # => created_at 은 밀리초까지만 기록해서, 같은 밀리초에 넣은 두 작업은 순서가 정해지지 않았다
+                #    (Python 3.12 로 옮긴 뒤 빨라져서 test_list_and_stats 가 6번에 1번꼴로 실패 — B 가 A 보다 먼저 꺼내짐)
+                # => rowid 는 INSERT 순서대로 커지므로 '먼저 넣은 것 먼저'(FIFO)가 늘 지켜진다
+                #==============================================================
                 next_row = conn.execute(
                     "SELECT job_id FROM classify_jobs WHERE status = ? AND available_at <= ? "
-                    "ORDER BY priority DESC, created_at ASC LIMIT 1",
+                    "ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1",
                     (JOB_QUEUED, current_time),
                 ).fetchone()
                 if next_row is None:

@@ -18,6 +18,11 @@
 #   [bong][2026-12-16] MD-002 등급 라벨
 #   LabelBundle · LabelByHashResponse · LabelVerifyRequest · LabelVerifyResult · LabelApplyRequest · LabelApplyResult
 #   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 : ClassifyResult.children · partial · probs_combined · container
+#   [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회 : GradeEntry · GradesResponse · GradesLookupRequest
+#   [bong][2026-12-17] MD-014 짧은 텍스트 판정 : TextContext · TextClassifyRequest · KeywordSpan · TextClassifyResult ·
+#                      TextClassifyResponse · TextApiStats
+#   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 : ClassifyOptions.system_id · repository, ClassifyResponse 태그,
+#                      N2sfSystemSummary · N2sfSummaryResponse · N2sfAggregate · N2sfReportResponse
 #----------------------------------------------------------------------
 
 from datetime import datetime, timezone
@@ -61,6 +66,16 @@ class Status(str, Enum):
 #------------------------------------------------------------------
 # 옵션: 요청 옵션
 #----------------------------------------------------------------------
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-015 : 정보시스템 · 저장소 태그 형식 (plan 'API 계약')
+#   => 영문 · 숫자 · 한글 · . _ : / - 만, 1~100자. 공백만 · 빈 값 · 제어문자 · 100자 초과는 422 로 거절
+#   => 식별자 체계(기관 정보자원 관리번호 · 문서중앙화 볼륨 ID 등)는 검사하지 않고 받은 문자열 그대로 씀 (12-17 사용자 결정 2)
+#   => 태그는 경로로 쓰지 않는다 (집계 · 표시에만). '/' 를 허용하는 것은 'nas1/hr' 같은 저장소 이름 때문
+#------------------------------------------------------------------
+TAG_PATTERN = r"^[0-9A-Za-z가-힣._:/-]{1,100}$"
+TAG_MAX_LENGTH = 100
+
+
 class ClassifyOptions(BaseModel):
     """분류 요청 시 선택 옵션"""
     max_pages:int = Field(default=20, description="문서 최대 처리 페이지 수")
@@ -75,6 +90,12 @@ class ClassifyOptions(BaseModel):
     business_code:Optional[str] = Field(default=None, description="업무 코드 (BRM 단위과제 코드 등) → business_grades.yaml BY_CODE")
     dc_id:Optional[str] = Field(default=None, description="문서중앙화 문서분류체계 분류 → BY_DC_ID (하위 분류는 상위 값을 물려받음)")
     folder_path:Optional[str] = Field(default=None, description="저장 폴더 경로 → BY_FOLDER (가장 긴 접두 규칙)")
+    # [bong][2026-12-17] MD-015 : 결과를 어느 정보시스템 · 저장소의 것으로 셀지 (N2SF 시스템 등급 집계, 선택 항목)
+    #   => 한 결과 행에 태그 하나 (같은 문서가 여러 시스템에 있으면 가장 최근 결과의 태그만 씀 — 12-17 사용자 결정 1)
+    system_id:Optional[str] = Field(default=None, min_length=1, max_length=TAG_MAX_LENGTH, pattern=TAG_PATTERN,
+                                    description="정보시스템 식별자 (예 'HR-01', 받은 그대로 저장 · 형식 검사만)")
+    repository:Optional[str] = Field(default=None, min_length=1, max_length=TAG_MAX_LENGTH, pattern=TAG_PATTERN,
+                                     description="저장소 · 볼륨 이름 (예 'nas1')")
 
 
 #------------------------------------------------------------------
@@ -179,6 +200,9 @@ class ClassifyResponse(BaseModel):
     error:Optional[ErrorInfo] = Field(default=None, description="오류 정보 (성공 시 null)")
     elapsed_ms:int = Field(default=0, description="전체 처리 시간 (밀리초)")
     timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), description="ISO 8601 처리 완료 시각")
+    # [bong][2026-12-17] MD-015 : 요청 options 의 태그를 그대로 돌려줌 (태그 없이 보낸 요청은 null)
+    system_id:Optional[str] = Field(default=None, description="정보시스템 식별자 (요청 options.system_id)")
+    repository:Optional[str] = Field(default=None, description="저장소 이름 (요청 options.repository)")
 
 
 #------------------------------------------------------------------
@@ -420,3 +444,174 @@ class ReclassifyRequest(BaseModel):
     until:Optional[str] = Field(default=None, description="결과 시각 끝 (날짜만이면 그날 끝까지)")
     grades:Optional[list] = Field(default=None, description="지금 최종 등급 ['C', 'S', 'O']")
     doc_ids:Optional[list] = Field(default=None, description="문서 ID 목록 (doc_id 없던 결과는 입력 경로)")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회 (GET /grades · POST /grades/lookup)
+#   => 등급 · policy_version · request_id 는 MD-001 콜백 본문(result.final_grade 또는 result.code · policy_version ·
+#      result.request_id)과 같은 의미 · 같은 값 (FR-009)
+#------------------------------------------------------------------
+class GradeEntry(BaseModel):
+    """문서 ID 하나의 지금 유효 등급과 외부 AI 전송 허용 여부"""
+    doc_id:str = Field(description="요청한 문서 ID (문서중앙화 지식 ID)")
+    status:str = Field(description="found(최신 결과 성공) | not_found(결과 없음) | error(최신 결과가 분류 실패)")
+    grade:Optional[str] = Field(default=None, description="지금 유효 등급 C · S · O (사람 확정 우선, 검토 대기면 잠정 등급과 높은 쪽). found 가 아니면 null")
+    grade_source:Optional[str] = Field(default=None, description="등급 출처 content | business | business_inferred | manual")
+    manual_override:bool = Field(default=False, description="true 면 사람이 확정한 등급")
+    review_status:Optional[str] = Field(default=None, description="auto_confirmed | needs_review | reviewed | pending_approval (트리아지 전 결과는 null)")
+    confidence:Optional[float] = Field(default=None, description="저장된 AI 판정 최고 확률")
+    policy_version:Optional[str] = Field(default=None, description="판정 때의 정책 묶음 지문 'sha256:…' (콜백 policy_version 과 같은 값)")
+    classified_at:Optional[str] = Field(default=None, description="최신 결과 저장 시각 (ISO)")
+    request_id:Optional[str] = Field(default=None, description="최신 결과의 요청 ID (상세는 GET /results/{request_id})")
+    error_code:Optional[str] = Field(default=None, description="status=error 일 때 분류 실패 코드")
+    last_success_grade:Optional[str] = Field(default=None, description="status=error 일 때 직전 성공 결과의 등급 (참고용 — 허용 판단에 쓰지 않음)")
+    last_success_request_id:Optional[str] = Field(default=None, description="status=error 일 때 직전 성공 결과의 요청 ID")
+    ai_allowed:bool = Field(description="true 면 외부 AI 로 보내도 됨 (모르면 false)")
+    ai_reason:str = Field(description="grade_o | grade_not_o | review_pending | not_classified | classify_failed")
+
+
+class GradesResponse(BaseModel):
+    """등급 조회 응답 (요청 순서 그대로, 중복 ID 는 한 번만)"""
+    count:int = Field(description="items 개수 (중복 · 빈 값을 뺀 문서 ID 수)")
+    max_ids:int = Field(description="한 요청의 최대 문서 ID 수 (GRADES_API.MAX_IDS)")
+    items:list[GradeEntry] = Field(default_factory=list)
+
+
+class GradesLookupRequest(BaseModel):
+    """POST /grades/lookup 요청 본문 (URL 길이 한계 때문에 많은 ID 는 본문으로)"""
+    doc_ids:list[str] = Field(description="조회할 문서 ID 목록 ['DOC-1', 'DOC-2']")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-014 짧은 텍스트 실시간 등급 판정 (POST /classify/text · GET /classify/text/stats)
+#   => 파일 경로 없이 텍스트 본문을 받는다. ClassifyRequest 의 path 필수 계약을 깨지 않으려고 따로 둔다 (plan R1).
+#   => 결과 저장 때 source_type 은 'text' 문자열 (SourceType 열거형에는 넣지 않음 — /classify 가 'text' 를 받게 되므로)
+#------------------------------------------------------------------
+class TextContext(str, Enum):
+    """텍스트 출처 맥락 (지금은 로그 · 지표용, 판정에는 쓰지 않음)"""
+    PROMPT = "prompt"   # 생성형 AI 프롬프트
+    PASTE = "paste"     # 복사 · 붙여넣기 내용
+    EMAIL = "email"     # 메일 본문
+    OTHER = "other"     # 기타
+
+
+class TextClassifyRequest(BaseModel):
+    """POST /classify/text 요청 본문"""
+    text:str = Field(description="판정할 텍스트 (정규화 후 TEXT_API.MIN_CHARS 이상, 원문 TEXT_API.MAX_INPUT_CHARS 이하)")
+    context:TextContext = Field(default=TextContext.OTHER, description="출처 맥락 prompt | paste | email | other")
+    include_spans:bool = Field(default=True, description="true 면 근거 키워드의 원문 위치(spans)를 돌려줌 (TEXT_API.INCLUDE_SPANS 가 false 면 무시)")
+    client_ref:Optional[str] = Field(default=None, max_length=128, description="호출 측 추적 ID (로그에 남김, 최대 128자)")
+
+
+class KeywordSpan(BaseModel):
+    """근거 키워드 하나의 원문 위치 (코드 포인트 인덱스, text[start:end] == keyword)"""
+    keyword:str = Field(description="키워드 문자열")
+    start:int = Field(description="원문 기준 시작 위치 (0부터)")
+    end:int = Field(description="원문 기준 끝 위치 (이 위치 앞까지)")
+    in_judged_part:bool = Field(description="false 면 판정 상한을 넘어 LLM 이 보지 않은 뒤쪽 부분")
+
+
+class TextClassifyResult(BaseModel):
+    """텍스트 판정 결과"""
+    label:str = Field(description="critical / secure / open")
+    code:str = Field(description="C / S / O")
+    confidence:float = Field(description="판정 등급의 확률 (0~1)")
+    probs:dict = Field(description="세 등급 확률 {critical, secure, open} (합 1)")
+    primary_reason:str = Field(description="주 근거 한 줄 요약")
+    detail:str = Field(default="", description="상세 근거 (잘렸으면 '앞 N자만 보고 판정함' 포함)")
+    policy_item:str = Field(default="O", description="조문 호수 범위 (1~4 · 5~8 · O)")
+    keywords:list = Field(default_factory=list, description="판정한 부분에서 찾은 근거 키워드 (중복 없음, 최대 10개)")
+    spans:list[KeywordSpan] = Field(default_factory=list, description="키워드 위치 목록 (원문 전체 기준, 같은 키워드가 여러 번이면 모두)")
+    truncated:bool = Field(default=False, description="true 면 판정 상한을 넘어 앞부분만 판정함")
+    judged_chars:int = Field(default=0, description="LLM 에 실제로 넣은 글자 수 (정규화 글 기준)")
+    text_length:int = Field(default=0, description="요청 원문 글자 수")
+    review_status:Optional[str] = Field(default=None, description="트리아지 신호 auto_confirmed | needs_review (검토 목록에는 올리지 않음, 꺼져 있으면 null)")
+    review_reason:Optional[str] = Field(default=None, description="검토가 필요한 이유 (underclass_risk_c 등)")
+
+
+class TextClassifyResponse(BaseModel):
+    """POST /classify/text 응답 본문 (오류도 같은 형식)"""
+    request_id:str = Field(default_factory=lambda: str(uuid4()), description="요청 식별자 (UUID v4)")
+    status:Status = Field(description="success / error")
+    result:Optional[TextClassifyResult] = Field(default=None, description="판정 결과 (오류면 null)")
+    error:Optional[ErrorInfo] = Field(default=None, description="오류 정보 TEXT_EMPTY · TEXT_INVALID · TEXT_TOO_LONG · BUSY · MODEL_ERROR · MODEL_TIMEOUT")
+    cached:bool = Field(default=False, description="true 면 캐시 적중 (모델을 부르지 않음)")
+    policy_version:Optional[str] = Field(default=None, description="판정에 쓴 정책 묶음 지문 'sha256:…'")
+    model_ms:int = Field(default=0, description="LLM 판정 시간 (밀리초, 캐시 적중이면 0)")
+    elapsed_ms:int = Field(default=0, description="서버 처리 시간 (밀리초)")
+    timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), description="ISO 8601 처리 완료 시각")
+
+
+class TextApiStats(BaseModel):
+    """GET /classify/text/stats 응답 (서버 시작 뒤 누적, 지연은 최근 METRICS_WINDOW 건)"""
+    requests:int = Field(description="받은 요청 수 (입력 오류 · 거절 포함)")
+    successes:int = Field(description="성공 응답 수")
+    cache_hits:int = Field(description="캐시 적중 수")
+    cache_hit_rate:float = Field(description="캐시 적중 / 성공")
+    busy_rejects:int = Field(description="BUSY 거절 수")
+    errors_by_code:dict = Field(default_factory=dict, description="오류 코드별 건수")
+    p50_ms:Optional[float] = Field(default=None, description="성공 응답 지연 p50 (밀리초)")
+    p95_ms:Optional[float] = Field(default=None, description="성공 응답 지연 p95")
+    miss_p50_ms:Optional[float] = Field(default=None, description="캐시 미적중 p50")
+    miss_p95_ms:Optional[float] = Field(default=None, description="캐시 미적중 p95")
+    hit_p50_ms:Optional[float] = Field(default=None, description="캐시 적중 p50")
+    hit_p95_ms:Optional[float] = Field(default=None, description="캐시 적중 p95")
+    samples:int = Field(default=0, description="지연 표본 수")
+    since:str = Field(description="지표를 모으기 시작한 시각")
+    cache_entries:int = Field(default=0, description="지금 캐시 항목 수")
+    max_concurrency:int = Field(description="동시 처리 한도 (TEXT_API.MAX_CONCURRENCY)")
+    in_flight:int = Field(default=0, description="지금 LLM 판정 중인 요청 수")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 (GET /reports/n2sf, US2)
+#   => 집계 단위 = 문서 단위 최신 결과 (doc_id, 없으면 입력 경로 — MD-006 과 같은 기준)
+#   => 현재 등급 = final_grade → 없으면 code, 검토 · 승인 대기면 잠정 등급과 비교해 높은 쪽 (MD-007 effective_grade 와 같음)
+#   => candidate_grade 는 '시스템 등급 후보' — 확정은 보안 담당자 (FR-005)
+#------------------------------------------------------------------
+class N2sfSystemSummary(BaseModel):
+    """시스템 하나의 요약 (system_id 없이 부른 목록의 한 줄)"""
+    system_id:str = Field(description="정보시스템 식별자 (태그 없는 결과는 '(미지정)')")
+    total:int = Field(description="문서 수 (문서 단위 최신 결과, 실패 포함)")
+    by_grade:dict = Field(description="현재 등급별 문서 수 {C, S, O} (실패 · 미확정 제외 정책이면 그것도 뺌)")
+    candidate_grade:Optional[str] = Field(default=None, description="시스템 등급 후보 = 가장 높은 현재 등급 (문서 없으면 null)")
+    pending:int = Field(description="미확정 (검토 대기 · 승인 대기) 문서 수")
+    failed:int = Field(description="분류 실패 문서 수 (등급 분포에서 뺌)")
+
+
+class N2sfSummaryResponse(BaseModel):
+    """GET /reports/n2sf (system_id 없음) — 시스템별 요약 목록"""
+    generated_at:str = Field(description="만든 시각 (ISO 8601)")
+    period:dict = Field(description="기간 {since, until} (없으면 null)")
+    pending_policy:str = Field(description="미확정 처리 방식 provisional | exclude")
+    candidate_note:str = Field(description="후보 등급 안내 문구 (사람 확정 필요)")
+    total:int = Field(description="모든 시스템의 문서 수 합")
+    unassigned:int = Field(description="태그 없는 문서 수 ('(미지정)' 묶음)")
+    systems:list[N2sfSystemSummary] = Field(description="시스템별 요약 (system_id 순, '(미지정)' 은 맨 끝)")
+
+
+class N2sfAggregate(BaseModel):
+    """시스템 하나의 등급 집계 (GET /reports/n2sf?system_id=…)"""
+    total:int = Field(description="문서 수 (문서 단위 최신 결과, 실패 포함)")
+    graded:int = Field(description="등급 분포에 든 문서 수")
+    by_grade:dict = Field(description="현재 등급별 문서 수 {C, S, O}")
+    ratio:dict = Field(description="등급별 비율 {C, S, O} (graded 기준, 소수 넷째 자리)")
+    candidate_grade:Optional[str] = Field(default=None, description="시스템 등급 후보 (가장 높은 현재 등급, 없으면 null)")
+    pending:int = Field(description="미확정 문서 수 (검토 대기 · 승인 대기)")
+    pending_by_grade:dict = Field(description="미확정 문서의 현재(잠정) 등급별 수 {C, S, O}")
+    failed:int = Field(description="분류 실패 문서 수")
+    key_weak:int = Field(description="doc_id 없이 경로로 묶은 문서 수 ('키 약함')")
+    by_review_status:dict = Field(description="검토 상태별 수 {auto_confirmed, needs_review, reviewed, pending_approval, untriaged}")
+    repositories:dict = Field(description="저장소별 문서 수 (태그 없으면 '(미지정)')")
+
+
+class N2sfReportResponse(BaseModel):
+    """GET /reports/n2sf?system_id=… — 시스템 하나의 집계 (US2 JSON, 표본 · 하향 이력은 US3)"""
+    system_id:str = Field(description="정보시스템 식별자")
+    repository:Optional[str] = Field(default=None, description="저장소로 좁혔으면 그 이름")
+    generated_at:str = Field(description="만든 시각 (ISO 8601)")
+    period:dict = Field(description="기간 {since, until}")
+    pending_policy:str = Field(description="미확정 처리 방식 provisional | exclude")
+    candidate_note:str = Field(description="후보 등급 안내 문구 (사람 확정 필요, 미확정 건수)")
+    summary:N2sfAggregate = Field(description="등급 집계")
+    policy:dict = Field(description="적용된 정책 묶음 지문 {versions: {지문: 문서 수}} (지문 없는 옛 결과는 '(없음)')")

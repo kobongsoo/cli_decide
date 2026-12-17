@@ -20,7 +20,14 @@
 # [bong][2026-12-15] 폴더를 opencode/cli_decide 에서 project/cli_decide 로 옮김
 APP_DIR="/Volumes/데이터/project/cli_decide/moai_decide"   # 분류 서버 폴더 (uvicorn 을 여기서 실행해야 src 를 찾음)
 APP_PORT=9100                                                       # 분류 서버 포트 (config/settings.yaml SERVER.PORT 와 같게)
-APP_PYTHON="/usr/bin/python3"                                       # fastapi·uvicorn 이 설치된 시스템 파이썬 3.9
+#==============================================================
+# [bong][2026-12-17] 분류 서버를 시스템 파이썬 3.9 → 서버 전용 가상환경 .venv (Python 3.12) 로 옮김
+# => 3.9 는 2025-10 에 보안 지원이 끝났고(납품 보안 점검에서 걸릴 수 있음), numpy 등이 3.9 용 마지막 판에 묶여 있었다
+# => 만들기 : cd moai_decide && uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+# => 시험   : .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   (2026-12-17 407개 통과, 3.9 와 같음)
+# => 되돌리기 : 아래 줄을 APP_PYTHON="/usr/bin/python3" 로 바꾸면 예전 3.9 로 돈다
+#==============================================================
+APP_PYTHON="${APP_DIR}/.venv/bin/python"                            # 분류 서버 전용 가상환경 파이썬 3.12 (fastapi · uvicorn 설치됨)
 APP_LOG="/tmp/moai_decide_server.log"                               # 분류 서버 로그
 DOCS_URL="http://127.0.0.1:${APP_PORT}/docs"                        # 열 페이지 (FastAPI 자동 API 시험 화면)
 
@@ -125,6 +132,12 @@ if is_port_open $APP_PORT; then
 else
     echo "  → 꺼져 있어서 뒤에서 켭니다 (로그: ${APP_LOG})"
     cd "$APP_DIR" || { echo "  ✗ 폴더가 없습니다: ${APP_DIR}"; read -k1 "?아무 키나 누르면 닫힙니다…"; exit 1; }
+    # [bong][2026-12-17] 서버 가상환경이 없으면 만드는 방법을 알려 주고 멈춤 (새 PC · 폴더를 새로 받은 경우)
+    if [[ ! -x "$APP_PYTHON" ]]; then
+        echo "  ✗ 서버 파이썬이 없습니다: ${APP_PYTHON}"
+        echo "    만들기 : cd \"${APP_DIR}\" && uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt"
+        read -k1 "?아무 키나 누르면 닫힙니다…"; exit 1
+    fi
     nohup "$APP_PYTHON" -m uvicorn src.server.app:app --host 0.0.0.0 --port $APP_PORT >> "$APP_LOG" 2>&1 &   # >> : 기존 로그 뒤에 이어 씀
 fi
 

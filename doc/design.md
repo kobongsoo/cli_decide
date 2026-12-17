@@ -119,6 +119,8 @@ moai_decide/
 | `options.max_frames` | int | 동영상 최대 장면 수 (기본 12) |
 | `options.max_audio_sec` | int | 음성 최대 전사 시간(초) (기본 1200 = 20분) |
 | `options.use_embedding` | bool | 임베딩 기반 유사 문서 검색 활성화 여부 (기본 false — 옵션) |
+| `options.system_id` | str | (2026-12-17, MD-015) 정보시스템 식별자 태그 (선택, 영문 · 숫자 · 한글 · `._:/-` 1~100자, 틀리면 422). 결과 `system_id` 컬럼 · 응답 `system_id` 에 그대로 |
+| `options.repository` | str | (MD-015) 저장소 · 볼륨 이름 태그 (선택, 형식 같음) |
 
 ### 4-2. 입력 경로 처리 방식
 
@@ -617,9 +619,18 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `POST` | `/reclassify` | (MD-006) 조건으로 고른 결과를 비동기 작업(우선순위 `RECLASSIFY.PRIORITY`)으로 다시 분류 → `{batch_id, total, queued, missing}` (ASYNC.ENABLED 필요) |
 | `GET` | `/reclassify/{batch_id}` | (MD-006) 재분류 진행률 (queued · running · done · error · missing) · 등급이 바뀐 수 |
 | `GET` | `/statistics/changes` | (MD-006) 기간별 등급 변경 리포트 (원인 · 전이 · 바뀐 구성 요소 · 모델 · 키 약함) |
+| `GET` | `/grades?doc_ids=D1,D2` | (2026-12-17, MD-007) 문서 ID 묶음의 지금 유효 등급 · 정책 버전 · 검토 상태 · 외부 AI 전송 허용 여부(`ai_allowed` · `ai_reason`) |
+| `POST` | `/grades/lookup` | (MD-007) 같은 조회를 본문 `{"doc_ids": [...]}` 로 (ID 가 많을 때, 최대 `GRADES_API.MAX_IDS`) |
+| `POST` | `/classify/text` | (2026-12-17, MD-014) 파일 없이 텍스트(프롬프트 · 붙여넣기 · 메일 본문)로 C/S/O · 확률 · 근거 키워드와 원문 위치(`spans`) — LLM 8082 만, 해시 키 캐시 · 동시 한도(`BUSY` 503 + `Retry-After`), 원문 저장 안 함 |
+| `GET` | `/classify/text/stats` | (MD-014) 텍스트 판정 경로 지표 — 요청 수 · 캐시 적중률 · BUSY 거절 · 오류 코드별 · 지연 p50 · p95 |
+| `GET` | `/reports/n2sf` | (2026-12-17, MD-015) 정보시스템별 요약 목록 — 문서 단위 최신 결과의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 (태그 없는 결과는 `(미지정)`) |
+| `GET` | `/reports/n2sf?system_id=HR-01` | (MD-015) 시스템 하나의 등급 집계 (JSON) — 분포 · 비율 · 후보 · 미확정 · 실패 · 키 약함 · 검토 상태 · 저장소 · 정책 지문. `repository` · `since` · `until` 로 좁힘. `format=html·csv` 는 US3(미구현, 400) |
 
 > 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `doc/비동기분류API_사용설명서_20261216.md`.
 > 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `doc/등급라벨_사용설명서_20261216.md`.
+> 등급 조회는 `GRADES_API.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 규격은 `doc/등급조회API_사용설명서_20261217.md`, 인덱서 · AI 프록시 계약은 `doc/MD-007_등급조회_연동계약.md`.
+> 텍스트 판정은 `TEXT_API.ENABLED: true`(기본) 일 때 열린다 (아니면 404). 규격은 `doc/텍스트판정API_사용설명서_20261217.md`, 지연 측정은 `doc/텍스트판정API_평가보고서_20261217.md`.
+> 시스템 등급 집계는 `REPORT_N2SF.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 현재 등급 규칙은 MD-007 과 같다(final_grade → code, 검토 대기면 잠정 등급과 비교해 높은 쪽). 규격은 `doc/시스템등급집계_사용설명서_20261217.md`.
 > 트리아지는 `TRIAGE.ENABLED: true`(기본) 면 분류 결과에 `review_status` 등을 붙인다. 규격은 `doc/트리아지검토_사용설명서_20261216.md`, 문턱 근거는 `doc/트리아지_보정_20261216.md`.
 
 ### 8-2. POST /classify 요청·응답 예시

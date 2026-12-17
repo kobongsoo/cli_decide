@@ -8,6 +8,7 @@
 #     BLOCK_PRIVATE_URLS : true 면 내부망·localhost 주소(URL)를 막음 (SSRF 방지)
 #     INCLUDE_EXCERPT    : true 면 응답 근거(detail)에 추출 글·대사 일부를 담음
 #   [bong][2026-12-16] ASYNC.CALLBACK_ALLOW_HOSTS : 비동기 분류 콜백을 보낼 수 있는 호스트 목록 (is_callback_url_allowed)
+#   [bong][2026-12-17] MD-014 TEXT_API.MIN_CHARS · MAX_INPUT_CHARS : 텍스트 판정 입력 길이 · NUL 검사 (validate_text_input)
 # - 만든 이유 :
 #     서버가 0.0.0.0 으로 열려 있고 인증이 없어서, 같은 망의 누구나
 #     ① 서버 컴퓨터의 아무 파일 경로나 넣어 분류시키고 (예: /Users/.../.ssh/...)
@@ -24,6 +25,9 @@ import os
 import socket
 import urllib.parse
 from typing import Tuple
+
+# [bong][2026-12-17] MD-014 텍스트 판정 입력 검사 (TEXT_API 기본값 · 정규화)
+from src.server.text_api import merge_text_api_settings, normalize_text
 
 
 #------------------------------------------------------------------
@@ -251,3 +255,40 @@ def is_safe_archive_member(name:str) -> Tuple[bool, str]:
         return False, "상위 폴더('..') 포함"
 
     return True, ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-014 : 텍스트 판정 요청의 본문을 검사한다. (모델 호출 전, 경로 검사 validate_source_path 대신)
+# => 순서 : 길이 초과(가장 싸고, 긴 글을 더 다루지 않게) → NUL 문자 → 정규화 후 빈 글 · 최소 길이
+# => 오류 메시지에는 원문을 넣지 않는다 (길이 · 허용값만, FR-007)
+# -in : text:str = 요청 본문
+# -in : settings:dict = settings.yaml 전체 (TEXT_API.MIN_CHARS · MAX_INPUT_CHARS 사용)
+# -out: ok:bool = True 면 통과
+# -out: code:str = 'TEXT_TOO_LONG' | 'TEXT_INVALID' | 'TEXT_EMPTY' (통과면 "")
+# -out: message:str = 사람이 읽을 설명 (통과면 "")
+#------------------------------------------------------------------
+def validate_text_input(text:str, settings:dict) -> Tuple[bool, str, str]:
+    assert isinstance(settings, dict), f'settings must be dict'
+    text_settings = merge_text_api_settings(settings)
+    max_input_chars = int(text_settings["MAX_INPUT_CHARS"])   # 이보다 길면 거부
+    min_chars = int(text_settings["MIN_CHARS"])               # 정규화 후 이보다 짧으면 거부
+
+    if text is None:
+        text = ""
+
+    # 1) 허용 길이 초과 (원문 글자 수 기준)
+    if len(text) > max_input_chars:
+        return False, "TEXT_TOO_LONG", f"텍스트가 너무 깁니다 ({len(text)}자 > 허용 {max_input_chars}자)."
+
+    # 2) NUL 문자 : 이진 자료를 글로 잘못 보낸 경우가 대부분이라 판정하지 않음
+    if "\x00" in text:
+        return False, "TEXT_INVALID", "텍스트에 NUL 문자(\\x00)가 있어 판정하지 않았습니다."
+
+    # 3) 정규화 후 빈 글 · 최소 길이
+    normalized_length = len(normalize_text(text))
+    if normalized_length == 0:
+        return False, "TEXT_EMPTY", "판정할 텍스트가 비어 있습니다 (공백 · 제어 문자만 있음)."
+    if normalized_length < min_chars:
+        return False, "TEXT_EMPTY", f"텍스트가 너무 짧습니다 ({normalized_length}자 < 최소 {min_chars}자)."
+
+    return True, "", ""
