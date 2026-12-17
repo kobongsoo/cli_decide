@@ -635,3 +635,53 @@ class N2sfReportResponse(BaseModel):
     lowering:list = Field(default_factory=list, description="하향 · 변경 이력 (최근 순) [{doc_key, key_weak, input_path, from_grade, to_grade, cause, "
                                                             "cause_label, reason, actor, created_at, request_id, changed_components, changed_models, sources, masked}]")
     lowering_truncated:bool = Field(default=False, description="이력이 REPORT_N2SF.MAX_HISTORY 를 넘어 잘렸는지")
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-015 US4 : 기존 결과에 태그 일괄 지정 (POST /reports/tags · 되돌리기 · 기록)
+#######################################################################################################
+class TagAssignRequest(BaseModel):
+    """POST /reports/tags — 이미 저장된 결과에 정보시스템 · 저장소 태그를 일괄로 붙인다 (등급 · 검토 상태는 안 바꿈)"""
+    path_prefix:Optional[str] = Field(default=None, min_length=1, max_length=1000,
+                                      description="이 글자로 시작하는 입력 경로의 결과 (doc_ids 와 둘 중 하나). 예 '/mnt/nas1/hr/'")
+    doc_ids:Optional[list[str]] = Field(default=None, min_length=1, max_length=10000,
+                                        description="이 doc_id 들의 결과 (path_prefix 와 둘 중 하나, 최대 10000개)")
+    system_id:str = Field(min_length=1, max_length=TAG_MAX_LENGTH, pattern=TAG_PATTERN, description="붙일 정보시스템 식별자")
+    repository:Optional[str] = Field(default=None, min_length=1, max_length=TAG_MAX_LENGTH, pattern=TAG_PATTERN,
+                                     description="붙일 저장소 이름 (없으면 저장소 칸은 그대로 둠)")
+    overwrite:bool = Field(default=False, description="이미 다른 태그가 붙은 결과도 바꿀지 (기본은 건너뜀)")
+    dry_run:bool = Field(default=True, description="true(기본)면 건수 · 표본만 보고 아무것도 안 바꿈")
+    expected_updates:Optional[int] = Field(default=None, ge=0,
+                                           description="실제 적용(dry_run=false) 때 필수 — 미리보기의 to_update. 지금 계산과 다르면 409")
+    actor:str = Field(default="", description="실행자 (비면 X-Reviewer 헤더, 실제 적용 · 되돌리기 때 필수)")
+
+
+class TagAssignResponse(BaseModel):
+    """POST /reports/tags 응답"""
+    batch_id:Optional[str] = Field(default=None, description="실제 적용했으면 배치 ID (되돌리기에 씀), 미리보기면 null")
+    dry_run:bool = Field(description="미리보기였는지")
+    system_id:str = Field(description="붙인(붙일) 시스템 태그")
+    repository:Optional[str] = Field(default=None, description="붙인(붙일) 저장소 태그 (null 이면 저장소는 그대로)")
+    overwrite:bool = Field(description="다른 태그도 덮었는지")
+    matched:int = Field(description="조건에 맞는 결과 행 수 (옛 결과 행 포함)")
+    to_update:int = Field(description="바꿀(바꾼) 행 수 — 실제 적용 때 expected_updates 로 넘길 값")
+    unchanged:int = Field(description="이미 같은 태그라 그대로인 행 수")
+    skipped_tagged:int = Field(description="다른 태그가 붙어 있어 건너뛴 행 수 (overwrite=false)")
+    updated:int = Field(description="실제로 바꾼 행 수 (미리보기면 0)")
+    documents:int = Field(description="바꿀 행이 속한 문서 수 (doc_id, 없으면 경로)")
+    samples:list = Field(description="바꿀 행 표본 (최대 20) [{request_id, doc_id, input_path, old_system_id, old_repository}]")
+    note:str = Field(default="", description="안내 문구")
+
+
+class TagUndoResponse(BaseModel):
+    """POST /reports/tags/{batch_id}/undo 응답"""
+    batch_id:str = Field(description="되돌린 배치 ID")
+    restored:int = Field(description="이전 태그로 되돌린 행 수")
+    skipped_changed:int = Field(description="그 뒤 태그가 또 바뀌어 되돌리지 않은 행 수")
+    undone_at:Optional[str] = Field(default=None, description="되돌린 시각")
+
+
+class TagAssignmentListResponse(BaseModel):
+    """GET /reports/tags — 태그 일괄 지정 기록 (최근 순)"""
+    batches:list = Field(description="[{batch_id, criteria, system_id, repository, overwrite, actor, matched, updated, created_at, "
+                                     "undone_at, undone_by, undone_count}]")

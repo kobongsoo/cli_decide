@@ -56,6 +56,10 @@
 #   GET  /reports/n2sf                  — 시스템별 요약 목록 (태그 없는 결과는 '(미지정)')
 #   GET  /reports/n2sf?system_id=HR-01  — 그 시스템의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 · 키 약함 (JSON)
 #   [bong][2026-12-17] MD-015 US3 : + 근거 표본 · 하향 이력 · 정책 · 모델 · 취급 등급, &format=html|csv 로 제출용 파일
+#   [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정 (등급 · 검토 상태는 안 바꿈)
+#   POST /reports/tags                  — 경로 접두 · doc_id 목록으로 태그 붙이기 (dry_run 기본, 적용은 expected_updates 확인)
+#   POST /reports/tags/{batch_id}/undo  — 한 번 되돌리기 (X-Reviewer 필수)
+#   GET  /reports/tags                  — 일괄 지정 기록 (최근 순)
 #   [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 (AUDIT.ENABLED, 꺼져 있으면 503 — 코드는 src/server/audit_api.py)
 #   POST /audit/batch                   — 등록부(registry_path · csv_text · rows)를 판정과 비교해 행별 불일치 유형 (등급은 안 바꿈)
 #   GET  /audit/{audit_id}              — 점검 결과 다시 조회 · GET /audit/{audit_id}/report?format=csv|html — 리포트
@@ -203,6 +207,10 @@ from urllib.parse import quote as url_quote
 from fastapi.responses import Response
 from src.server.report_n2sf import (build_full_report, make_scope, render_html, render_csv, report_file_name,
                                     SAMPLE_LIMIT_MAX)
+# [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정
+from src.server.schemas import TagAssignRequest, TagAssignResponse, TagUndoResponse, TagAssignmentListResponse
+from src.server.result_store import (TAG_ERROR_EXPECTED_MISMATCH, TAG_ERROR_TOO_MANY, TAG_ERROR_NOT_FOUND,
+                                     TAG_ERROR_ALREADY_UNDONE)
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -4622,6 +4630,130 @@ def _report_file_headers(system_id:str, extension:str, handling_grade:str) -> di
             ascii_name = ascii_name + "_"
     disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{url_quote(file_name)}"
     return {"Content-Disposition": disposition, "X-Report-Handling-Grade": handling_grade}
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-015 US4 기존 결과에 태그 일괄 지정 (POST /reports/tags · /reports/tags/{batch_id}/undo · GET /reports/tags)
+#   => 태그 도입 전 결과를 다시 분류하지 않고 시스템 리포트에 넣으려고. 등급 · 검토 상태 · 이력은 바꾸지 않는다 (FR-011)
+#   => 운영 DB 안전 장치 : 미리보기 기본(dry_run=true) → 실제 적용은 미리보기 건수(expected_updates) 확인 + 실행자 필수
+#      → 바꾼 행의 이전 태그를 남겨 되돌리기(undo) 가능, 다른 태그가 붙은 행은 overwrite=true 일 때만, 한 번 상한 TAG_MAX_ROWS
+#######################################################################################################
+TAG_NOTE_DRY_RUN = "미리보기입니다 — 아무것도 바꾸지 않았습니다. 적용하려면 dry_run=false, expected_updates={to_update} 로 다시 보내세요."
+TAG_NOTE_APPLIED = "적용했습니다. 되돌리려면 POST /reports/tags/{batch_id}/undo"
+
+
+#------------------------------------------------------------------
+# 태그 일괄 지정 요청을 검사한다. (틀리면 HTTPException)
+# -in : request:TagAssignRequest
+# -out: 없음 (422 : 조건 둘 다 · 둘 다 없음 · 제어문자 · 빈 doc_id · 적용인데 expected_updates 없음)
+#------------------------------------------------------------------
+def _check_tag_request(request:TagAssignRequest):
+    # 1) 조건은 경로 접두 · doc_id 목록 둘 중 하나만 (둘 다면 뜻이 모호 — AND 인지 OR 인지)
+    has_prefix = request.path_prefix is not None
+    has_doc_ids = request.doc_ids is not None
+    if has_prefix == has_doc_ids:
+        raise HTTPException(status_code=422, detail="path_prefix 와 doc_ids 중 하나만 주세요.")
+
+    # 2) 경로 접두 : 제어문자 없음 (로그 · 비교를 흐리지 않게)
+    if has_prefix:
+        for character in request.path_prefix:
+            if ord(character) < 32 or ord(character) == 127:
+                raise HTTPException(status_code=422, detail="path_prefix 에 제어문자가 있습니다.")
+
+    # 3) doc_id : 빈 값 · 너무 긴 값 없음
+    if has_doc_ids:
+        for doc_id in request.doc_ids:
+            if not doc_id.strip() or len(doc_id) > 500:
+                raise HTTPException(status_code=422, detail="doc_ids 에 빈 값이나 500자를 넘는 값이 있습니다.")
+
+    # 4) 실제 적용이면 미리보기 건수 필수
+    if not request.dry_run and request.expected_updates is None:
+        raise HTTPException(status_code=422,
+                            detail="dry_run=false 면 expected_updates(미리보기의 to_update)가 필요합니다. 먼저 dry_run=true 로 보내 건수를 확인하세요.")
+
+
+#------------------------------------------------------------------
+# POST /reports/tags — 기존 결과에 태그 일괄 지정 (미리보기 기본)
+# -in : request:TagAssignRequest = {path_prefix | doc_ids, system_id, repository?, overwrite, dry_run, expected_updates}
+# -option : X-Reviewer 헤더 = 실행자 (본문 actor 가 비었을 때, 실제 적용이면 필수)
+# -out: TagAssignResponse
+#       => 400 : 실제 적용인데 실행자 없음 / 409 : 미리보기 뒤 대상이 바뀜(expected_updates 다름) /
+#          422 : 형식 · 조건 오류 · TAG_MAX_ROWS 초과 / 503 : REPORT_N2SF.ENABLED=false / 401 : API 키
+#------------------------------------------------------------------
+@app.post("/reports/tags", response_model=TagAssignResponse)
+def assign_report_tags(request:TagAssignRequest, x_reviewer:Optional[str] = Header(default=None)):
+    # 1) 켜짐 · 설정
+    report_settings = merge_report_settings(_load_settings())
+    if not report_settings.get("ENABLED", True):
+        raise HTTPException(status_code=503, detail="정보시스템 등급 집계가 꺼져 있습니다 (settings.yaml REPORT_N2SF.ENABLED).")
+
+    # 2) 검사 · 실행자 (미리보기는 실행자 없어도 됨)
+    _check_tag_request(request=request)
+    actor = (request.actor or "").strip() or (x_reviewer or "").strip()
+    if not request.dry_run:
+        actor = _resolve_actor(body_value=request.actor, header_value=x_reviewer, field_name="actor")
+
+    # 3) 실행 (미리보기 · 적용 모두 저장소 한 함수 — 같은 계산이라 건수가 어긋나지 않음)
+    batch_id = ""
+    if not request.dry_run:
+        batch_id = "tag-" + uuid4().hex
+    max_rows = int(report_settings.get("TAG_MAX_ROWS") or 100000)
+    result, error = get_result_store().assign_tags(
+        system_id=request.system_id, repository=request.repository, path_prefix=request.path_prefix,
+        doc_ids=request.doc_ids, overwrite=request.overwrite, dry_run=request.dry_run,
+        expected_updates=request.expected_updates, max_rows=max_rows, actor=actor,
+        exclude_source_types=report_settings.get("EXCLUDE_SOURCE_TYPES") or [], batch_id=batch_id)
+
+    # 4) 오류 → HTTP
+    if error == TAG_ERROR_EXPECTED_MISMATCH:
+        raise HTTPException(status_code=409, detail=f"미리보기 뒤 대상이 바뀌었습니다 (expected_updates={request.expected_updates}, "
+                                                    f"지금 to_update={result['to_update']}). 다시 미리보기 하세요.")
+    if error == TAG_ERROR_TOO_MANY:
+        raise HTTPException(status_code=422, detail=f"바꿀 행이 {result['to_update']}개로 한 번 상한(REPORT_N2SF.TAG_MAX_ROWS={max_rows})을 넘습니다. "
+                                                    "경로 접두를 좁혀 나눠 보내세요.")
+    if error:
+        raise HTTPException(status_code=500, detail="태그 일괄 지정 중 DB 오류가 났습니다 (아무것도 바꾸지 않았습니다).")
+
+    # 5) 응답 (미리보기면 다음에 보낼 값을 안내)
+    note = TAG_NOTE_DRY_RUN.format(to_update=result["to_update"])
+    if not request.dry_run:
+        note = TAG_NOTE_APPLIED.format(batch_id=batch_id)
+    print(f"*[n2sf-tags] dry_run={request.dry_run} system_id={request.system_id} repository={request.repository or '-'} "
+          f"matched={result['matched']} to_update={result['to_update']} updated={result['updated']} actor={actor or '-'}")
+    return TagAssignResponse(system_id=request.system_id, repository=request.repository, overwrite=request.overwrite,
+                             note=note, **result)
+
+
+#------------------------------------------------------------------
+# POST /reports/tags/{batch_id}/undo — 태그 일괄 지정 한 번 되돌리기
+# -in : batch_id:str = 'tag-…' (POST /reports/tags 응답의 batch_id)
+# -option : X-Reviewer 헤더 = 되돌린 사람 (필수)
+# -out: TagUndoResponse (404 : 없는 배치 / 409 : 이미 되돌림 / 400 : 실행자 없음)
+#------------------------------------------------------------------
+@app.post("/reports/tags/{batch_id}/undo", response_model=TagUndoResponse)
+def undo_report_tags(batch_id:str, x_reviewer:Optional[str] = Header(default=None)):
+    actor = _resolve_actor(body_value="", header_value=x_reviewer, field_name="actor")
+    result, error = get_result_store().undo_tag_assignment(batch_id=batch_id, actor=actor)
+    if error == TAG_ERROR_NOT_FOUND:
+        raise HTTPException(status_code=404, detail=f"태그 일괄 지정 배치 {batch_id} 가 없습니다.")
+    if error == TAG_ERROR_ALREADY_UNDONE:
+        raise HTTPException(status_code=409, detail=f"배치 {batch_id} 는 이미 되돌렸습니다.")
+    if error:
+        raise HTTPException(status_code=500, detail="되돌리는 중 DB 오류가 났습니다 (아무것도 바꾸지 않았습니다).")
+    print(f"*[n2sf-tags] undo batch={batch_id} restored={result['restored']} skipped={result['skipped_changed']} actor={actor}")
+    return TagUndoResponse(**result)
+
+
+#------------------------------------------------------------------
+# GET /reports/tags — 태그 일괄 지정 기록 (최근 순)
+# -option : limit:int = 50 (1~500)
+# -out: TagAssignmentListResponse
+#------------------------------------------------------------------
+@app.get("/reports/tags", response_model=TagAssignmentListResponse)
+def list_report_tags(limit:int = 50):
+    if limit < 1 or limit > 500:
+        raise HTTPException(status_code=422, detail="limit 은 1 ~ 500 이어야 합니다.")
+    return TagAssignmentListResponse(batches=get_result_store().list_tag_assignments(limit=limit))
 
 
 #==============================================================

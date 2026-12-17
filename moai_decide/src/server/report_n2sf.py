@@ -59,6 +59,7 @@ DEFAULT_REPORT_SETTINGS = {
     "MAX_HISTORY": 500,                  # [bong][2026-12-17] US3 하향 · 변경 이력 최대 줄 수
     "ORG_NAME": "",                      # [bong][2026-12-17] US3 리포트 머리의 기관 이름
     "MASK_C_SAMPLES": False,             # [bong][2026-12-17] US3 true 면 C 표본 · C 이력 · CSV C 줄의 경로 · 근거를 가림
+    "TAG_MAX_ROWS": 100000,              # [bong][2026-12-17] US4 태그 일괄 지정 한 번에 바꿀 수 있는 최대 행
 }
 
 # [bong][2026-12-17] MD-015 US3 리포트 상수

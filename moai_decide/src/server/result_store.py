@@ -11,6 +11,7 @@
 #   - 통계 조회 (등급별 건수, 평균 처리 시간)
 #   - [bong][2026-12-17] MD-015 정보시스템 · 저장소 태그 저장, 시스템별 등급 집계용 묶음 수 (get_system_group_counts)
 #   - [bong][2026-12-17] MD-015 US3 리포트 : 근거 표본 · 문서 행 · 모델 수 · 하향 이력 (get_grade_samples 등)
+#   - [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정 · 되돌리기 (assign_tags · undo_tag_assignment)
 #----------------------------------------------------------------------
 # 사용 예시:
 #   from src.server.result_store import ResultStore
@@ -138,6 +139,47 @@ GRADE_RANK_SQL_FROM = "(CASE h.from_grade WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN '
 GRADE_RANK_SQL_TO = "(CASE h.to_grade WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN 'O' THEN 1 ELSE 9 END)"   # 모르는 등급은 하향 아님(9)
 GRADE_PROB_KEY = {"C": "critical", "S": "secure", "O": "open"}   # probs_json 의 키 (등급 코드 → 라벨)
 LOWERING_REVIEW_ACTIONS = ["downgrade", "request_downgrade", "approve", "reject"]   # 리포트 하향 절에 넣는 검토 행위 (plan)
+
+# [bong][2026-12-17] MD-015 US4 : 태그 일괄 지정 기록 (되돌리기용)
+#   => tag_assignments : 한 번 실행에 한 줄 (조건 · 붙인 태그 · 실행자 · 건수 · 되돌린 시각)
+#   => tag_assignment_items : 바꾼 행마다 이전 태그 · 이전 options_json (되돌릴 때 그대로 복원)
+CREATE_TAG_ASSIGN_SQL = [
+    """
+    CREATE TABLE IF NOT EXISTS tag_assignments (
+        batch_id TEXT PRIMARY KEY,
+        criteria_json TEXT NOT NULL,
+        system_id TEXT NOT NULL,
+        repository TEXT,
+        overwrite INTEGER NOT NULL DEFAULT 0,
+        actor TEXT,
+        matched INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        undone_at TEXT,
+        undone_by TEXT,
+        undone_count INTEGER
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS tag_assignment_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        old_system_id TEXT,
+        old_repository TEXT,
+        old_options_json TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_tag_assignment_items_batch ON tag_assignment_items(batch_id)",
+]
+TAG_ACTION_UPDATE = "update"         # 태그를 바꿀 행
+TAG_ACTION_UNCHANGED = "unchanged"   # 이미 같은 태그
+TAG_ACTION_SKIP = "skip"             # 다른 태그가 붙어 있어 건너뜀 (overwrite=False)
+TAG_ERROR_EXPECTED_MISMATCH = "expected_mismatch"   # 미리보기 뒤 대상이 바뀜 (expected_updates 와 다름)
+TAG_ERROR_TOO_MANY = "too_many"                     # 한 번에 바꿀 수 있는 행 수 초과
+TAG_ERROR_NOT_FOUND = "not_found"                   # 되돌릴 배치 없음
+TAG_ERROR_ALREADY_UNDONE = "already_undone"         # 이미 되돌린 배치
+TAG_ERROR_DB = "db_error"
 
 ADDED_INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_doc_id ON classify_results(doc_id)",
@@ -300,6 +342,10 @@ class ResultStore:
         for index_sql in CREATE_GRADE_HISTORY_INDEX_SQL:
             cursor.execute(index_sql)
         for table_sql in CREATE_RECLASSIFY_SQL:
+            cursor.execute(table_sql)
+
+        # [bong][2026-12-17] MD-015 US4 : 태그 일괄 지정 기록 테이블
+        for table_sql in CREATE_TAG_ASSIGN_SQL:
             cursor.execute(table_sql)
 
         conn.commit()
@@ -1608,6 +1654,256 @@ class ResultStore:
         return history
 
 
+    #######################################################################################################
+    # assign_tags — 이미 저장된 결과에 정보시스템 · 저장소 태그를 일괄로 붙인다 (POST /reports/tags, MD-015 US4)
+    # [bong][2026-12-17] 새로 추가
+    # => 바꾸는 칸은 system_id · repository · options_json 의 같은 두 키뿐. 등급 · 검토 상태 · 이력(grade_history ·
+    #    review_history)은 건드리지 않는다 (FR-011). options_json 도 고치는 이유 : 재분류(MD-006)가 저장된 옵션을 그대로
+    #    다시 보내므로, 여기만 안 고치면 재분류한 새 결과에서 태그가 다시 빠짐.
+    # => 안전 장치 (운영 DB 에서 쓰려고) :
+    #    1) dry_run=True 면 건수 · 표본만 돌려주고 아무것도 안 바꿈 (API 기본값)
+    #    2) 실제 적용은 expected_updates(미리보기에서 본 '바꿀 행 수')가 지금 계산과 같을 때만 — 그 사이 결과가 늘었으면 거절
+    #    3) 이미 다른 태그가 붙은 행은 overwrite=True 일 때만 바꿈 (기본은 건너뜀)
+    #    4) 바꾼 행마다 이전 태그 · 이전 options_json 을 tag_assignment_items 에 남김 → undo_tag_assignment 로 되돌림
+    #    5) 조회 · 계산 · 쓰기를 한 트랜잭션(BEGIN IMMEDIATE) 안에서 → 미리보기 뒤 끼어든 쓰기와 엇갈리지 않음
+    # => 대상 : path_prefix 로 시작하는 입력 경로, 또는 doc_ids 안의 doc_id 인 결과 행 전부 (옛 결과 행 포함 —
+    #    집계는 최신 행의 태그를 보지만, 옛 행도 같은 문서라 같이 붙여 둠). exclude_source_types 는 대상에서 뺌.
+    # -in : system_id:str = 'HR-01' (붙일 태그)
+    # -option : repository:str = 'nas1' (None 이면 저장소 칸은 그대로 둠)
+    # -option : path_prefix:str = '/mnt/nas1/hr/' | doc_ids:list = ['DOC-1', …]  (둘 중 하나)
+    # -option : overwrite:bool = 다른 태그가 붙은 행도 바꿀지 (default=False)
+    # -option : dry_run:bool = True 면 미리보기만 (default=True)
+    # -option : expected_updates:int = 실제 적용 때 미리보기의 to_update (dry_run=False 면 필수)
+    # -option : max_rows:int = 한 번에 바꿀 수 있는 최대 행 (넘으면 거절, default=100000)
+    # -option : actor:str = 실행한 사람 (실제 적용 때 이력에 남김)
+    # -option : sample_limit:int = 돌려줄 표본 행 수 (default=20)
+    # -out: (result:dict, error:str)
+    #       result = {batch_id, dry_run, matched, to_update, unchanged, skipped_tagged, updated, documents, samples:[…]}
+    #       error = '' (성공) | TAG_ERROR_EXPECTED_MISMATCH | TAG_ERROR_TOO_MANY | TAG_ERROR_DB
+    #######################################################################################################
+    def assign_tags(self, system_id:str, repository:Optional[str] = None, path_prefix:Optional[str] = None,
+                    doc_ids:Optional[list] = None, overwrite:bool = False, dry_run:bool = True,
+                    expected_updates:Optional[int] = None, max_rows:int = 100000, actor:str = "",
+                    exclude_source_types:Optional[list] = None, sample_limit:int = 20, batch_id:str = ""):
+        assert system_id, f'system_id is empty'
+        has_prefix = bool(path_prefix)
+        has_doc_ids = bool(doc_ids)
+        assert has_prefix != has_doc_ids, f'path_prefix or doc_ids (one of them)'
+        if not dry_run:
+            assert expected_updates is not None, f'expected_updates is empty'
+            assert batch_id, f'batch_id is empty'
+
+        result:dict = {"batch_id": None, "dry_run": dry_run, "matched": 0, "to_update": 0, "unchanged": 0,
+                       "skipped_tagged": 0, "updated": 0, "documents": 0, "samples": []}
+
+        #==============================================================
+        # 1) 대상 조건 (값은 모두 ? 바인딩)
+        #==============================================================
+        where_parts:list = []
+        where_values:list = []
+        if has_prefix:
+            # LIKE 는 % · _ 가 와일드카드라 경로에 그 글자가 있으면 틀어짐 → 앞부분을 잘라 같은지 비교
+            where_parts.append("substr(input_path, 1, ?) = ?")
+            where_values.append(len(path_prefix))
+            where_values.append(path_prefix)
+        else:
+            placeholders = ",".join(["?"] * len(doc_ids))   # '?,?,…' (자리표시자만)
+            where_parts.append(f"doc_id IN ({placeholders})")
+            for doc_id in doc_ids:
+                where_values.append(doc_id)
+        if exclude_source_types:
+            placeholders = ",".join(["?"] * len(exclude_source_types))
+            where_parts.append(f"source_type NOT IN ({placeholders})")
+            for source_type in exclude_source_types:
+                where_values.append(source_type)
+        select_sql = ("SELECT id, request_id, doc_id, input_path, system_id, repository, options_json FROM classify_results "
+                      f"WHERE {' AND '.join(where_parts)} ORDER BY id ASC")
+
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            if not dry_run:
+                conn.execute("BEGIN IMMEDIATE")   # 쓰기 잠금을 먼저 — 조회 뒤 다른 쓰기가 끼어들지 않게
+
+            #==============================================================
+            # 2) 행마다 나누기 : 바꿈 / 이미 같음 / 다른 태그라 건너뜀
+            #==============================================================
+            update_rows:list = []
+            document_keys = set()
+            for db_row in conn.execute(select_sql, tuple(where_values)).fetchall():
+                row = dict(db_row)
+                result["matched"] += 1
+                action = _tag_row_action(row=row, system_id=system_id, repository=repository, overwrite=overwrite)
+                if action == TAG_ACTION_UNCHANGED:
+                    result["unchanged"] += 1
+                    continue
+                if action == TAG_ACTION_SKIP:
+                    result["skipped_tagged"] += 1
+                    continue
+                update_rows.append(row)
+                doc_key = row.get("doc_id") or ("path:" + str(row.get("input_path")))
+                document_keys.add(doc_key)
+            result["to_update"] = len(update_rows)
+            result["documents"] = len(document_keys)
+            for row in update_rows[:sample_limit]:
+                result["samples"].append({"request_id": row["request_id"], "doc_id": row.get("doc_id"),
+                                          "input_path": row["input_path"], "old_system_id": row.get("system_id"),
+                                          "old_repository": row.get("repository")})
+
+            # 3) 미리보기면 여기서 끝 (아무것도 안 씀)
+            if dry_run:
+                conn.close()
+                return result, ""
+
+            # 4) 안전 장치 : 상한 · 미리보기 건수 확인
+            if len(update_rows) > max_rows:
+                conn.rollback()
+                conn.close()
+                return result, TAG_ERROR_TOO_MANY
+            if len(update_rows) != expected_updates:
+                conn.rollback()
+                conn.close()
+                return result, TAG_ERROR_EXPECTED_MISMATCH
+
+            #==============================================================
+            # 5) 쓰기 : 배치 한 줄 + 행마다 이전 값 + 태그 · options_json
+            #==============================================================
+            now_text = datetime.now().astimezone().isoformat()
+            criteria = {"path_prefix": path_prefix, "doc_ids": doc_ids, "overwrite": overwrite,
+                        "exclude_source_types": exclude_source_types or []}
+            conn.execute(
+                "INSERT INTO tag_assignments (batch_id, criteria_json, system_id, repository, overwrite, actor, matched, "
+                "updated, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (batch_id, json.dumps(criteria, ensure_ascii=False), system_id, repository, 1 if overwrite else 0, actor,
+                 result["matched"], len(update_rows), now_text),
+            )
+            item_values:list = []
+            update_values:list = []
+            for row in update_rows:
+                item_values.append((batch_id, row["request_id"], row.get("system_id"), row.get("repository"),
+                                    row.get("options_json")))
+                new_repository = row.get("repository")
+                if repository is not None:
+                    new_repository = repository
+                new_options_json = _options_with_tags(options_json=row.get("options_json"), system_id=system_id,
+                                                      repository=new_repository)
+                update_values.append((system_id, new_repository, new_options_json, row["id"]))
+            conn.executemany(
+                "INSERT INTO tag_assignment_items (batch_id, request_id, old_system_id, old_repository, old_options_json) "
+                "VALUES (?, ?, ?, ?, ?)", item_values)
+            conn.executemany("UPDATE classify_results SET system_id = ?, repository = ?, options_json = ? WHERE id = ?",
+                             update_values)
+            conn.commit()
+            conn.close()
+            result["batch_id"] = batch_id
+            result["updated"] = len(update_rows)
+            print(f"*ResultStore=>태그 일괄 지정: batch={batch_id} system_id={system_id} 바꿈 {len(update_rows)}행 "
+                  f"(대상 {result['matched']} · 같음 {result['unchanged']} · 건너뜀 {result['skipped_tagged']})")
+            return result, ""
+
+        except Exception as e:
+            print(f"[error]ResultStore.assign_tags=>{e}")
+            if conn is not None:
+                try:
+                    conn.rollback()
+                    conn.close()
+                except Exception:
+                    pass
+            return result, TAG_ERROR_DB
+
+    #######################################################################################################
+    # undo_tag_assignment — 태그 일괄 지정 한 번을 되돌린다 (POST /reports/tags/{batch_id}/undo, MD-015 US4)
+    # [bong][2026-12-17] 새로 추가
+    # => 행마다 이전 태그 · 이전 options_json 으로 돌림. 단, 그 뒤 다른 지정 · 재분류 옵션 등으로 태그가 또 바뀐 행은
+    #    덮어쓰지 않고 건너뜀 (지금 태그가 이 배치가 붙인 태그와 같을 때만 되돌림)
+    # -in : batch_id:str, actor:str = 되돌린 사람
+    # -out: (result:dict, error:str)
+    #       result = {batch_id, restored, skipped_changed, undone_at}
+    #       error = '' | TAG_ERROR_NOT_FOUND | TAG_ERROR_ALREADY_UNDONE | TAG_ERROR_DB
+    #######################################################################################################
+    def undo_tag_assignment(self, batch_id:str, actor:str):
+        assert batch_id, f'batch_id is empty'
+        result:dict = {"batch_id": batch_id, "restored": 0, "skipped_changed": 0, "undone_at": None}
+        conn = None
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+
+            # 1) 배치 확인
+            batch_row = conn.execute("SELECT * FROM tag_assignments WHERE batch_id = ?", (batch_id,)).fetchone()
+            if batch_row is None:
+                conn.rollback(); conn.close()
+                return result, TAG_ERROR_NOT_FOUND
+            if batch_row["undone_at"]:
+                conn.rollback(); conn.close()
+                return result, TAG_ERROR_ALREADY_UNDONE
+            batch_system_id = batch_row["system_id"]
+            batch_repository = batch_row["repository"]
+
+            # 2) 행마다 : 지금 태그가 이 배치가 붙인 그대로면 되돌림
+            item_rows = conn.execute(
+                "SELECT i.request_id, i.old_system_id, i.old_repository, i.old_options_json, r.id AS row_id, "
+                "r.system_id AS now_system_id, r.repository AS now_repository "
+                "FROM tag_assignment_items i JOIN classify_results r ON r.request_id = i.request_id "
+                "WHERE i.batch_id = ? ORDER BY i.id ASC", (batch_id,)).fetchall()
+            restore_values:list = []
+            for item_row in item_rows:
+                same_system = item_row["now_system_id"] == batch_system_id
+                same_repository = batch_repository is None or item_row["now_repository"] == batch_repository
+                if not (same_system and same_repository):
+                    result["skipped_changed"] += 1
+                    continue
+                restore_values.append((item_row["old_system_id"], item_row["old_repository"], item_row["old_options_json"],
+                                       item_row["row_id"]))
+            conn.executemany("UPDATE classify_results SET system_id = ?, repository = ?, options_json = ? WHERE id = ?",
+                             restore_values)
+            result["restored"] = len(restore_values)
+
+            # 3) 배치에 되돌림 기록
+            now_text = datetime.now().astimezone().isoformat()
+            conn.execute("UPDATE tag_assignments SET undone_at = ?, undone_by = ?, undone_count = ? WHERE batch_id = ?",
+                         (now_text, actor, len(restore_values), batch_id))
+            conn.commit()
+            conn.close()
+            result["undone_at"] = now_text
+            print(f"*ResultStore=>태그 일괄 지정 되돌림: batch={batch_id} 되돌림 {result['restored']}행 · 건너뜀 {result['skipped_changed']}행")
+            return result, ""
+        except Exception as e:
+            print(f"[error]ResultStore.undo_tag_assignment=>{e}")
+            if conn is not None:
+                try:
+                    conn.rollback()
+                    conn.close()
+                except Exception:
+                    pass
+            return result, TAG_ERROR_DB
+
+    #######################################################################################################
+    # list_tag_assignments — 태그 일괄 지정 기록 (최근 순, GET /reports/tags, MD-015 US4)
+    # [bong][2026-12-17] 새로 추가
+    # -option : limit:int = 50
+    # -out: batches:list = [{batch_id, criteria, system_id, repository, overwrite, actor, matched, updated, created_at,
+    #                        undone_at, undone_by, undone_count}]
+    #######################################################################################################
+    def list_tag_assignments(self, limit:int = 50) -> list:
+        assert limit > 0, f'limit is wrong'
+        batches:list = []
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute("SELECT * FROM tag_assignments ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                                       (limit,)).fetchall():
+                batch = dict(db_row)
+                batch["criteria"] = _json_or_none(batch.pop("criteria_json")) or {}
+                batch["overwrite"] = bool(batch.get("overwrite"))
+                batches.append(batch)
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.list_tag_assignments=>{e}")
+        return batches
+
     def get_statistics(self) -> dict:
         """
         분류 결과를 통계를 조회한다.
@@ -1722,6 +2018,50 @@ class ResultStore:
 #------------------------------------------------------------------
 # [bong][2026-12-16] MD-006 도우미
 #------------------------------------------------------------------
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-015 US4 : 행 하나를 태그 일괄 지정에서 어떻게 할지
+# -in : row:dict = {system_id, repository} (지금 태그), system_id:str = 붙일 태그
+# -in : repository = 붙일 저장소 (None 이면 저장소는 보지 않고 그대로 둠), overwrite:bool
+# -out: action:str = TAG_ACTION_UPDATE | TAG_ACTION_UNCHANGED | TAG_ACTION_SKIP
+#------------------------------------------------------------------
+def _tag_row_action(row:dict, system_id:str, repository, overwrite:bool) -> str:
+    now_system_id = row.get("system_id")
+    now_repository = row.get("repository")
+
+    # 1) 이미 같은 태그 (저장소를 안 줬으면 시스템만 비교)
+    same_system = now_system_id == system_id
+    same_repository = repository is None or now_repository == repository
+    if same_system and same_repository:
+        return TAG_ACTION_UNCHANGED
+
+    # 2) 다른 값이 이미 붙어 있음 (시스템이 다르거나, 저장소를 줬는데 다른 저장소) → overwrite 일 때만 바꿈
+    has_other_system = now_system_id is not None and now_system_id != system_id
+    has_other_repository = repository is not None and now_repository is not None and now_repository != repository
+    if (has_other_system or has_other_repository) and not overwrite:
+        return TAG_ACTION_SKIP
+    return TAG_ACTION_UPDATE
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-015 US4 : 저장된 요청 옵션(options_json)에 태그 두 키를 넣은 새 JSON 글자
+# => 재분류(MD-006)가 이 옵션을 그대로 다시 보내므로 태그가 유지됨. 다른 옵션 키는 그대로 둠
+# -in : options_json = '{"business_code": "B-1"}' | None, system_id:str, repository
+# -out: new_options_json:str
+#------------------------------------------------------------------
+def _options_with_tags(options_json, system_id:str, repository) -> str:
+    options:dict = {}
+    if options_json:
+        try:
+            loaded = json.loads(options_json)
+            if isinstance(loaded, dict):
+                options = loaded
+        except Exception as e:
+            print(f"[error]_options_with_tags=>{e}")
+    options["system_id"] = system_id
+    options["repository"] = repository
+    return json.dumps(options, ensure_ascii=False, sort_keys=True)   # save_result 와 같은 모양 (키 정렬)
+
+
 def _json_or_none(text):
     if not text:
         return None

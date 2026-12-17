@@ -1,5 +1,5 @@
 #----------------------------------------------------------------------
-# moai_decide 정보시스템 단위 등급 집계 · 제출용 리포트 시험 (MD-015 US1 · US2 · US3) — 모델 서버 없이 돌아가는 시험
+# moai_decide 정보시스템 단위 등급 집계 · 제출용 리포트 · 태그 일괄 지정 시험 (MD-015 US1 ~ US4) — 모델 서버 없이 돌아가는 시험
 # - 설치 : 없음 (표준 라이브러리 + 서버 패키지)
 # - 실행 : cd moai_decide && .venv/bin/python -m unittest tests.test_n2sf_report -v
 # - 출처 : specs/MD-015-n2sf-system-report (spec US1 · US2 · US3 수락 시나리오, SC-001 · SC-003 · SC-004)
@@ -22,6 +22,10 @@
 #   RenderTest        — HTML 4개 절 · 이스케이프 · 외부 자원 없음 · 취급 등급, CSV BOM · 머리글 · 실패 줄 · 수식 주입 막기 · 가리기 (수락 3)
 #   ReportFileApiTest — format=html|csv 응답 (Content-Type · Content-Disposition · X-Report-Handling-Grade), samples 인자
 #   PerfTest          — (느림) 10만 건 합성 DB 에서 JSON · HTML · CSV 만드는 시간 (T017)
+#   [bong][2026-12-17] US4 :
+#   TagAssignTest     — 미리보기 → 적용(등급 · 검토 · 이력 불변, options_json 에도 태그), 안전 장치(409 · 422 · 400 · 503 · 상한),
+#                       doc_ids · overwrite · 저장소 생략 · 경로의 % _ 글자, 되돌리기(이후 바뀐 행 건너뜀 · 409 · 404)
+#   TagAssignReclassifyTest — 일괄 지정한 결과를 재분류해도 새 결과에 태그
 #----------------------------------------------------------------------
 # 서버 함수를 직접 부른다 (httpx 가 없어 TestClient 대신 — test_triage · test_grades_api 와 같은 방식)
 # 결과 DB 는 늘 임시 폴더에 만든다 (운영 DB data/moai_decide_results.db 는 열지 않음)
@@ -52,7 +56,7 @@ import src.server.app as app_module
 import src.server.result_store as result_store_module
 from src.server.result_store import ResultStore, CREATE_TABLE_SQL, EFFECTIVE_GRADE_SQL
 from src.server.schemas import (ClassifyRequest, ClassifyOptions, BatchClassifyRequest, AsyncClassifyRequest,
-                               ReclassifyRequest, ReviewRequest, ApproveRequest)
+                               ReclassifyRequest, ReviewRequest, ApproveRequest, TagAssignRequest)
 from src.server.job_queue import JobStore, JobWorker
 from src.policy.policy_version import PolicyRegistry
 from src.server.report_n2sf import (aggregate_group_rows, build_system_summary, build_system_report,
@@ -916,6 +920,181 @@ class ReportFileApiTest(ServerTestBase):
         json_report = app_module.get_n2sf_report(system_id="HR-01", samples=1)
         self.assertEqual((len(json_report.samples["C"]), json_report.handling_grade, json_report.sample_limit), (1, "C", 1))
         self.assertIn("models", json_report.policy)
+
+
+#######################################################################################################
+# [bong][2026-12-17] US4 : 기존 결과에 태그 일괄 지정 · 되돌리기 (POST /reports/tags)
+#######################################################################################################
+class TagAssignTest(ServerTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.store = result_store_module._g_result_store
+        self.filler = StoreFiller(self.store)
+
+    # 결과 행을 그대로 읽기 (등급 · 검토 칸이 안 바뀌었는지 비교용)
+    def _rows(self) -> list:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        rows = [dict(row) for row in conn.execute("SELECT * FROM classify_results ORDER BY id").fetchall()]
+        conn.close()
+        return rows
+
+    def _count(self, table:str) -> int:
+        conn = sqlite3.connect(self.db_path)
+        count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        conn.close()
+        return count
+
+    def _assign(self, **body):
+        return app_module.assign_report_tags(TagAssignRequest(**body), x_reviewer=body.pop("_actor", "kim"))
+
+    # 미리보기 → 적용 : 경로 접두로 옛 결과 행까지, 등급 · 검토 · 이력은 그대로 (독립 시험, T018)
+    def test_prefix_preview_then_apply(self):
+        self._classify(PROBS_S_AUTO, doc_id="H-1")   # 실제 분류 경로로 저장한 결과 (임시 폴더 — 접두와 안 맞음)
+        # 접두 /mnt/nas1/hr/ 아래 결과는 직접 넣음 (H-2 옛 결과 · 최신 2행 + 키 약함 1행, 다른 경로 1행, 짧은 텍스트 1행)
+        self.filler.put("H-2", code="C", input_path="/mnt/nas1/hr/급여.xlsx")
+        self.filler.put("H-2", code="S", input_path="/mnt/nas1/hr/급여.xlsx", review_status="needs_review", provisional_grade="C")
+        self.filler.put(None, code="O", input_path="/mnt/nas1/hr/공지.txt")
+        self.filler.put("F-1", code="S", input_path="/mnt/nas1/fin/예산.xlsx")
+        self.filler.put(None, code="S", input_path="/mnt/nas1/hr/text-1", source_type="text")
+        before_rows = self._rows()
+        before_history = (self._count("grade_history"), self._count("review_history"))
+
+        # 1) 미리보기 (기본 dry_run) : 아무것도 안 바뀜
+        preview = self._assign(path_prefix="/mnt/nas1/hr/", system_id="HR-01", repository="nas1")
+        self.assertEqual((preview.dry_run, preview.matched, preview.to_update, preview.documents, preview.updated, preview.batch_id),
+                         (True, 3, 3, 2, 0, None))
+        self.assertIn("expected_updates=3", preview.note)
+        self.assertEqual(self._rows(), before_rows)
+
+        # 2) 적용 : 건수 확인 + 실행자
+        applied = self._assign(path_prefix="/mnt/nas1/hr/", system_id="HR-01", repository="nas1", dry_run=False,
+                               expected_updates=3)
+        self.assertEqual((applied.updated, applied.to_update), (3, 3))
+        self.assertTrue(applied.batch_id.startswith("tag-"))
+        after_rows = self._rows()
+        changed_columns = {"system_id", "repository", "options_json"}
+        for before_row, after_row in zip(before_rows, after_rows):
+            for column in before_row:
+                if column in changed_columns:
+                    continue
+                self.assertEqual(before_row[column], after_row[column], column)   # 등급 · 검토 · 경로 등 다른 칸은 그대로
+        tagged_paths = sorted(row["input_path"] for row in after_rows if row["system_id"] == "HR-01")
+        self.assertEqual(tagged_paths, ["/mnt/nas1/hr/공지.txt", "/mnt/nas1/hr/급여.xlsx", "/mnt/nas1/hr/급여.xlsx"])
+        self.assertEqual(before_history, (self._count("grade_history"), self._count("review_history")))   # 이력 안 늘어남
+        # options_json 에도 태그 (재분류가 이 옵션을 다시 보냄)
+        h2_options = [json.loads(row["options_json"]) for row in after_rows if row["doc_id"] == "H-2"]
+        self.assertEqual([(options["system_id"], options["repository"]) for options in h2_options], [("HR-01", "nas1")] * 2)
+
+        # 3) 리포트에 반영 : H-2 최신(검토 대기 · 잠정 C) → 후보 C
+        report = app_module.get_n2sf_report(system_id="HR-01")
+        self.assertEqual((report.summary.total, report.summary.candidate_grade, report.summary.pending), (2, "C", 1))
+
+        # 4) 같은 요청을 또 보내면 바꿀 것 없음
+        again = self._assign(path_prefix="/mnt/nas1/hr/", system_id="HR-01", repository="nas1")
+        self.assertEqual((again.to_update, again.unchanged), (0, 3))
+
+        # 5) 기록
+        batches = app_module.list_report_tags().batches
+        self.assertEqual((batches[0]["batch_id"], batches[0]["updated"], batches[0]["actor"], batches[0]["criteria"]["path_prefix"]),
+                         (applied.batch_id, 3, "kim", "/mnt/nas1/hr/"))
+
+    # 안전 장치 : 건수 불일치 409 · 건수 없음 422 · 실행자 없음 400 · 조건 오류 422 · 상한 422
+    def test_safety_checks(self):
+        self.filler.put("D-1", code="S", input_path="/nas/a.txt")
+        self.filler.put("D-2", code="O", input_path="/nas/b.txt")
+        status = self._status_code
+        self.assertEqual(status(self._assign, path_prefix="/nas/", system_id="HR-01", dry_run=False, expected_updates=1), 409)
+        self.assertEqual(status(self._assign, path_prefix="/nas/", system_id="HR-01", dry_run=False), 422)
+        self.assertEqual(status(self._assign, path_prefix="/nas/", system_id="HR-01", dry_run=False, expected_updates=2,
+                                _actor=""), 400)
+        self.assertEqual(status(self._assign, path_prefix="/nas/", doc_ids=["D-1"], system_id="HR-01"), 422)
+        self.assertEqual(status(self._assign, system_id="HR-01"), 422)
+        self.assertEqual(status(self._assign, path_prefix="/nas/\x01", system_id="HR-01"), 422)
+        self.assertEqual(status(self._assign, doc_ids=["  "], system_id="HR-01"), 422)
+        with self.assertRaises(ValidationError):
+            TagAssignRequest(path_prefix="/nas/", system_id="HR 01")   # 태그 형식은 분류 옵션과 같음
+        self.settings["REPORT_N2SF"]["TAG_MAX_ROWS"] = 1
+        self.assertEqual(status(self._assign, path_prefix="/nas/", system_id="HR-01", dry_run=False, expected_updates=2), 422)
+        self.assertEqual([row["system_id"] for row in self._rows()], [None, None])   # 거절된 요청은 아무것도 안 바꿈
+        self.settings["REPORT_N2SF"]["ENABLED"] = False
+        self.assertEqual(status(self._assign, path_prefix="/nas/", system_id="HR-01"), 503)
+
+    # doc_ids · overwrite · 저장소 생략 · 경로의 % _ 글자
+    def test_doc_ids_overwrite_and_literal_prefix(self):
+        self.filler.put("D-1", code="S", system_id="OLD-1", repository="nas9", input_path="/x/50%_off/a.txt")
+        self.filler.put("D-2", code="O", input_path="/x/50%_off/b.txt")
+        self.filler.put("D-3", code="O", input_path="/x/50a_off/c.txt")   # LIKE 였다면 '%' · '_' 때문에 잘못 맞음
+
+        literal = self._assign(path_prefix="/x/50%_off/", system_id="HR-01")
+        self.assertEqual((literal.matched, literal.to_update, literal.skipped_tagged), (2, 1, 1))   # D-1 은 다른 태그라 건너뜀
+
+        by_ids = self._assign(doc_ids=["D-1", "D-3", "NOPE"], system_id="HR-01", overwrite=True, dry_run=False, expected_updates=2)
+        self.assertEqual(by_ids.updated, 2)
+        rows = {row["doc_id"]: row for row in self._rows()}
+        # 저장소를 안 줬으므로 D-1 의 저장소 nas9 는 그대로
+        self.assertEqual((rows["D-1"]["system_id"], rows["D-1"]["repository"]), ("HR-01", "nas9"))
+        self.assertEqual((rows["D-3"]["system_id"], rows["D-2"]["system_id"]), ("HR-01", None))
+
+    # 되돌리기 : 이전 태그 · 이전 options_json 그대로, 그 뒤 또 바뀐 행은 건너뜀, 두 번째는 409, 없는 배치 404
+    def test_undo(self):
+        self.filler.put("U-1", code="S", input_path="/u/a.txt")
+        self.filler.put("U-2", code="O", system_id="OLD-1", input_path="/u/b.txt")
+        self.filler.put("U-3", code="O", input_path="/u/c.txt")
+        before_rows = self._rows()
+        applied = self._assign(path_prefix="/u/", system_id="HR-01", repository="nas1", overwrite=True, dry_run=False,
+                               expected_updates=3)
+        # U-3 은 그 뒤 다른 시스템으로 또 지정됨 → 되돌리지 않아야 함
+        self._assign(doc_ids=["U-3"], system_id="FIN-02", overwrite=True, dry_run=False, expected_updates=1)
+
+        undone = app_module.undo_report_tags(applied.batch_id, x_reviewer="lee")
+        self.assertEqual((undone.restored, undone.skipped_changed), (2, 1))
+        after_rows = {row["doc_id"]: row for row in self._rows()}
+        before_by_doc = {row["doc_id"]: row for row in before_rows}
+        for doc_id in ["U-1", "U-2"]:
+            for column in ["system_id", "repository", "options_json"]:
+                self.assertEqual(after_rows[doc_id][column], before_by_doc[doc_id][column], (doc_id, column))
+        self.assertEqual(after_rows["U-3"]["system_id"], "FIN-02")
+
+        self.assertEqual(self._status_code(app_module.undo_report_tags, applied.batch_id, x_reviewer="lee"), 409)
+        self.assertEqual(self._status_code(app_module.undo_report_tags, "tag-nope", x_reviewer="lee"), 404)
+        self.assertEqual(self._status_code(app_module.undo_report_tags, applied.batch_id, x_reviewer=None), 400)
+        batch = [item for item in app_module.list_report_tags().batches if item["batch_id"] == applied.batch_id][0]
+        self.assertEqual((batch["undone_by"], batch["undone_count"]), ("lee", 2))
+
+
+#######################################################################################################
+# US4 : 태그를 일괄로 붙인 결과를 재분류해도 새 결과에 태그 (options_json 도 고쳤으므로)
+#######################################################################################################
+class TagAssignReclassifyTest(ServerTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.settings["ASYNC"] = {"ENABLED": True, "MAX_QUEUE": 100, "MAX_ATTEMPTS": 1}
+        self.settings["RECLASSIFY"] = {"MAX_BATCH": 10, "PRIORITY": 1}
+        self.saved_jobs = (app_module._g_job_store, app_module._g_job_worker)
+        app_module._g_job_store = JobStore(db_path=self.db_path)
+        app_module._g_job_worker = None
+        self.worker = JobWorker(job_store=app_module._g_job_store, classify_func=app_module._run_async_job,
+                                settings_getter=lambda: self.settings)
+
+    def tearDown(self):
+        app_module._g_job_store, app_module._g_job_worker = self.saved_jobs
+        super().tearDown()
+
+    def test_reclassify_after_assign(self):
+        self._classify(PROBS_S_AUTO, doc_id="R-1")   # 태그 없이 분류된 옛 결과
+        applied = app_module.assign_report_tags(TagAssignRequest(doc_ids=["R-1"], system_id="HR-01", repository="nas1",
+                                                                 dry_run=False, expected_updates=1), x_reviewer="kim")
+        self.assertEqual(applied.updated, 1)
+        created = app_module.create_reclassify(ReclassifyRequest(doc_ids=["R-1"]))
+        self.assertEqual(created["queued"], 1)
+        while self.worker.process_one():
+            pass
+        latest = result_store_module._g_result_store.get_latest_by_doc_ids(doc_ids=["R-1"])["R-1"]
+        stored = self._stored(latest["request_id"])
+        self.assertEqual((stored["system_id"], stored["repository"]), ("HR-01", "nas1"))
 
 
 #######################################################################################################

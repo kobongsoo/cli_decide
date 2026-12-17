@@ -32,13 +32,13 @@
 - [x] T017 [US3] 성능 시험: 10만 건 합성 DB로 JSON p95 ≤ 2초, HTML ≤ 5초 측정 기록 — `moai_decide/tests/test_n2sf_report.py`(마커 `slow`) (12-17 : unittest 라 마커 대신 `MOAI_SLOW_TESTS=1` 일 때만. HTTP p95 JSON 0.50초 · HTML 0.50초 — `doc/시스템등급리포트_성능평가보고서_20261217.md`)
 
 ## Phase 6: User Story 4 — 기존 결과 태그 일괄 지정 (P3)
-- [ ] T018 [P] [US4] 테스트: path_prefix·doc_ids 매칭, dry_run, 등급·grade_history 불변 — `moai_decide/tests/test_n2sf_report.py`
-- [ ] T019 [US4] `assign_tags()` + `POST /reports/tags` — `moai_decide/src/server/result_store.py`, `moai_decide/src/server/app.py`
+- [x] T018 [P] [US4] 테스트: path_prefix·doc_ids 매칭, dry_run, 등급·grade_history 불변 — `moai_decide/tests/test_n2sf_report.py` (12-17 : 5개 — 안전 장치 · 되돌리기 · 재분류 뒤 태그 유지 포함)
+- [x] T019 [US4] `assign_tags()` + `POST /reports/tags` — `moai_decide/src/server/result_store.py`, `moai_decide/src/server/app.py` (12-17 : dry_run 기본 · expected_updates 확인 · 실행자 필수 · overwrite · TAG_MAX_ROWS, 되돌리기 `POST /reports/tags/{batch_id}/undo` · 기록 `GET /reports/tags`, 테이블 tag_assignments · tag_assignment_items)
 
 ## Phase 7: Polish
-- [ ] T020 [P] README/API 문서에 태그 옵션·리포트 API·quickstart 추가 — `moai_decide/doc/`(해당 API 문서)
-- [ ] T021 [P] NEEDS CLARIFICATION 답 반영(다중 태그·식별자 체계·C 표본 가리기) 후 spec-v2 — `specs/MD-015-n2sf-system-report/`
-- [ ] T022 전체 회귀: `pytest tests/test_triage.py tests/test_reclassify.py tests/test_policy_version.py tests/test_async_jobs.py tests/test_n2sf_report.py`
+- [x] T020 [P] README/API 문서에 태그 옵션·리포트 API·quickstart 추가 — `moai_decide/doc/`(해당 API 문서) (12-17 : `moai_decide/doc/` 는 없음 → `doc/design.md` 8-1 · options 표, `doc/server_guide.md` 엔드포인트 표, quickstart 는 사용설명서 3 · 8 · 9장)
+- [x] T021 [P] NEEDS CLARIFICATION 답 반영(다중 태그·식별자 체계·C 표본 가리기) 후 spec-v2 — `specs/MD-015-n2sf-system-report/` (12-17 : `spec-v2.md`, v1 spec.md 는 그대로)
+- [x] T022 전체 회귀: `pytest tests/test_triage.py tests/test_reclassify.py tests/test_policy_version.py tests/test_async_jobs.py tests/test_n2sf_report.py` (12-17 : pytest 대신 unittest 로 142 OK (skipped 1), 전체 568 OK (skipped 7))
 
 ## 의존 관계
 - T003·T004 → US1(T005~T008) → US2(T009~T012) → US3(T013~T017). US4는 T003 이후 언제든.
@@ -52,3 +52,6 @@
 - 2026-12-17 Phase 5(US3) 구현 · 커밋 전 (US1 · US2 는 05e44de). 시험 38개(느린 성능 1 건너뜀), 전체 495 OK (skipped 7). 실서버 9115 에서 JSON · HTML · CSV · MASK_C_SAMPLES=true 확인, 설명서 8장 · 성능 평가 보고서.
   - 결정 : 표본 '확률' = 그 등급에 AI 가 준 확률(없으면 confidence) + 'AI 판정' 칸을 함께 보임 / 하향 이력 기간은 이력 시각에 적용, 대상 문서는 기간 없이 최신 결과의 시스템 / 사람 검토 하향이 두 표에 남긴 같은 사건은 한 줄로 합침(sources 둘) / 취급 등급 = 경로 · 근거가 그대로 실린 문서의 최고 등급(자동, 사람 확정) / CSV 머리글 끝에 `status` 추가 · 취급 등급은 응답 머리로 / MASK_C_SAMPLES 는 표본 · 이력 · CSV 모두에 적용, 기본 false.
   - 남은 것 : Phase 6(US4 일괄 태그), Phase 7(T020 일부, T021 spec-v2, T022), 컨테이너(MD-011) 자식 항목을 표본 근거로 보이기는 안 함.
+- 2026-12-17 Phase 6(US4) · Phase 7(Polish) 구현 · 커밋 전 (US3 는 c5d4c0f). 시험 43개(+5), 전체 568 OK (skipped 7). 실서버 9115 에서 운영 DB 복사본 130행으로 미리보기 → 적용(72행) → 등급 · 검토 칸 · 이력 불변 확인 → 되돌리기. 설명서 9장, spec-v2.md.
+  - 결정 : dry_run 기본 true / 적용은 expected_updates + 실행자 필수 / 다른 태그는 overwrite 일 때만 / repository 생략이면 저장소 그대로 / 같은 문서의 옛 결과 행도 함께 / options_json 의 태그 키도 고침(재분류 이어짐) / 되돌리기는 그 뒤 또 바뀐 행을 덮지 않음.
+  - 남은 것 : SC-005 사람 시연, hwpx 양식, 컨테이너 자식 항목 표본 노출.

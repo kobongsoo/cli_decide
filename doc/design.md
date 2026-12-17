@@ -628,6 +628,9 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `GET` | `/reports/n2sf` | (2026-12-17, MD-015) 정보시스템별 요약 목록 — 문서 단위 최신 결과의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 (태그 없는 결과는 `(미지정)`) |
 | `GET` | `/reports/n2sf?system_id=HR-01` | (MD-015) 시스템 하나의 등급 집계 (JSON) — 분포 · 비율 · 후보 · 미확정 · 실패 · 키 약함 · 검토 상태 · 저장소 · 정책 지문. `repository` · `since` · `until` 로 좁힘. (12-17 US3) + 근거 표본(`samples=0~100`) · 하향 · 변경 이력 · 정책 · 모델 · 이 리포트의 취급 등급 |
 | `GET` | `/reports/n2sf?system_id=HR-01&format=html\|csv` | (2026-12-17, MD-015 US3) 제출용 파일 — HTML 단일 파일(인라인 CSS · 이스케이프, ① 요약 ② 근거 표본 ③ 하향 이력 ④ 정책 · 모델), CSV 문서 행(UTF-8 BOM · 머리글 12칸 고정). 머리 `Content-Disposition: n2sf_{system_id}_{YYYYMMDD}.*` · `X-Report-Handling-Grade`. system_id 없이 html/csv 는 400 |
+| `POST` | `/reports/tags` | (2026-12-17, MD-015 US4) 기존 결과에 태그 일괄 지정 — `path_prefix` 또는 `doc_ids` 중 하나, `system_id`, `repository`(없으면 그대로), `overwrite`(기본 false), `dry_run`(기본 **true**). 실제 적용은 `expected_updates`(미리보기 `to_update`) + 실행자(`X-Reviewer`) 필수, 다르면 409. 바꾸는 칸 = `system_id` · `repository` · `options_json` 의 두 키뿐 (등급 · 검토 · 이력 불변). 상한 `REPORT_N2SF.TAG_MAX_ROWS` |
+| `POST` | `/reports/tags/{batch_id}/undo` | (MD-015 US4) 일괄 지정 한 번 되돌리기 — 이전 태그 · 이전 `options_json` 복원, 그 뒤 또 바뀐 행은 건너뜀. `X-Reviewer` 필수, 이미 되돌림 409 · 없음 404 |
+| `GET` | `/reports/tags?limit=50` | (MD-015 US4) 일괄 지정 기록 (조건 · 태그 · 실행자 · 건수 · 되돌린 시각, 최근 순) |
 | `POST` | `/audit/batch` | (2026-12-17, MD-012) 기록물 등록부 공개구분 점검 — 본문 JSON 에 `registry_path`(서버의 CSV 경로) · `csv_text` · `rows` 중 하나. 행마다 판정(또는 같은 본문 · 같은 정책 지문 결과 재사용)과 비교해 불일치 유형(일치 · 과소 공개구분 의심 · 호수 불일치 · 과대 비공개 의심 · 부분공개(호수 미기재) · 해석 불가 · 판정 불가). 동기, 최대 `AUDIT.MAX_ROWS`(=100)행. 등급 · 검토 상태는 바꾸지 않음 |
 | `GET` | `/audit/{audit_id}` · `/audit/{audit_id}/report?format=csv\|html` | (MD-012) 점검 결과 다시 조회 · 리포트(CSV 는 등록부 행 순서 · UTF-8 BOM, HTML 은 유형별 건수(과소 의심 먼저) · 등록부 × 판정 교차표 · 호수 분포 · 행별 근거) |
 

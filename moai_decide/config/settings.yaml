@@ -354,6 +354,7 @@ REPORT_N2SF:
   ORG_NAME: ""                    # 리포트 머리에 적을 기관 이름
   MASK_C_SAMPLES: false           # true 면 C 표본 · C 가 걸린 이력 · CSV 의 C 줄에서 경로 · 주 근거 · 키워드를 가림 — 12-17 plan 기본값 false 유지
                                   # (리포트 머리에 '이 리포트의 취급 등급' 을 늘 표시 — 끄면 C 문서가 실린 리포트는 C 취급)
+  TAG_MAX_ROWS: 100000            # [bong][2026-12-17] US4 POST /reports/tags 한 번에 바꿀 수 있는 최대 결과 행 (넘으면 422 — 조건을 좁힐 것)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 (POST /audit/batch · GET /audit/{audit_id} · /report)
