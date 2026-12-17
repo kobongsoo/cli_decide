@@ -84,15 +84,41 @@ ERROR_TIMEOUT = 5004
 #   => 이제 세 곳 모두 아래 두 함수를 쓴다. 한 곳을 고치면 모두 고쳐진다.
 #==============================================================
 
+#==============================================================
+# [bong][2026-12-17] MD-016 US2 : C/S/O 본 판정 보기 설명에 붙일 기관 세부기준 요약 (settings AGENCY_CRITERIA.INJECT_CSO, 기본 끔)
+#   => 서버 시작 · POST /policy/reload 때 set_cso_agency_summary() 로 넣고, 끄면 None → 메시지 글자가 예전과 똑같다
+#   => 문서 · 이미지 · 동영상이 모두 build_cso_messages() 를 쓰므로 한 곳에서 붙인다
+#==============================================================
+_g_cso_agency_summary:Optional[Dict[str, str]] = None   # {'critical': '[서울특별시 세부기준] 1호: …', 'secure': '…'} 또는 None
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-17] MD-016 US2 본 판정 보기에 붙일 기관 요약을 정한다. (None 이면 붙이지 않음)
+# -in : summary_by_grade:dict = {'critical': '…', 'secure': '…'} 또는 None
+#------------------------------------------------------------------
+def set_cso_agency_summary(summary_by_grade:Optional[Dict[str, str]]):
+    global _g_cso_agency_summary
+    if summary_by_grade:
+        _g_cso_agency_summary = dict(summary_by_grade)
+    else:
+        _g_cso_agency_summary = None
+
+
 #------------------------------------------------------------------
 # 분류할 글을 채팅 메시지(시스템 + 사용자)로 조립한다.
 # -in : policy:CsoPolicy = 정책 (question, option_text, label_order 사용)
 # -in : text:str = 분류할 글
 # -option : max_chars:int = 글을 앞에서부터 이 글자 수까지만 넣음 (0=자르지 않음, default=0)
+# -option : agency_summary:dict = [bong][2026-12-17] MD-016 US2 등급별 기관 요약 (default=None → set_cso_agency_summary() 로 정한 값, 그것도 없으면 붙이지 않음)
 # -out: messages:list = [{'role':'system',...}, {'role':'user',...}]
 #------------------------------------------------------------------
-def build_cso_messages(policy:CsoPolicy, text:str, max_chars:int=0) -> List[dict]:
+def build_cso_messages(policy:CsoPolicy, text:str, max_chars:int=0,
+                       agency_summary:Optional[Dict[str, str]]=None) -> List[dict]:
     assert policy is not None, f'policy is empty'
+    # [bong][2026-12-17] MD-016 US2 : 인자가 없으면 모듈 설정값 (기본 None = 붙이지 않음)
+    summary_by_grade = agency_summary
+    if summary_by_grade is None:
+        summary_by_grade = _g_cso_agency_summary
 
     # 1) 글 자르기
     input_text = text
@@ -103,6 +129,9 @@ def build_cso_messages(policy:CsoPolicy, text:str, max_chars:int=0) -> List[dict
     options_parts:list = []
     for letter, grade_name in zip(GRADE_LETTERS, policy.label_order):
         option_text = policy.get_option_text(grade_name)
+        # [bong][2026-12-17] MD-016 US2 : 기관 요약이 있으면 그 등급 보기 뒤에 붙임 (open 은 요약 없음)
+        if summary_by_grade and summary_by_grade.get(grade_name):
+            option_text = f"{option_text} {summary_by_grade[grade_name]}"
         options_parts.append(f"{letter}. {option_text}")
     options_str = "\n".join(options_parts)
 

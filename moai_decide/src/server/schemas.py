@@ -121,6 +121,14 @@ class Rationale(BaseModel):
     # [bong][2026-12-15] 세부 호수 추정 (참고용, 등급 판정과 별개) — settings.yaml ITEM_ESTIMATE
     estimated_item:str = Field(default="", description="추정 세부 호수 1위 (예: '7'). 공개(O) · 추정 안 함 · 실패면 빈 값. 참고용")
     estimated_items:list = Field(default_factory=list, description="호별 추정 확률, 높은 순 (예: [{'item':'7','prob':0.82}, …]). 참고용")
+    # [bong][2026-12-17] MD-016 기관 비공개 세부기준 매칭 (참고용, 등급 판정과 별개) — settings.yaml AGENCY_CRITERIA
+    #   => 기능 끔 · O 판정 · 호 추정 실패면 모두 빈 값
+    agency:str = Field(default="", description="매칭에 쓴 기관 키 (예: 'seoul'). 매칭 안 했으면 빈 값")
+    criteria_id:str = Field(default="", description="기관 세부항목 ID (예: 'seoul:6-03'). 매칭 없음 · 안 함이면 빈 값")
+    criteria_name:str = Field(default="", description="기관 세부항목 이름 (예: '징계 · 범죄 기록')")
+    criteria_prob:Optional[float] = Field(default=None, description="세부항목 1위 확률 (0~1). 매칭 없음이면 None")
+    criteria_status:str = Field(default="", description="matched · none(해당 없음 · 문턱 미만) · skipped(그 호에 세부항목 없음) · error · ''(안 함)")
+    criteria_default_grade:str = Field(default="", description="세부항목에 기관이 정한 기본 등급 C/S/O (없으면 빈 값, 다르면 검토 사유 agency_criteria_mismatch)")
 
 
 #------------------------------------------------------------------
@@ -606,7 +614,7 @@ class N2sfAggregate(BaseModel):
 
 
 class N2sfReportResponse(BaseModel):
-    """GET /reports/n2sf?system_id=… — 시스템 하나의 집계 (US2 JSON, 표본 · 하향 이력은 US3)"""
+    """GET /reports/n2sf?system_id=… — 시스템 하나의 집계 · 제출용 리포트 (US2 집계 + [bong][2026-12-17] US3 표본 · 이력 · 취급 등급)"""
     system_id:str = Field(description="정보시스템 식별자")
     repository:Optional[str] = Field(default=None, description="저장소로 좁혔으면 그 이름")
     generated_at:str = Field(description="만든 시각 (ISO 8601)")
@@ -614,4 +622,16 @@ class N2sfReportResponse(BaseModel):
     pending_policy:str = Field(description="미확정 처리 방식 provisional | exclude")
     candidate_note:str = Field(description="후보 등급 안내 문구 (사람 확정 필요, 미확정 건수)")
     summary:N2sfAggregate = Field(description="등급 집계")
-    policy:dict = Field(description="적용된 정책 묶음 지문 {versions: {지문: 문서 수}} (지문 없는 옛 결과는 '(없음)')")
+    policy:dict = Field(description="적용된 정책 · 모델 {versions: {정책 묶음 지문: 문서 수}, models: {'llm=…': 문서 수}} (기록 없는 옛 결과는 '(없음)')")
+    # [bong][2026-12-17] MD-015 US3 제출용 리포트 절
+    org_name:str = Field(default="", description="기관 이름 (REPORT_N2SF.ORG_NAME)")
+    handling_grade:str = Field(default="O", description="이 리포트의 취급 등급 — 경로 · 근거가 그대로 실린 문서 중 가장 높은 등급 (자동 표시, 최종은 보안 담당자)")
+    handling_note:str = Field(default="", description="취급 등급 안내 문구")
+    mask_c_samples:bool = Field(default=False, description="C 표본 · C 이력의 경로 · 근거를 가렸는지 (REPORT_N2SF.MASK_C_SAMPLES)")
+    sample_limit:int = Field(default=0, description="등급별 근거 표본 최대 수")
+    samples:dict = Field(default_factory=dict, description="등급별 근거 표본 {C: [...], S: [...]} — 그 등급 확률 높은 순, 같으면 최근 순. "
+                                                           "항목 {doc_key, key_weak, request_id, input_path, repository, grade, judged_grade(AI 판정), probability, confidence, "
+                                                           "review_status, primary_reason, keywords, estimated_item, policy_version, created_at, masked}")
+    lowering:list = Field(default_factory=list, description="하향 · 변경 이력 (최근 순) [{doc_key, key_weak, input_path, from_grade, to_grade, cause, "
+                                                            "cause_label, reason, actor, created_at, request_id, changed_components, changed_models, sources, masked}]")
+    lowering_truncated:bool = Field(default=False, description="이력이 REPORT_N2SF.MAX_HISTORY 를 넘어 잘렸는지")

@@ -534,9 +534,10 @@ CAD 는 새 모델을 쓰지 않고 **문서용 LLM(8082)** 과 **이미지용 V
 | `result.rationale.keywords` | array | 감지된 핵심 키워드 목록 |
 | `result.rationale.estimated_item` | string | **[2026-12-15]** 추정 세부 호수 1위 (예: `"7"`). 참고용으로, 등급 판정과 별개. 공개(O) · 꺼짐 · 실패면 `""` |
 | `result.rationale.estimated_items` | array | **[2026-12-15]** 호별 추정 확률, 높은 순 (예: `[{"item":"7","prob":0.93}, …]`). VLM 8085 첫 토큰 확률. 자세히는 `세부호수추정_사용설명서_20261215.md` |
+| `result.rationale.agency` · `criteria_id` · `criteria_name` · `criteria_prob` · `criteria_status` · `criteria_default_grade` | string · number | **[2026-12-17 MD-016]** 기관 비공개 세부기준 매칭 (참고용, 등급 · 확률 불변). 예 `"seoul"` · `"seoul:6-05"` · `"건강 · 가족 · 사생활"` · `0.9999` · `"matched"`. 상태 `matched` · `none`(해당 없음 · 문턱 미만) · `skipped`(그 호에 세부항목 없음) · `error` · `""`(안 함). `AGENCY_CRITERIA.ENABLED` 일 때만. 자세히는 `기관세부기준_사용설명서_20261217.md` |
 | `result.processing` | object | 처리 통계 |
 | `result.processing.policy_version` | string | **[2026-12-16 MD-006]** 정책 묶음 지문 — 서버에 적재된 모든 판정 구성 요소 지문을 이름순 `이름=지문` 줄로 이은 sha256. 라벨 · 콜백의 `policy_version` 과 같은 값 |
-| `result.processing.policy_components` | object | **[MD-006]** 이 결과에 **실제로 적용된** 구성 요소 지문만 `{이름: "sha256:…"}` — `cso_policy`(항상) · `triage`(트리아지 켬) · `business_grades`(업무 매핑 조회) · `taxonomy:<이름>`(택소노미 판정 · 업무 dc_id 상속) · `synonyms`(택소노미 판정, 사전 폴더가 있을 때) |
+| `result.processing.policy_components` | object | **[MD-006]** 이 결과에 **실제로 적용된** 구성 요소 지문만 `{이름: "sha256:…"}` — `cso_policy`(항상) · `triage`(트리아지 켬) · `business_grades`(업무 매핑 조회) · `taxonomy:<이름>`(택소노미 판정 · 업무 dc_id 상속) · `synonyms`(택소노미 판정, 사전 폴더가 있을 때) · `agency_criteria:<기관>`(2026-12-17 MD-016, 기관 세부항목 매칭을 했을 때) |
 | `result.processing.policy_loaded_at` | string | **[MD-006]** 지문을 적재한 시각 (서버 시작 · `POST /policy/reload`) |
 | `result.processing.models` | object | **[MD-006]** 실제로 부른 모델만 `{llm, lora, vlm}`. lora = `어댑터폴더이름@adapters.safetensors sha256 앞 12자` |
 | `result.processing.engine_version` | string | **[MD-006]** 판정 엔진 판 (`src/__init__.py` ENGINE_VERSION) |
@@ -615,6 +616,7 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `GET` | `/policy/business-grades` | (MD-005) 업무 기본등급 매핑 · 경고 · 로드 오류 (요청 `options.business_code` · `dc_id` · `folder_path` → `final_grade = max(업무, 내용)`) |
 | `POST` | `/policy/reload` | (MD-005) 업무 기본등급 매핑 파일 다시 읽기 (오류면 409, 이전 매핑 유지). **[MD-006]** 응답에 새 `policy_version` · `business_grades_fingerprint` |
 | `GET` | `/policy/version` | (MD-006) 정책 묶음 지문 · 구성 요소별 지문(경로 · 적재 시각) · 모델 · 엔진 판 · 등록 안 된 정책 파일 |
+| `GET` | `/policy/agency-criteria` | (2026-12-17, MD-016) 적재된 기관 세부기준 — 쓰는 기관 · 호별 세부항목 수 · 지문 · 오류 · 경고 (`?items=true` 면 세부항목 목록). `POST /policy/reload` 가 기관 파일도 다시 읽음(오류면 이전 기준 유지 · 409) |
 | `GET` | `/reclassify/preview` | (MD-006) 재분류 대상 수만 계산 (`policy_version_not` · `component_changed` · `model_changed` · `since` · `until` · `grades` · `doc_ids`, 목록은 쉼표) |
 | `POST` | `/reclassify` | (MD-006) 조건으로 고른 결과를 비동기 작업(우선순위 `RECLASSIFY.PRIORITY`)으로 다시 분류 → `{batch_id, total, queued, missing}` (ASYNC.ENABLED 필요) |
 | `GET` | `/reclassify/{batch_id}` | (MD-006) 재분류 진행률 (queued · running · done · error · missing) · 등급이 바뀐 수 |
@@ -624,13 +626,18 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `POST` | `/classify/text` | (2026-12-17, MD-014) 파일 없이 텍스트(프롬프트 · 붙여넣기 · 메일 본문)로 C/S/O · 확률 · 근거 키워드와 원문 위치(`spans`) — LLM 8082 만, 해시 키 캐시 · 동시 한도(`BUSY` 503 + `Retry-After`), 원문 저장 안 함 |
 | `GET` | `/classify/text/stats` | (MD-014) 텍스트 판정 경로 지표 — 요청 수 · 캐시 적중률 · BUSY 거절 · 오류 코드별 · 지연 p50 · p95 |
 | `GET` | `/reports/n2sf` | (2026-12-17, MD-015) 정보시스템별 요약 목록 — 문서 단위 최신 결과의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 (태그 없는 결과는 `(미지정)`) |
-| `GET` | `/reports/n2sf?system_id=HR-01` | (MD-015) 시스템 하나의 등급 집계 (JSON) — 분포 · 비율 · 후보 · 미확정 · 실패 · 키 약함 · 검토 상태 · 저장소 · 정책 지문. `repository` · `since` · `until` 로 좁힘. `format=html·csv` 는 US3(미구현, 400) |
+| `GET` | `/reports/n2sf?system_id=HR-01` | (MD-015) 시스템 하나의 등급 집계 (JSON) — 분포 · 비율 · 후보 · 미확정 · 실패 · 키 약함 · 검토 상태 · 저장소 · 정책 지문. `repository` · `since` · `until` 로 좁힘. (12-17 US3) + 근거 표본(`samples=0~100`) · 하향 · 변경 이력 · 정책 · 모델 · 이 리포트의 취급 등급 |
+| `GET` | `/reports/n2sf?system_id=HR-01&format=html\|csv` | (2026-12-17, MD-015 US3) 제출용 파일 — HTML 단일 파일(인라인 CSS · 이스케이프, ① 요약 ② 근거 표본 ③ 하향 이력 ④ 정책 · 모델), CSV 문서 행(UTF-8 BOM · 머리글 12칸 고정). 머리 `Content-Disposition: n2sf_{system_id}_{YYYYMMDD}.*` · `X-Report-Handling-Grade`. system_id 없이 html/csv 는 400 |
+| `POST` | `/audit/batch` | (2026-12-17, MD-012) 기록물 등록부 공개구분 점검 — 본문 JSON 에 `registry_path`(서버의 CSV 경로) · `csv_text` · `rows` 중 하나. 행마다 판정(또는 같은 본문 · 같은 정책 지문 결과 재사용)과 비교해 불일치 유형(일치 · 과소 공개구분 의심 · 호수 불일치 · 과대 비공개 의심 · 부분공개(호수 미기재) · 해석 불가 · 판정 불가). 동기, 최대 `AUDIT.MAX_ROWS`(=100)행. 등급 · 검토 상태는 바꾸지 않음 |
+| `GET` | `/audit/{audit_id}` · `/audit/{audit_id}/report?format=csv\|html` | (MD-012) 점검 결과 다시 조회 · 리포트(CSV 는 등록부 행 순서 · UTF-8 BOM, HTML 은 유형별 건수(과소 의심 먼저) · 등록부 × 판정 교차표 · 호수 분포 · 행별 근거) |
 
 > 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `doc/비동기분류API_사용설명서_20261216.md`.
 > 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `doc/등급라벨_사용설명서_20261216.md`.
 > 등급 조회는 `GRADES_API.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 규격은 `doc/등급조회API_사용설명서_20261217.md`, 인덱서 · AI 프록시 계약은 `doc/MD-007_등급조회_연동계약.md`.
 > 텍스트 판정은 `TEXT_API.ENABLED: true`(기본) 일 때 열린다 (아니면 404). 규격은 `doc/텍스트판정API_사용설명서_20261217.md`, 지연 측정은 `doc/텍스트판정API_평가보고서_20261217.md`.
 > 시스템 등급 집계는 `REPORT_N2SF.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 현재 등급 규칙은 MD-007 과 같다(final_grade → code, 검토 대기면 잠정 등급과 비교해 높은 쪽). 규격은 `doc/시스템등급집계_사용설명서_20261217.md`.
+> 기관 비공개 세부기준은 `AGENCY_CRITERIA.ENABLED: true` 일 때만(기본 끔) 세부 호수 추정 뒤 기관 세부항목을 한 번 더 골라 근거에 남긴다 (등급 · 확률 불변, 기관은 설정 `DEFAULT` 하나). 세부항목 기본 등급이 판정과 다르면 트리아지 사유 `agency_criteria_mismatch`. 규격은 `doc/기관세부기준_사용설명서_20261217.md`, 측정은 `doc/기관세부기준_평가보고서_20261217.md`.
+> 등록부 점검은 `AUDIT.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 점검 결과는 같은 DB 의 `audits` · `audit_items` 테이블에 따로 저장하고, 점검 때문에 새로 판정한 결과는 `classify_results.batch_id='audit-…'` 로 남는다(점검 출처). 대응 규칙(공개구분 → 정규 값, 호수 → 등급, 호수 빈칸 처리)은 `AUDIT.DISCLOSURE_MAP` · `ITEM_TO_GRADE` · `PRIVATE_WITHOUT_ITEM` · `PARTIAL_WITHOUT_ITEM`. 코드는 `src/server/registry_audit.py` · `audit_store.py` · `audit_report.py` · `audit_api.py`. 규격은 `doc/등록부점검_사용설명서_20261217.md`, 서울 99행 측정은 `doc/등록부점검_평가보고서_20261217.md`.
 > 트리아지는 `TRIAGE.ENABLED: true`(기본) 면 분류 결과에 `review_status` 등을 붙인다. 규격은 `doc/트리아지검토_사용설명서_20261216.md`, 문턱 근거는 `doc/트리아지_보정_20261216.md`.
 
 ### 8-2. POST /classify 요청·응답 예시

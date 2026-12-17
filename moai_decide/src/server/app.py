@@ -37,6 +37,8 @@
 #   POST /policy/reload                 — 매핑 파일을 다시 읽음 (서버 재시작 없이)
 #   [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력 (결과 processing 에 policy_version · policy_components · models)
 #   GET  /policy/version                — 정책 묶음 지문 · 구성 요소별 지문 · 모델 · 엔진 판
+#   [bong][2026-12-17] MD-016 기관 비공개 세부기준 (AGENCY_CRITERIA.ENABLED) — POST /policy/reload 가 기관 파일도 다시 읽음
+#   GET  /policy/agency-criteria        — 적재된 기관 · 호별 세부항목 수 · 지문 · 오류 (?items=true 면 세부항목 목록까지)
 #   GET  /reclassify/preview            — 재분류 대상 수만 계산 (작업은 만들지 않음)
 #   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
 #   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
@@ -53,6 +55,10 @@
 #   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 (요청 options.system_id · repository 태그, REPORT_N2SF.ENABLED)
 #   GET  /reports/n2sf                  — 시스템별 요약 목록 (태그 없는 결과는 '(미지정)')
 #   GET  /reports/n2sf?system_id=HR-01  — 그 시스템의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 · 키 약함 (JSON)
+#   [bong][2026-12-17] MD-015 US3 : + 근거 표본 · 하향 이력 · 정책 · 모델 · 취급 등급, &format=html|csv 로 제출용 파일
+#   [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 (AUDIT.ENABLED, 꺼져 있으면 503 — 코드는 src/server/audit_api.py)
+#   POST /audit/batch                   — 등록부(registry_path · csv_text · rows)를 판정과 비교해 행별 불일치 유형 (등급은 안 바꿈)
+#   GET  /audit/{audit_id}              — 점검 결과 다시 조회 · GET /audit/{audit_id}/report?format=csv|html — 리포트
 #----------------------------------------------------------------------
 
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
@@ -129,6 +135,10 @@ from src.policy.policy_loader import build_policy_reason
 from src.policy.policy_loader import build_grade_detail
 # [bong][2026-12-15] 세부 호수 추정 (참고용)
 from src.classifier.item_estimator import ItemEstimator, apply_item_estimate
+# [bong][2026-12-17] MD-016 기관 비공개 세부기준 (읽기 · 근거 필드 · 본 판정 요약 주입)
+from src.classifier.item_estimator import criteria_rationale_fields
+from src.policy.agency_criteria import load_agency_dir, DEFAULT_MAX_CHOICES as AGENCY_DEFAULT_MAX_CHOICES
+from src.classifier.llm_classifier import set_cso_agency_summary
 from src.classifier.llm_classifier import LlmClassifier
 from src.classifier.vlm_classifier import VlmClassifier
 from src.classifier.video_classifier import VideoClassifier
@@ -188,6 +198,11 @@ from src.classifier.llm_classifier import find_keyword_spans, ERROR_TIMEOUT
 # [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계
 from src.server.schemas import N2sfSummaryResponse, N2sfReportResponse
 from src.server.report_n2sf import merge_report_settings, is_valid_tag_query, build_system_summary, build_system_report
+# [bong][2026-12-17] MD-015 US3 제출용 리포트 (표본 · 이력 · HTML · CSV)
+from urllib.parse import quote as url_quote
+from fastapi.responses import Response
+from src.server.report_n2sf import (build_full_report, make_scope, render_html, render_csv, report_file_name,
+                                    SAMPLE_LIMIT_MAX)
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -250,6 +265,11 @@ _g_video_classifier:Optional[VideoClassifier] = None
 _g_llm_selfcheck:Optional[LlmSelfCheck] = None
 # [bong][2026-12-15] 세부 호수 추정기 (settings ITEM_ESTIMATE.ENABLED 일 때만 만듦)
 _g_item_estimator:Optional[ItemEstimator] = None
+# [bong][2026-12-17] MD-016 기관 비공개 세부기준 (서버 시작 · POST /policy/reload 때 _load_agency_criteria 가 채움)
+_g_agency_criteria = None            # 지금 쓰는 기관(AGENCY_CRITERIA.DEFAULT)의 AgencyCriteria, 꺼짐 · 실패면 None
+_g_agency_loaded:dict = {}           # 적재된 기관 전부 {키: AgencyCriteria}
+_g_agency_errors:dict = {}           # 적재 못 한 파일 {파일 이름: 오류}
+_g_agency_warnings:list = []         # 경고 (보기 상한 초과 호 · 세부 호수 추정 꺼짐 등)
 # [bong][2026-12-16] MD-004 택소노미 : 이름 → 단계별 분류기, 로드 오류 · 경고 (서버 시작 때 _load_taxonomies 가 채움)
 _g_taxonomy_classifiers:dict = {}
 _g_taxonomy_errors:dict = {}
@@ -438,6 +458,9 @@ def startup_event():
 
     # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (택소노미 뒤 : dc_id 조상 상속에 분류체계 트리를 씀)
     _load_business_grades(settings=settings)
+
+    # [bong][2026-12-17] MD-016 기관 비공개 세부기준 (세부 호수 추정기 뒤 : 추정기에 기준을 붙임)
+    _load_agency_criteria(settings=settings)
 
     # [bong][2026-12-16] MD-006 : 정책 묶음 지문 · 등록 안 된 정책 파일 경고
     print(f"*정책 묶음 지문: {_g_policy_registry.version[:19]}… (구성 요소 {len(_g_policy_registry.fingerprints())}개)")
@@ -713,6 +736,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
         keywords=outcome["keywords"],
         estimated_item=estimated_item,
         estimated_items=estimated_items,
+        **criteria_rationale_fields(outcome.get("item_estimate")),   # [bong][2026-12-17] MD-016 기관 세부항목
     )
 
     processing = ProcessingInfo(
@@ -942,6 +966,7 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         keywords=rationale_data.get("keywords", []),
         estimated_item=estimated_item,
         estimated_items=estimated_items,
+        **criteria_rationale_fields(item_estimate),   # [bong][2026-12-17] MD-016 기관 세부항목
     )
 
     # processing 구조체 생성
@@ -1183,6 +1208,7 @@ def _classify_image(request:ClassifyRequest, request_id:str, start_time:float) -
         keywords=[],
         estimated_item=estimated_item,
         estimated_items=estimated_items,
+        **criteria_rationale_fields(item_estimate),   # [bong][2026-12-17] MD-016 기관 세부항목
     )
 
     # processing 통계
@@ -1431,6 +1457,7 @@ def _classify_video(request:ClassifyRequest, request_id:str, start_time:float) -
         keywords=[],
         estimated_item=estimated_item,
         estimated_items=estimated_items,
+        **criteria_rationale_fields(item_estimate),   # [bong][2026-12-17] MD-016 기관 세부항목
     )
 
     # processing 통계
@@ -2467,7 +2494,8 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        triage_settings=triage_settings,
                                        final_code=final_code, inferred_raise=inferred_raise,   # [bong][2026-12-16] MD-005
                                        low_resolution=_is_low_resolution_preview(response),   # [bong][2026-12-16] MD-008
-                                       marking_grade=_marking_review_grade(response))          # [bong][2026-12-16] MD-010
+                                       marking_grade=_marking_review_grade(response),          # [bong][2026-12-16] MD-010
+                                       criteria_grade=_criteria_review_grade(response))        # [bong][2026-12-17] MD-016
         review = dict(decided)
         #==============================================================
         # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
@@ -3008,6 +3036,9 @@ def reload_business_grades():
     global _g_business_table, _g_business_error, _g_business_warnings
     previous = (_g_business_table, _g_business_error, list(_g_business_warnings))
 
+    # [bong][2026-12-17] MD-016 : 기관 세부기준도 다시 읽음 (오류면 이전 기준 유지 → 아래에서 409)
+    agency_reload_error = _reload_agency_criteria(settings=_load_settings())
+
     _load_business_grades(settings=_load_settings())
     if _g_business_error:
         failed_error = _g_business_error
@@ -3017,10 +3048,197 @@ def reload_business_grades():
     #   => 캐시 키에 정책 묶음 지문이 들어 있어 지문이 바뀌면 어차피 미적중이지만, 운영자가 '다시 읽기'를 눌렀으면 새로 판정하는 것이 자연스럽다
     if _g_text_cache is not None:
         _g_text_cache.clear()
+    # [bong][2026-12-17] MD-016 : 기관 세부기준 오류면 409 (업무 매핑은 새로 읽었고, 기관 기준은 이전 것을 그대로 씀)
+    if agency_reload_error:
+        raise HTTPException(status_code=409, detail=f"기관 세부기준 다시 읽기 실패 (이전 기준 유지): {agency_reload_error}")
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "policy_version": _g_policy_registry.version,
             "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades")}
+
+
+#######################################################################################################
+# [bong][2026-12-17] MD-016 기관 비공개 세부기준 오버레이
+#   흐름 : settings AGENCY_CRITERIA → DIR 의 *.yaml 읽기 · 검사(src/policy/agency_criteria.py)
+#          → 기관마다 정책 지문 구성 요소 'agency_criteria:<키>' 등록 → DEFAULT 기관을 세부 호수 추정기에 붙임
+#          → 분류 때 호 추정 뒤 세부항목 매칭(ItemEstimator.estimate_criteria) → Rationale criteria_* · 근거 문장
+#   => 등급 · 확률은 바꾸지 않는다 (사용자 결정 2026-12-17). 요청별 기관 선택은 없다 (DEFAULT 하나).
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 기관 세부기준 폴더 경로 (상대 경로면 moai_decide 기준 — 업무 매핑과 같은 방식)
+#------------------------------------------------------------------
+def _agency_criteria_dir(section:dict) -> str:
+    folder = str(section.get("DIR") or "config/agency_criteria")
+    if not os.path.isabs(folder):
+        base_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+        folder = os.path.normpath(os.path.join(base_dir, "..", folder))
+    return folder
+
+
+#------------------------------------------------------------------
+# 기관 세부기준을 읽어 전역 · 정책 지문 · 세부 호수 추정기 · 본 판정 요약에 반영한다. (서버 시작 · 다시 읽기)
+#   => 깨진 파일은 그 기관만 빼고 나머지는 적재 (spec Edge Cases). DEFAULT 기관이 없으면 매칭을 끔.
+# -in : settings:dict = settings.yaml 전체
+# -out: error:str = DEFAULT 기관을 쓸 수 없거나 깨진 파일이 있으면 오류 설명 (정상이면 '')
+#------------------------------------------------------------------
+def _load_agency_criteria(settings:dict) -> str:
+    global _g_agency_criteria, _g_agency_loaded, _g_agency_errors, _g_agency_warnings
+    section = settings.get("AGENCY_CRITERIA") or {}
+
+    # 1) 꺼져 있으면 모두 떼고 지문에서도 뺌 (꺼진 기능이 정책 묶음 지문을 바꾸지 않게)
+    if not section.get("ENABLED", False):
+        _g_policy_registry.unregister_prefix("agency_criteria:")
+        _g_agency_criteria = None
+        _g_agency_loaded = {}
+        _g_agency_errors = {}
+        _g_agency_warnings = []
+        if _g_item_estimator is not None:
+            _g_item_estimator.set_agency_criteria(None)
+        set_cso_agency_summary(None)
+        print("*기관 세부기준: 꺼짐 (AGENCY_CRITERIA.ENABLED=false)")
+        return ""
+
+    # 2) 폴더 읽기
+    folder = _agency_criteria_dir(section)
+    max_choices = int(section.get("MAX_CHOICES", AGENCY_DEFAULT_MAX_CHOICES))
+    agencies, errors = load_agency_dir(folder=folder, max_choices=max_choices)
+    warnings:list = []
+    for criteria in agencies.values():
+        for warning in criteria.warnings:
+            warnings.append(f"{criteria.key}: {warning}")
+
+    # 3) 쓸 기관 (설정 DEFAULT — 적재 목록 키와만 대조, 경로로 쓰지 않음)
+    default_key = str(section.get("DEFAULT") or "").strip()
+    chosen = agencies.get(default_key)
+    error_parts:list = []
+    for file_name, file_error in errors.items():
+        error_parts.append(file_error)   # load_agency_file 오류 글에 이미 파일 이름이 들어 있음
+    if chosen is None:
+        error_parts.append(f"DEFAULT 기관 '{default_key}' 를 적재하지 못함 ({folder})")
+    if _g_item_estimator is None:
+        warnings.append("세부 호수 추정이 꺼져 있어(ITEM_ESTIMATE.ENABLED=false) 기관 세부항목 매칭을 하지 않습니다.")
+
+    # 4) 전역 · 지문 반영 (적재된 기관 파일마다 구성 요소)
+    _g_policy_registry.unregister_prefix("agency_criteria:")
+    for key, criteria in agencies.items():
+        _g_policy_registry.register_file(name=f"agency_criteria:{key}", path=criteria.path)
+    _g_agency_loaded = agencies
+    _g_agency_errors = errors
+    _g_agency_warnings = warnings
+    _g_agency_criteria = chosen
+
+    # 5) 세부 호수 추정기에 붙이고, US2 본 판정 요약(INJECT_CSO 켬일 때만)
+    if _g_item_estimator is not None:
+        _g_item_estimator.set_agency_criteria(chosen, settings=section)
+    _apply_cso_agency_summary(section=section, chosen=chosen)
+
+    # 6) 로그
+    if chosen is not None:
+        print(f"*기관 세부기준 적재: {chosen.key} ({chosen.name}, {chosen.source_version}) 세부항목 {sum(chosen.item_counts().values())}개 "
+              f"· INJECT_ITEM={bool(section.get('INJECT_ITEM', False))} · INJECT_CSO={bool(section.get('INJECT_CSO', False))}")
+    for error_text in error_parts:
+        print(f"[error]기관 세부기준 => {error_text}")
+    for warning in warnings:
+        print(f"[warn]기관 세부기준 => {warning}")
+    return " | ".join(error_parts)
+
+
+#------------------------------------------------------------------
+# US2 : 본 판정 보기에 붙일 기관 요약 (INJECT_CSO 켬 + 기관 있음일 때만, 아니면 떼어 냄)
+#------------------------------------------------------------------
+def _apply_cso_agency_summary(section:dict, chosen):
+    if chosen is None or not section.get("INJECT_CSO", False):
+        set_cso_agency_summary(None)
+        return
+    max_chars = int(section.get("CSO_MAX_CHARS", 800))
+    summary_by_grade:dict = {}
+    for grade_name in ["critical", "secure"]:
+        summary, warning = chosen.cso_summary(grade=grade_name, max_chars=max_chars)
+        if summary:
+            summary_by_grade[grade_name] = summary
+        if warning:
+            print(f"[warn]기관 세부기준 본 판정 요약 => {warning}")
+    set_cso_agency_summary(summary_by_grade)
+
+
+#------------------------------------------------------------------
+# 다시 읽기 (POST /policy/reload) — 새 파일에 오류가 하나라도 있으면 이전 기준을 그대로 둔다 (FR-009)
+# -out: error:str = 오류 설명 (정상이면 '')
+#------------------------------------------------------------------
+def _reload_agency_criteria(settings:dict) -> str:
+    global _g_agency_criteria, _g_agency_loaded, _g_agency_errors, _g_agency_warnings
+    # 1) 이전 상태 기억 (기준 · 지문 · 추정기 설정 · 본 판정 요약)
+    previous_state = (_g_agency_criteria, dict(_g_agency_loaded), dict(_g_agency_errors), list(_g_agency_warnings))
+    previous_components:dict = {}
+    for component in _g_policy_registry.snapshot()["components"]:
+        if str(component.get("name", "")).startswith("agency_criteria:"):
+            previous_components[component["name"]] = component.get("source")
+    previous_estimator_settings = None
+    if _g_item_estimator is not None:
+        previous_estimator_settings = {"MIN_PROB": _g_item_estimator.criteria_min_prob,
+                                       "INJECT_ITEM": _g_item_estimator.inject_item}
+    from src.classifier import llm_classifier as llm_classifier_module   # 지금 본 판정 요약 (되돌리기용)
+    previous_summary = llm_classifier_module._g_cso_agency_summary
+
+    # 2) 새로 읽기
+    error = _load_agency_criteria(settings=settings)
+    if not error:
+        return ""
+
+    # 3) 오류 → 이전 상태로 되돌림 (지문은 이전 파일 경로로 다시 등록 — 파일이 바뀌었으면 지문은 새 바이트 기준이 되므로
+    #    이전 '지문 값' 을 그대로 넣는다)
+    _g_agency_criteria, _g_agency_loaded, _g_agency_errors, _g_agency_warnings = previous_state
+    _g_policy_registry.unregister_prefix("agency_criteria:")
+    for key, criteria in _g_agency_loaded.items():
+        _g_policy_registry._register(name=f"agency_criteria:{key}", kind="file", source=criteria.path, sha256=criteria.fingerprint)
+    if _g_item_estimator is not None:
+        _g_item_estimator.set_agency_criteria(_g_agency_criteria, settings=previous_estimator_settings)
+    set_cso_agency_summary(previous_summary)
+    print(f"[warn]기관 세부기준 다시 읽기 실패 → 이전 기준 유지: {error}")
+    return error
+
+
+#------------------------------------------------------------------
+# 트리아지 규칙 4c 용 : 매칭된 세부항목의 기관 기본 등급 (없으면 None)
+#------------------------------------------------------------------
+def _criteria_review_grade(response:ClassifyResponse) -> Optional[str]:
+    if response.result is None or response.result.rationale is None:
+        return None
+    rationale = response.result.rationale
+    if rationale.criteria_status != "matched":
+        return None
+    if rationale.criteria_default_grade in ("C", "S", "O"):
+        return rationale.criteria_default_grade
+    return None
+
+
+#----------------------------------------------------------------------
+# GET /policy/agency-criteria — 적재된 기관 · 세부항목 수 · 지문 · 오류 (FR-009)
+#   => ?items=true 면 지금 쓰는 기관의 세부항목 목록까지
+#----------------------------------------------------------------------
+@app.get("/policy/agency-criteria")
+def get_agency_criteria(items:bool = False):
+    section = _load_settings().get("AGENCY_CRITERIA") or {}
+    agencies_list:list = []
+    for key in sorted(_g_agency_loaded):
+        criteria = _g_agency_loaded[key]
+        is_default = _g_agency_criteria is not None and criteria.key == _g_agency_criteria.key
+        agency_dict = criteria.to_dict(with_items=bool(items) and is_default)
+        agency_dict["in_use"] = is_default
+        agencies_list.append(agency_dict)
+    return {
+        "enabled": bool(section.get("ENABLED", False)),
+        "default": str(section.get("DEFAULT") or ""),
+        "in_use": _g_agency_criteria.key if _g_agency_criteria is not None else None,
+        "item_estimate_enabled": _g_item_estimator is not None,
+        "inject_item": bool(section.get("INJECT_ITEM", False)),
+        "inject_cso": bool(section.get("INJECT_CSO", False)),
+        "min_prob": float(section.get("MIN_PROB", 0.4)),
+        "agencies": agencies_list,
+        "errors": dict(_g_agency_errors),
+        "warnings": list(_g_agency_warnings),
+    }
 
 
 #######################################################################################################
@@ -3087,6 +3305,11 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     used_taxonomy_for_business = business_used and business_key.get("kind") in ("dc_id", "inferred") and bool(business_taxonomy)
     if used_taxonomy_for_business:
         used_names.append(f"taxonomy:{business_taxonomy}")
+    # [bong][2026-12-17] MD-016 : 기관 세부항목 매칭을 실제로 했으면(matched · none) 그 기관 파일 지문
+    rationale = result.rationale
+    criteria_judged = rationale is not None and rationale.agency and rationale.criteria_status in ("matched", "none")
+    if criteria_judged:
+        used_names.append(f"agency_criteria:{rationale.agency}")
     return used_names
 
 
@@ -4280,24 +4503,33 @@ def classify_text_stats():
 #   => 분류 요청 options.system_id · repository 로 붙인 태그별로 '문서 단위 최신 결과'의 현재 등급을 센다.
 #   => 시스템 등급 후보 = 가장 높은 현재 등급 (N2SF : 시스템 등급 = 처리 정보 중 최고 등급). 확정은 보안 담당자.
 #   => API 키는 다른 엔드포인트와 같은 전역 검사(_verify_api_key) 아래 (FR-010)
-#   => 1단계는 JSON 만. format=html · csv (근거 표본 · 하향 이력 포함 제출용 리포트)는 US3 에서
+#   => [bong][2026-12-17] US3 : format=html · csv 제출용 리포트 (근거 표본 · 하향 이력 · 정책 · 모델 · 취급 등급)
 #   => 규격 : specs/MD-015-n2sf-system-report, 집계 규칙 : src/server/report_n2sf.py
 #######################################################################################################
 REPORT_FORMAT_JSON = "json"
+REPORT_FORMAT_HTML = "html"   # [bong][2026-12-17] US3 단일 파일 HTML
+REPORT_FORMAT_CSV = "csv"     # [bong][2026-12-17] US3 문서 행 CSV (UTF-8 BOM)
+REPORT_FORMATS = [REPORT_FORMAT_JSON, REPORT_FORMAT_HTML, REPORT_FORMAT_CSV]
 REPORT_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}"   # 기간 인자는 'YYYY-MM-DD' 또는 그 뒤에 시각이 붙은 ISO 형식
 
 
 #------------------------------------------------------------------
 # 집계 조회 인자를 검사한다. (틀리면 HTTPException)
-# -in : system_id · repository · since · until · format (GET /reports/n2sf 의 인자 그대로)
-# -out: 없음 (422 : 태그 · 기간 형식 오류, 400 : 아직 없는 형식(html · csv))
+# -in : system_id · repository · since · until · format · samples (GET /reports/n2sf 의 인자 그대로)
+# -out: 없음 (422 : 태그 · 기간 · 표본 수 형식 오류, 400 : 모르는 형식 · system_id 없이 html/csv)
+# [bong][2026-12-17] MD-015 US3 : html · csv 허용 (시스템 하나일 때만), samples 범위 검사 추가
 #------------------------------------------------------------------
 def _check_report_query(system_id:Optional[str], repository:Optional[str], since:Optional[str], until:Optional[str],
-                        report_format:str):
-    # 1) 출력 형식 : 1단계는 json 만
-    if report_format != REPORT_FORMAT_JSON:
-        raise HTTPException(status_code=400,
-                            detail=f"format={report_format} 은 아직 지원하지 않습니다 (1단계는 json 만, html · csv 는 MD-015 US3).")
+                        report_format:str, samples:Optional[int] = None):
+    # 1) 출력 형식 : json · html · csv, 파일(html · csv)은 시스템 하나의 리포트만
+    if report_format not in REPORT_FORMATS:
+        raise HTTPException(status_code=400, detail=f"format={report_format} 은 지원하지 않습니다 (json · html · csv).")
+    if report_format != REPORT_FORMAT_JSON and system_id is None:
+        raise HTTPException(status_code=400, detail=f"format={report_format} 은 system_id 를 함께 줘야 합니다 (시스템별 요약 목록은 json 만).")
+
+    # 1-1) 표본 수 : 0 ~ SAMPLE_LIMIT_MAX
+    if samples is not None and (samples < 0 or samples > SAMPLE_LIMIT_MAX):
+        raise HTTPException(status_code=422, detail=f"samples 는 0 ~ {SAMPLE_LIMIT_MAX} 이어야 합니다.")
 
     # 2) 태그 : 요청 options 와 같은 형식 (시스템 이름은 '(미지정)' 도 허용)
     if system_id is not None and not is_valid_tag_query(value=system_id, allow_unassigned=True):
@@ -4312,25 +4544,29 @@ def _check_report_query(system_id:Optional[str], repository:Optional[str], since
 
 
 #------------------------------------------------------------------
-# GET /reports/n2sf — 정보시스템별 등급 집계
-# -option : system_id:str = 'HR-01' 이면 그 시스템 집계, 없으면 시스템별 요약 목록 ('(미지정)' = 태그 없는 결과)
+# GET /reports/n2sf — 정보시스템별 등급 집계 · 제출용 리포트
+# -option : system_id:str = 'HR-01' 이면 그 시스템 리포트, 없으면 시스템별 요약 목록 ('(미지정)' = 태그 없는 결과)
 # -option : repository:str = 'nas1' 이면 그 저장소만 (system_id 와 함께)
-# -option : since · until:str = 결과를 만든 시각 기간 'YYYY-MM-DD' (until 이 날짜만이면 그날 끝까지)
-# -option : format:str = 'json' (default, html · csv 는 US3)
-# -out: N2sfSummaryResponse (system_id 없음) 또는 N2sfReportResponse (system_id 있음)
+# -option : since · until:str = 기간 'YYYY-MM-DD' (결과는 만든 시각, 하향 이력은 이력 시각 기준. until 이 날짜만이면 그날 끝까지)
+# -option : format:str = 'json' (default) | 'html' (단일 파일) | 'csv' (문서 행, UTF-8 BOM) — html · csv 는 system_id 필요
+# -option : samples:int = 등급별 근거 표본 수 0~100 (default=REPORT_N2SF.SAMPLE_PER_GRADE)
+# -out: N2sfSummaryResponse (system_id 없음) 또는 N2sfReportResponse (system_id 있음) 또는 HTML · CSV 파일
 #       => 결과 0건인 시스템도 200 (total 0, candidate_grade null)
-#       => 400 : 아직 없는 형식 / 422 : 인자 형식 / 401 : API 키 / 503 : REPORT_N2SF.ENABLED=false
+#       => 파일 응답 머리 : Content-Disposition (n2sf_{system_id}_{YYYYMMDD}.html|csv), X-Report-Handling-Grade (취급 등급)
+#       => 400 : 모르는 형식 · system_id 없이 html/csv / 422 : 인자 형식 / 401 : API 키 / 503 : REPORT_N2SF.ENABLED=false
+# [bong][2026-12-17] MD-015 US3 : 표본 · 이력 · 정책 · 모델 · 취급 등급을 JSON 에 더하고 html · csv 출력 추가
 #------------------------------------------------------------------
 @app.get("/reports/n2sf")
 def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = None, since:Optional[str] = None,
-                    until:Optional[str] = None, format:str = REPORT_FORMAT_JSON):
+                    until:Optional[str] = None, format:str = REPORT_FORMAT_JSON, samples:Optional[int] = None):
     # 1) 켜짐 확인 · 설정
     report_settings = merge_report_settings(_load_settings())
     if not report_settings.get("ENABLED", True):
         raise HTTPException(status_code=503, detail="정보시스템 등급 집계가 꺼져 있습니다 (settings.yaml REPORT_N2SF.ENABLED).")
 
     # 2) 인자 검사
-    _check_report_query(system_id=system_id, repository=repository, since=since, until=until, report_format=format)
+    _check_report_query(system_id=system_id, repository=repository, since=since, until=until, report_format=format,
+                        samples=samples)
 
     # 3) system_id 가 없으면 시스템별 요약 목록
     store = get_result_store()
@@ -4338,9 +4574,92 @@ def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = N
         summary = build_system_summary(store=store, report_settings=report_settings, since=since or "", until=until or "")
         return N2sfSummaryResponse(**summary)
 
-    # 4) 시스템 하나의 집계
-    report = build_system_report(store=store, report_settings=report_settings, system_id=system_id,
-                                 repository=repository, since=since or "", until=until or "")
-    print(f"*[n2sf] system_id={system_id} repository={repository or '-'} total={report['summary']['total']} "
-          f"candidate={report['summary']['candidate_grade']} pending={report['summary']['pending']}")
+    #==============================================================
+    # 4) CSV : 문서 단위 최신 결과 전부 (표본 · 이력은 넣지 않음 — plan '문서 단위 행은 CSV 에만')
+    #==============================================================
+    if format == REPORT_FORMAT_CSV:
+        scope = make_scope(report_settings=report_settings, system_id=system_id, repository=repository,
+                           since=since or "", until=until or "")
+        document_rows = store.get_document_rows(**scope)
+        csv_text, handling_grade = render_csv(document_rows=document_rows,
+                                              mask_c=bool(report_settings.get("MASK_C_SAMPLES")))
+        print(f"*[n2sf] csv system_id={system_id} rows={len(document_rows)} handling={handling_grade}")
+        return Response(content=csv_text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+                        headers=_report_file_headers(system_id=system_id, extension=REPORT_FORMAT_CSV,
+                                                     handling_grade=handling_grade))
+
+    #==============================================================
+    # 5) JSON · HTML : 집계 + 표본 + 이력 + 정책 · 모델 + 취급 등급
+    #==============================================================
+    report = build_full_report(store=store, report_settings=report_settings, system_id=system_id, repository=repository,
+                               since=since or "", until=until or "", sample_limit=samples)
+    print(f"*[n2sf] system_id={system_id} repository={repository or '-'} format={format} total={report['summary']['total']} "
+          f"candidate={report['summary']['candidate_grade']} pending={report['summary']['pending']} "
+          f"lowering={len(report['lowering'])} handling={report['handling_grade']}")
+    if format == REPORT_FORMAT_HTML:
+        html_text = render_html(report=report)
+        return Response(content=html_text.encode("utf-8"), media_type="text/html; charset=utf-8",
+                        headers=_report_file_headers(system_id=system_id, extension=REPORT_FORMAT_HTML,
+                                                     handling_grade=report["handling_grade"]))
     return N2sfReportResponse(**report)
+
+
+#------------------------------------------------------------------
+# 리포트 파일 응답 머리 (내려받기 파일 이름 · 취급 등급)
+# => 파일 이름에 한글이 있을 수 있어 RFC 5987 filename* (UTF-8 퍼센트 인코딩) 과 ASCII 대체 이름을 함께 줌
+# -in : system_id:str = 'HR-01', extension:str = 'html' | 'csv', handling_grade:str = 'C'
+# -out: headers:dict = {Content-Disposition, X-Report-Handling-Grade}
+# [bong][2026-12-17] 새로 추가 (MD-015 US3)
+#------------------------------------------------------------------
+def _report_file_headers(system_id:str, extension:str, handling_grade:str) -> dict:
+    file_name = report_file_name(system_id=system_id, extension=extension)
+    # ASCII 대체 이름 : ASCII 가 아닌 글자(한글 등)는 '_' 로
+    ascii_name = ""
+    for character in file_name:
+        if ord(character) < 128:
+            ascii_name = ascii_name + character
+        else:
+            ascii_name = ascii_name + "_"
+    disposition = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{url_quote(file_name)}"
+    return {"Content-Disposition": disposition, "X-Report-Handling-Grade": handling_grade}
+
+
+#==============================================================
+# [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 라우트 (POST /audit/batch · GET /audit/{audit_id} · /report)
+#   => 점검 코드는 src/server/audit_api.py · registry_audit.py 에 있고, 여기서는 판정 · 설정 · 저장소 함수만 넘긴다.
+#   => 아래 감싼 함수들은 '부를 때' 이 모듈의 함수를 찾으므로, 시험에서 _load_settings 등을 바꿔 끼워도 그대로 따라간다.
+#==============================================================
+from src.server.audit_api import register_audit_routes   # [bong][2026-12-17] MD-012 (파일 끝 import — 아래 함수들이 모두 정의된 뒤 등록)
+
+
+#------------------------------------------------------------------
+# 점검용 판정 : 일반 분류와 똑같이 판정 + 저장, batch_id 에 점검 ID 를 남김 (점검 출처 표시)
+#   => history_cause 는 넘기지 않음 — 등급 변경 원인은 정책 · 모델 · 본문 비교로 자동으로 매겨야 정확해서 (plan 의 'audit' 원인 대신)
+# -in : request:ClassifyRequest, audit_id:str = 'audit-…'
+# -out: response:ClassifyResponse
+# [bong][2026-12-17] 새로 추가 (MD-012)
+#------------------------------------------------------------------
+def _audit_classify(request:ClassifyRequest, audit_id:str) -> ClassifyResponse:
+    return _classify_and_save(request=request, batch_id=audit_id)
+
+
+#------------------------------------------------------------------
+# 점검용 설정 · 정책 지문 · 본문 해시 (부를 때 이 모듈 함수를 찾도록 감쌈)
+# [bong][2026-12-17] 새로 추가 (MD-012)
+#------------------------------------------------------------------
+def _audit_settings() -> dict:
+    return _load_settings()
+
+
+def _audit_policy_version() -> str:
+    return _g_policy_registry.version
+
+
+def _audit_content_sha256(path:str) -> Optional[str]:
+    return _content_sha256_of(path=path)
+
+
+register_audit_routes(fastapi_app=app, settings_fn=_audit_settings, classify_fn=_audit_classify,
+                      result_store_fn=get_result_store, policy_version_fn=_audit_policy_version,
+                      sha256_fn=_audit_content_sha256)
+#==============================================================

@@ -121,6 +121,22 @@ ITEM_ESTIMATE:
   MAX_TEXT_CHARS: 3000       # VLM 에 함께 줄 자료 글 최대 길이
   TIMEOUT_SEC: 60            # VLM 요청 최대 시간
 
+# ── [bong][2026-12-17] MD-016 기관 비공개 세부기준 오버레이 ────────────────────
+# 세부 호수 추정 뒤, 고른 호 안에서 기관 세부항목(config/agency_criteria/<기관>.yaml)을 VLM 으로 한 번 더 골라 근거에 남긴다.
+# 등급(C/S/O)과 확률은 바꾸지 않는다 (2026-12-17 사용자 결정 : 검토 신호만). ITEM_ESTIMATE.ENABLED 가 true 여야 동작한다.
+# 판정 한 건(C·S)에 VLM 호출 1번이 더 늘어난다. 요청별 기관 선택은 없다 (DEFAULT 하나만 씀).
+AGENCY_CRITERIA:
+  ENABLED: false             # true 면 시작 · POST /policy/reload 때 DIR 의 기관 파일을 읽고 세부항목 매칭
+  DIR: "config/agency_criteria"   # 기관 파일 폴더 (서버 루트 기준 상대 경로, 바로 아래 *.yaml 만 읽음)
+  DEFAULT: "seoul"           # 쓸 기관 키 (= 파일 이름, 영소문자 · 숫자 · '_')
+  INJECT_ITEM: true          # true 면 세부 호수 추정 보기 설명에 세부항목 이름을 덧붙임 (ENABLED 일 때만, 호 추정 결과가 달라짐)
+                             # => 12-17 잠정 검증셋 41건 : 호 정답 0.63 → 0.86, 세부항목 정답 0.63 → 0.86 (doc/기관세부기준_평가보고서_20261217.md)
+  INJECT_CSO: false          # true 면 C/S/O 본 판정 보기 설명에 기관 요약을 붙임 (US2 — 확률이 달라짐)
+                             # => 12-17 측정 : 짧은 텍스트 159건 정확도 −0.025 (95% 구간 하한 −0.050) · O→S 과잉 +2건 → SC-004 미달, 끔 유지
+  MIN_PROB: 0.4              # 세부항목 1위 확률이 이 미만이면 criteria_id 를 비움 (근거에 '매칭 없음')
+  MAX_CHOICES: 10            # '해당 없음' 포함 보기 상한 → 호당 세부항목 9개까지 (넘는 호는 매칭 건너뜀)
+  CSO_MAX_CHARS: 800         # INJECT_CSO 요약 최대 글자 수 (넘으면 예시 빼고 → 그래도 넘으면 앞에서 자름)
+
 CAD:
   WORKER_PYTHON: ".venv_cad/bin/python"      # CAD 워커 파이썬 (서버 루트 기준 상대 경로)
   WORKER_SCRIPT: "src/cad/cad_worker.py"     # 워커 스크립트 (서버 루트 기준 상대 경로)
@@ -333,7 +349,45 @@ REPORT_N2SF:
   PENDING_POLICY: "provisional"   # 검토 · 승인 대기 결과 처리 : provisional = 잠정 등급(판정 · 상향 위험 중 높은 쪽)으로 분포 · 후보에 넣음 (과소 분류 방지)
                                   #                              exclude = 분포 · 후보에서 빼고 '미확정 n건'으로만 셈
   EXCLUDE_SOURCE_TYPES: ["text"]  # 집계에서 뺄 입력 유형 — MD-014 짧은 텍스트(source_type='text')는 시스템에 저장된 문서가 아니라 뺌
-  SAMPLE_PER_GRADE: 10            # (US3) 등급별 근거 표본 최대 수
-  MAX_HISTORY: 500                # (US3) 하향 이력 최대 줄 수
-  ORG_NAME: ""                    # (US3) 리포트 머리에 적을 기관 이름
-  MASK_C_SAMPLES: false           # (US3) true 면 C 표본의 경로 · 키워드를 가림 — 12-17 plan 기본값 false 유지 (리포트 취급 등급은 사람이 정함)
+  SAMPLE_PER_GRADE: 10            # 등급별 근거 표본 최대 수 (C · S, 조회 인자 samples=0~100 으로 바꿀 수 있음)
+  MAX_HISTORY: 500                # 하향 · 변경 이력 최대 줄 수 (최근 순, 넘으면 lowering_truncated=true)
+  ORG_NAME: ""                    # 리포트 머리에 적을 기관 이름
+  MASK_C_SAMPLES: false           # true 면 C 표본 · C 가 걸린 이력 · CSV 의 C 줄에서 경로 · 주 근거 · 키워드를 가림 — 12-17 plan 기본값 false 유지
+                                  # (리포트 머리에 '이 리포트의 취급 등급' 을 늘 표시 — 끄면 C 문서가 실린 리포트는 C 취급)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-17] MD-012 기록물 등록부 공개구분 점검 (POST /audit/batch · GET /audit/{audit_id} · /report)
+#   => 기관 등록부(공개 · 부분공개 · 비공개 + 정보공개법 제9조 호수)와 moai_decide 판정(C/S/O · 세부 호수 추정)을 비교해
+#      행마다 불일치 유형을 매긴다. 등급 · 검토 상태는 절대 바꾸지 않는다(점검만).
+#   => 점검 때문에 새로 판정한 결과는 classify_results 에 batch_id='audit-…' 로 남는다 (점검 출처 표시).
+#   => 대응 규칙(공개구분 표기 → 정규 값, 호수 → 등급)은 기관마다 다를 수 있어 여기서 바꾼다.
+#----------------------------------------------------------------------
+AUDIT:
+  ENABLED: true                 # false 면 /audit/* 가 503
+  MAX_ROWS: 0                   # 한 번에 점검할 최대 행 수 (0 = LIMITS.MAX_BATCH_SIZE 100 과 같게). 넘으면 400 + 나눠 올리라는 안내
+  MAX_PARALLEL: 4               # 요청 parallel 상한 (8082 · 8085 를 다른 작업과 함께 쓰므로 크게 잡지 않음)
+  REUSE_EXISTING: true          # 요청에 reuse_existing 이 없을 때 기본값 — 같은 본문 sha256 + 같은 정책 지문 + 성공 결과면 다시 판정하지 않음
+  MAX_CSV_BYTES: 5242880        # 등록부 CSV 최대 크기 (5MB)
+  ENCODINGS: ["utf-8-sig", "cp949"]   # CSV 글자 인코딩을 이 순서로 시도 (BOM 있는 UTF-8 → 한글 윈도우 CP949)
+  COLUMNS:                      # 열 이름 별칭 (공백 무시 · 대소문자 무시로 맞춤). path · disclosure 는 필수
+    path: ["문서경로", "경로", "파일경로", "path"]
+    disclosure: ["공개구분", "공개여부", "disclosure"]
+    items: ["비공개호수", "호수", "비공개사유", "items"]
+    register_no: ["등록번호", "문서번호", "register_no"]
+    title: ["제목", "title"]
+  DISCLOSURE_MAP:               # 공개구분 표기 → 정규 값 (공백을 뺀 뒤 맞춤, 괄호 안 숫자는 호수로 따로 읽음)
+    "공개": "public"
+    "부분공개": "partial"
+    "비공개": "private"
+    "open": "public"
+    "partial": "partial"
+    "closed": "private"
+  PUBLIC_GRADE: "O"             # '공개' 의 기대 등급
+  ITEM_TO_GRADE: {"1": "C", "2": "C", "3": "C", "4": "C", "5": "S", "6": "S", "7": "S", "8": "S"}   # 정보공개법 제9조 호수 → 기대 등급 (여러 호수면 가장 높은 등급)
+  PRIVATE_WITHOUT_ITEM: "S"     # 비공개인데 호수가 빈칸일 때 기대 '최소' 등급 (판정 S · C 면 일치, O 면 과대 비공개 의심)
+  PARTIAL_WITHOUT_ITEM: "separate"   # 부분공개인데 호수가 빈칸일 때 : separate = '부분공개(호수 미기재)' 로 따로 셈 (등급 비교 안 함, 12-17 결정)
+                                     #   다른 안) "S" 처럼 등급을 쓰면 비공개 빈칸과 같이 '최소 S' 로 비교 — 부분공개를 대부분 공개로 보는 기관은 "O"
+  MIN_ITEM_PROB: 0.3            # 추정 호수 1위 확률이 이 미만이면 호수 비교를 '참고 불가' 로 (추정 정답 약 86%, 낮은 확률은 믿지 않음)
+  MIN_GRADE_PROB: 0.0           # 판정 확률이 이 미만이면 근거에 '(판정 확률 낮음, 참고)' 만 덧붙임 (유형은 그대로)
+  REASON_MAX_CHARS: 200         # 리포트 · 응답에 넣을 판정 근거 요약 최대 글자 수
+  ITEMS_LIMIT: 1000             # GET /audit/{audit_id} 가 기본으로 돌려줄 최대 항목 수

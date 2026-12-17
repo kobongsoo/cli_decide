@@ -1,8 +1,10 @@
 #----------------------------------------------------------------------
-# moai_decide 정보시스템 단위 등급 집계 시험 (MD-015 US1 · US2) — 모델 서버 없이 돌아가는 시험
+# moai_decide 정보시스템 단위 등급 집계 · 제출용 리포트 시험 (MD-015 US1 · US2 · US3) — 모델 서버 없이 돌아가는 시험
 # - 설치 : 없음 (표준 라이브러리 + 서버 패키지)
 # - 실행 : cd moai_decide && .venv/bin/python -m unittest tests.test_n2sf_report -v
-# - 출처 : specs/MD-015-n2sf-system-report (spec US1 · US2 수락 시나리오, SC-001 · SC-003)
+# - 출처 : specs/MD-015-n2sf-system-report (spec US1 · US2 · US3 수락 시나리오, SC-001 · SC-003 · SC-004)
+# - [bong][2026-12-17] US3 시험 추가. 10만 건 성능 시험(T017)은 MOAI_SLOW_TESTS=1 일 때만 돈다 :
+#     MOAI_SLOW_TESTS=1 .venv/bin/python -m unittest tests.test_n2sf_report.PerfTest -v
 #----------------------------------------------------------------------
 # 확인하는 것 :
 #   TagSchemaTest     — 태그 형식 검사 (올바른 값 통과, 공백만 · 빈 값 · 100자 초과 · 제어문자 · 공백 포함은 거절 = HTTP 422)
@@ -12,18 +14,30 @@
 #   AggregateRuleTest — 집계 규칙 : 최신 결과만 · final_grade 우선 · 미확정 잠정 등급 · 실패 분리 · 미지정 묶음 · 빈 시스템 ·
 #                       키 약함 · 텍스트 결과 제외 · 기간 · 저장소 거르기 · PENDING_POLICY=exclude (US2 수락 1~5)
 #   Sc001Test         — 시스템 2개 · 문서 20건 시험 DB 의 분포 · 후보 · 미확정이 손 계산과 같음 (SC-001)
-#   ReportApiTest     — GET /reports/n2sf : 요약 · 시스템 하나 · 400(html) · 422 · 503 · 401(API 키)
+#   ReportApiTest     — GET /reports/n2sf : 요약 · 시스템 하나 · 400(모르는 형식 · system_id 없는 html) · 422 · 503 · 401(API 키)
+#   [bong][2026-12-17] US3 :
+#   EffectiveGradeSqlTest — SQL 현재 등급 식이 grades.effective_grade 와 모든 조합에서 같음
+#   SampleTest        — 표본 : 그 등급 확률 높은 순 · 같으면 최근 순 · 상한, C 가리기, exclude 정책 (US3 수락 1)
+#   LoweringTest      — 하향 이력 : 검토 하향 요청 · 승인(사유 · 승인자 · 시각) + 등급 변경 하향, 두 표 빠짐없이 · 다른 시스템 제외 · 기간 (수락 2 · 4, SC-004)
+#   RenderTest        — HTML 4개 절 · 이스케이프 · 외부 자원 없음 · 취급 등급, CSV BOM · 머리글 · 실패 줄 · 수식 주입 막기 · 가리기 (수락 3)
+#   ReportFileApiTest — format=html|csv 응답 (Content-Type · Content-Disposition · X-Report-Handling-Grade), samples 인자
+#   PerfTest          — (느림) 10만 건 합성 DB 에서 JSON · HTML · CSV 만드는 시간 (T017)
 #----------------------------------------------------------------------
 # 서버 함수를 직접 부른다 (httpx 가 없어 TestClient 대신 — test_triage · test_grades_api 와 같은 방식)
 # 결과 DB 는 늘 임시 폴더에 만든다 (운영 DB data/moai_decide_results.db 는 열지 않음)
 #----------------------------------------------------------------------
 
 import copy
+import csv
+import io
+import itertools
+import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from uuid import uuid4
 
@@ -36,13 +50,15 @@ from pydantic import ValidationError  # pip install pydantic
 
 import src.server.app as app_module
 import src.server.result_store as result_store_module
-from src.server.result_store import ResultStore, CREATE_TABLE_SQL
+from src.server.result_store import ResultStore, CREATE_TABLE_SQL, EFFECTIVE_GRADE_SQL
 from src.server.schemas import (ClassifyRequest, ClassifyOptions, BatchClassifyRequest, AsyncClassifyRequest,
-                               ReclassifyRequest, ReviewRequest)
+                               ReclassifyRequest, ReviewRequest, ApproveRequest)
 from src.server.job_queue import JobStore, JobWorker
 from src.policy.policy_version import PolicyRegistry
 from src.server.report_n2sf import (aggregate_group_rows, build_system_summary, build_system_report,
-                                    merge_report_settings, is_valid_tag_query, UNASSIGNED_LABEL)
+                                    merge_report_settings, is_valid_tag_query, UNASSIGNED_LABEL,
+                                    build_full_report, render_html, render_csv, make_scope, CSV_HEADER, MASKED_TEXT)
+from src.server.grades import effective_grade
 # 다른 시험의 도우미만 가져옴 (TestCase 클래스를 가져오면 그 시험이 여기서 한 번 더 돌기 때문에 클래스는 가져오지 않음)
 from tests.test_triage import ProbFakeClassifier, BASE_SETTINGS
 
@@ -74,7 +90,9 @@ class StoreFiller:
     #------------------------------------------------------------------
     def put(self, doc_id, code:str = "O", status:str = "success", system_id=None, repository=None,
             review_status=None, provisional_grade=None, final_grade=None, source_type:str = "document",
-            created_at:str = "2026-12-10T10:00:00+00:00", input_path:str = "", policy_version:str = TEST_POLICY_SHA) -> str:
+            created_at:str = "2026-12-10T10:00:00+00:00", input_path:str = "", policy_version:str = TEST_POLICY_SHA,
+            probs=None, rationale=None) -> str:
+        # [bong][2026-12-17] US3 : probs({critical, secure, open}) · rationale 인자 (표본 순서 · 근거 칸 시험용, 없으면 예전 값)
         self.count += 1
         request_id = f"req-{self.count}-{uuid4().hex[:6]}"
         if not input_path:
@@ -85,9 +103,12 @@ class StoreFiller:
         result = None
         error = None
         if status == "success":
+            if probs is None:
+                probs = {"critical": 0.05, "secure": 0.05, "open": 0.9}
+            if rationale is None:
+                rationale = {"primary_reason": "r", "keywords": []}
             result = {"label": label_of_code[code], "code": code, "confidence": 0.9,
-                      "probs": {"critical": 0.05, "secure": 0.05, "open": 0.9},
-                      "rationale": {"primary_reason": "r", "keywords": []}, "processing": {}}
+                      "probs": probs, "rationale": rationale, "processing": {}}
         else:
             error = {"code": "PARSE_ERROR", "message": "시험 실패"}
         response_dict = {"request_id": request_id, "source_type": source_type, "input_path": input_path,
@@ -577,10 +598,14 @@ class ReportApiTest(ServerTestBase):
         self.assertEqual([(item.system_id, item.candidate_grade) for item in summary.systems], [("FIN-02", "C"), ("HR-01", "C")])
         self.assertEqual(summary.pending_policy, "provisional")
 
-    # 400 (html · csv 는 US3) · 422 (태그 · 기간 형식) · 503 (꺼짐)
+    # 400 (모르는 형식 · system_id 없는 html/csv) · 422 (태그 · 기간 · 표본 수 형식) · 503 (꺼짐)
+    # [bong][2026-12-17] US3 : html · csv 가 생겨서 400 조건을 바꿈
     def test_rejections(self):
-        self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", format="html"), 400)
-        self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", format="csv"), 400)
+        self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", format="pdf"), 400)
+        self.assertEqual(self._status_code(app_module.get_n2sf_report, format="html"), 400)
+        self.assertEqual(self._status_code(app_module.get_n2sf_report, format="csv"), 400)
+        self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", samples=101), 422)
+        self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", samples=-1), 422)
         self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR 01"), 422)
         self.assertEqual(self._status_code(app_module.get_n2sf_report, system_id="HR-01", repository="a\x01"), 422)
         self.assertEqual(self._status_code(app_module.get_n2sf_report, since="어제"), 422)
@@ -601,6 +626,406 @@ class ReportApiTest(ServerTestBase):
             app_module._verify_api_key(FakeRequest("/reports/n2sf", ""))
         self.assertEqual(caught.exception.status_code, 401)
         app_module._verify_api_key(FakeRequest("/reports/n2sf", "n2sf-key"))   # 맞는 키는 통과
+
+
+#######################################################################################################
+# [bong][2026-12-17] US3 : SQL 현재 등급 식 = grades.effective_grade (표본을 SQL 로 거르려고 옮긴 식이 같은지)
+#######################################################################################################
+class EffectiveGradeSqlTest(unittest.TestCase):
+
+    def test_all_combinations(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE t (final_grade TEXT, code TEXT, review_status TEXT, provisional_grade TEXT)")
+        grade_values = [None, "C", "S", "O", "X"]                     # 'X' = 등급 아닌 값
+        status_values = [None, "auto_confirmed", "needs_review", "pending_approval", "reviewed"]
+        combinations = list(itertools.product(grade_values, grade_values, status_values, grade_values))
+        conn.executemany("INSERT INTO t VALUES (?, ?, ?, ?)", combinations)
+        rows = conn.execute(f"SELECT final_grade, code, review_status, provisional_grade, ({EFFECTIVE_GRADE_SQL}) FROM t").fetchall()
+        self.assertEqual(len(rows), 5 * 5 * 5 * 5)
+        for final_grade, code, review_status, provisional_grade, sql_grade in rows:
+            expected = effective_grade({"final_grade": final_grade, "code": code, "review_status": review_status,
+                                        "provisional_grade": provisional_grade})
+            self.assertEqual(sql_grade, expected, (final_grade, code, review_status, provisional_grade))
+        conn.close()
+
+
+#######################################################################################################
+# US3 : 근거 표본
+#######################################################################################################
+class SampleTest(unittest.TestCase):
+
+    def setUp(self):
+        self.work_dir = tempfile.mkdtemp(prefix="moai_n2sf_sample_")
+        self.store = ResultStore(db_path=os.path.join(self.work_dir, "sample.db"))
+        self.filler = StoreFiller(self.store)
+
+    def tearDown(self):
+        shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def _report(self, settings_section:dict = None, **kwargs) -> dict:
+        section = {"PENDING_POLICY": "provisional", "SAMPLE_PER_GRADE": 10}
+        if settings_section:
+            section.update(settings_section)
+        report_settings = merge_report_settings({"REPORT_N2SF": section})
+        return build_full_report(store=self.store, report_settings=report_settings, **kwargs)
+
+    # 수락 1 : C 30건 → 표본 10건, C 확률 높은 순, 같으면 최근 순
+    def test_order_and_limit(self):
+        request_ids:dict = {}
+        for index in range(30):
+            c_prob = round(0.50 + (index % 15) * 0.03, 2)   # 0.50 ~ 0.92, 같은 확률이 두 건씩
+            request_ids[index] = self.filler.put(
+                f"C-{index}", code="C", system_id="HR-01",
+                probs={"critical": c_prob, "secure": round(1 - c_prob, 2), "open": 0.0},
+                rationale={"primary_reason": f"주민번호 {index}", "keywords": ["주민번호"], "estimated_item": "7"})
+        self.filler.put("S-1", code="S", system_id="HR-01", probs={"critical": 0.3, "secure": 0.6, "open": 0.1})
+        report = self._report(system_id="HR-01")
+
+        c_samples = report["samples"]["C"]
+        self.assertEqual(len(c_samples), 10)
+        probabilities = [sample["probability"] for sample in c_samples]
+        self.assertEqual(probabilities, sorted(probabilities, reverse=True))
+        self.assertEqual(probabilities[0], 0.92)
+        # 0.92 는 index 14 · 29 두 건 → 최근(29)이 먼저
+        self.assertEqual([c_samples[0]["doc_key"], c_samples[1]["doc_key"]], ["C-29", "C-14"])
+        self.assertEqual((c_samples[0]["primary_reason"], c_samples[0]["keywords"], c_samples[0]["estimated_item"]),
+                         ("주민번호 29", ["주민번호"], "7"))
+        self.assertEqual([sample["doc_key"] for sample in report["samples"]["S"]], ["S-1"])
+        self.assertEqual(report["handling_grade"], "C")   # C 경로가 그대로 실림
+
+        # samples 인자로 바꾸기 · 0 이면 빈 표본
+        self.assertEqual(len(self._report(system_id="HR-01", sample_limit=3)["samples"]["C"]), 3)
+        empty_report = self._report(system_id="HR-01", sample_limit=0)
+        self.assertEqual((empty_report["samples"], empty_report["handling_grade"]), ({"C": [], "S": []}, "O"))
+
+    # 사람 상향 · 검토 대기(잠정 등급)도 현재 등급으로 표본에 듦, 다른 시스템 · 실패 · 옛 결과는 안 듦
+    def test_effective_grade_and_scope(self):
+        self.filler.put("U-1", code="O", final_grade="C", system_id="HR-01")                       # 사람 상향 O→C
+        self.filler.put("P-1", code="O", review_status="needs_review", provisional_grade="S", system_id="HR-01")
+        self.filler.put("X-1", code="C", system_id="FIN-02")                                       # 다른 시스템
+        self.filler.put("E-1", status="error", system_id="HR-01")                                  # 실패
+        self.filler.put("L-1", code="C", system_id="HR-01")
+        self.filler.put("L-1", code="O", system_id="HR-01")                                        # 최신은 O
+        report = self._report(system_id="HR-01")
+        self.assertEqual([sample["doc_key"] for sample in report["samples"]["C"]], ["U-1"])
+        self.assertEqual(report["samples"]["C"][0]["judged_grade"], "O")   # AI 판정은 O, 사람이 C 로 올림
+        self.assertEqual([sample["doc_key"] for sample in report["samples"]["S"]], ["P-1"])
+        # exclude 정책이면 미확정은 표본에서도 빠짐
+        excluded = self._report(settings_section={"PENDING_POLICY": "exclude"}, system_id="HR-01")
+        self.assertEqual(excluded["samples"]["S"], [])
+
+    # MASK_C_SAMPLES : C 표본 경로 · 근거 · 키워드 가림 (doc_id 는 남김, 경로 키는 가림), 취급 등급은 S
+    def test_mask_c(self):
+        self.filler.put("C-1", code="C", system_id="HR-01", input_path="/hr/급여.xlsx",
+                        rationale={"primary_reason": "급여", "keywords": ["급여"]})
+        self.filler.put(None, code="C", system_id="HR-01", input_path="/hr/nokey.txt")
+        self.filler.put("S-1", code="S", system_id="HR-01", input_path="/hr/s.txt")
+        report = self._report(settings_section={"MASK_C_SAMPLES": True}, system_id="HR-01")
+        doc_keys = sorted(sample["doc_key"] for sample in report["samples"]["C"])
+        self.assertEqual(doc_keys, [MASKED_TEXT, "C-1"])
+        for sample in report["samples"]["C"]:
+            self.assertEqual((sample["input_path"], sample["primary_reason"], sample["keywords"], sample["masked"]),
+                             (MASKED_TEXT, MASKED_TEXT, [], True))
+        self.assertEqual(report["samples"]["S"][0]["input_path"], "/hr/s.txt")
+        self.assertEqual(report["handling_grade"], "S")
+        self.assertIn("가렸습니다", report["handling_note"])
+
+
+#######################################################################################################
+# US3 : 하향 · 변경 이력 (실제 검토 · 승인 경로 + 등급 변경 이력)
+#######################################################################################################
+class LoweringTest(ServerTestBase):
+
+    def _history_rows(self, table:str) -> list:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        rows = [dict(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()]
+        conn.close()
+        return rows
+
+    # 수락 2 : S → O 하향 요청 · 승인 → 이전 · 이후 등급, 사유, 승인자, 시각 / SC-004 : 두 표의 하향 줄 빠짐없이
+    def test_downgrade_request_and_approve(self):
+        s_response = self._classify(PROBS_S_AUTO, doc_id="H-1", system_id="HR-01", repository="nas1")
+        self._classify(PROBS_S_AUTO, doc_id="F-1", system_id="FIN-02")     # 다른 시스템 (이력이 섞이면 안 됨)
+        # 담당자 kim 이 S → O 하향 요청 → 승인자 lee 가 승인
+        app_module.review_result(s_response.request_id, ReviewRequest(action="change", new_grade="O", reason="공개 보도자료"),
+                                 x_reviewer="kim")
+        app_module.approve_result(s_response.request_id, ApproveRequest(approve=True, reason="확인함"), x_reviewer="lee")
+        # 다른 문서 H-2 를 다른 본문으로 다시 분류해 C → S 로 내림 (grade_history 하향, 원인 content_change)
+        self._classify(PROBS_C_AUTO, doc_id="H-2", system_id="HR-01")
+        self._classify(PROBS_S_AUTO, doc_id="H-2", system_id="HR-01")
+        # FIN-02 쪽도 하향 요청 (HR-01 리포트에 나오면 안 됨)
+        f_latest = result_store_module._g_result_store.get_latest_by_doc_ids(doc_ids=["F-1"])["F-1"]
+        app_module.review_result(f_latest["request_id"], ReviewRequest(action="change", new_grade="O", reason="다른 시스템"),
+                                 x_reviewer="kim")
+
+        report = app_module.get_n2sf_report(system_id="HR-01")
+        lowering = report.lowering
+        causes = [entry["cause"] for entry in lowering]
+        self.assertEqual(sorted(causes), sorted(["review_request_downgrade", "review_approve", "content_change"]))
+        approve_entry = [entry for entry in lowering if entry["cause"] == "review_approve"][0]
+        self.assertEqual((approve_entry["doc_key"], approve_entry["from_grade"], approve_entry["to_grade"],
+                          approve_entry["reason"], approve_entry["actor"]), ("H-1", "S", "O", "확인함", "lee"))
+        self.assertTrue(approve_entry["created_at"])
+        self.assertEqual(approve_entry["sources"], ["review_history", "grade_history"])   # 같은 사건은 한 줄로 합침
+        request_entry = [entry for entry in lowering if entry["cause"] == "review_request_downgrade"][0]
+        self.assertEqual((request_entry["from_grade"], request_entry["to_grade"], request_entry["reason"], request_entry["actor"]),
+                         ("S", "O", "공개 보도자료", "kim"))
+        other_entry = [entry for entry in lowering if entry["cause"] == "content_change"][0]   # 다른 파일로 다시 분류 → 본문 변경
+        self.assertEqual((other_entry["doc_key"], other_entry["from_grade"], other_entry["to_grade"], other_entry["actor"]),
+                         ("H-2", "C", "S", "(시스템)"))
+        self.assertNotIn("다른 시스템", [entry["reason"] for entry in lowering])
+        self.assertFalse(report.lowering_truncated)
+
+        # SC-004 : HR-01 문서의 하향 줄이 두 표에서 하나도 빠지지 않음 (손으로 고른 줄 = 리포트 sources 로 덮인 줄)
+        hr_request_ids = set()
+        for row in self._history_rows("classify_results"):
+            if row["system_id"] == "HR-01":
+                hr_request_ids.add(row["request_id"])
+        expected_review = [row["id"] for row in self._history_rows("review_history")
+                           if row["request_id"] in hr_request_ids
+                           and row["action"] in ["downgrade", "request_downgrade", "approve", "reject"]]
+        rank = {"C": 3, "S": 2, "O": 1}
+        expected_grade = [row["id"] for row in self._history_rows("grade_history")
+                          if row["doc_key"] in ["H-1", "H-2"] and rank.get(row["to_grade"], 9) < rank.get(row["from_grade"] or "", 0)]
+        covered_review = sum(1 for entry in lowering if "review_history" in entry["sources"])
+        covered_grade = sum(1 for entry in lowering if "grade_history" in entry["sources"])
+        self.assertEqual((covered_review, covered_grade), (len(expected_review), len(expected_grade)))
+        self.assertEqual((len(expected_review), len(expected_grade)), (2, 2))
+
+        # 수락 4 : 기간 — 이력 시각이 기간 밖이면 빠짐
+        future_report = app_module.get_n2sf_report(system_id="HR-01", since="2999-01-01")
+        self.assertEqual(future_report.lowering, [])
+
+    # 상한 : MAX_HISTORY 를 넘으면 최근 것만 · lowering_truncated
+    def test_history_limit(self):
+        self.settings["REPORT_N2SF"]["MAX_HISTORY"] = 2
+        for index in range(3):
+            self._classify(PROBS_C_AUTO, doc_id=f"H-{index}", system_id="HR-01")
+            self._classify(PROBS_O_AUTO, doc_id=f"H-{index}", system_id="HR-01")
+        report = app_module.get_n2sf_report(system_id="HR-01")
+        self.assertEqual([entry["doc_key"] for entry in report.lowering], ["H-2", "H-1"])
+        self.assertTrue(report.lowering_truncated)
+
+
+#######################################################################################################
+# US3 : HTML · CSV 만들기
+#######################################################################################################
+class RenderTest(unittest.TestCase):
+
+    def setUp(self):
+        self.work_dir = tempfile.mkdtemp(prefix="moai_n2sf_render_")
+        self.store = ResultStore(db_path=os.path.join(self.work_dir, "render.db"))
+        self.filler = StoreFiller(self.store)
+        self.nasty_path = '/hr/<script>alert("x")</script>&급여 \'목록\'.xlsx'
+        self.filler.put("C-1", code="C", system_id="HR-01", repository="nas1", input_path=self.nasty_path,
+                        probs={"critical": 0.97, "secure": 0.02, "open": 0.01},
+                        rationale={"primary_reason": "<b>주민번호</b> 포함", "keywords": ["주민번호", "=SUM(A1)"], "estimated_item": "7"})
+        self.filler.put("S-1", code="S", system_id="HR-01", input_path="=cmd|' /C calc'!A0",
+                        rationale={"primary_reason": "+내부 보고", "keywords": ["@내부"]})
+        self.filler.put(None, code="O", system_id="HR-01", input_path="/hr/공지.txt")
+        self.filler.put("E-1", status="error", system_id="HR-01")
+
+    def tearDown(self):
+        shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def _settings(self, **section) -> dict:
+        base = {"PENDING_POLICY": "provisional", "ORG_NAME": "시험<기관>"}
+        base.update(section)
+        return merge_report_settings({"REPORT_N2SF": base})
+
+    # 수락 3 · 독립 시험 : 4개 절 · 이스케이프 · 외부 자원 없음 · 취급 등급 · 기간
+    def test_html(self):
+        report = build_full_report(store=self.store, report_settings=self._settings(), system_id="HR-01",
+                                   since="2026-12-01", until="2026-12-31")
+        html_text = render_html(report)
+        for section_title in ["① 요약", "② 근거 표본", "③ 하향 · 변경 이력", "④ 정책 · 모델 버전"]:
+            self.assertIn(section_title, html_text)
+        self.assertIn("시스템 등급 후보(사람 확정 필요)", html_text)
+        self.assertIn("이 리포트의 취급 등급: C", html_text)
+        self.assertIn("2026-12-01 ~ 2026-12-31", html_text)
+        self.assertIn("시험&lt;기관&gt;", html_text)
+        # 이스케이프 : 원래 글자는 없고 이스케이프된 글자가 있음
+        self.assertNotIn("<script>", html_text)
+        self.assertNotIn("<b>주민번호</b>", html_text)
+        self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;급여 &#x27;목록&#x27;.xlsx", html_text)
+        # 외부 자원 · 스크립트 없음
+        for forbidden in ["http://", "https://", "<link", "<script", " src=", "@import"]:
+            self.assertNotIn(forbidden, html_text.lower())
+
+    # 독립 시험 : CSV UTF-8 BOM · 머리글 고정 · 문서마다 한 줄 · 실패 줄 · 수식 주입 막기
+    def test_csv(self):
+        scope = make_scope(report_settings=self._settings(), system_id="HR-01")
+        csv_text, handling_grade = render_csv(self.store.get_document_rows(**scope), mask_c=False)
+        self.assertTrue(csv_text.startswith("﻿"))
+        rows = list(csv.reader(io.StringIO(csv_text[1:])))
+        self.assertEqual(rows[0], CSV_HEADER)
+        self.assertEqual(len(rows) - 1, 4)
+        by_key = {row[0]: dict(zip(CSV_HEADER, row)) for row in rows[1:]}
+        self.assertEqual((by_key["C-1"]["grade"], by_key["C-1"]["input_path"], by_key["C-1"]["keywords"]),
+                         ("C", self.nasty_path, "주민번호; =SUM(A1)"))
+        self.assertEqual((by_key["E-1"]["grade"], by_key["E-1"]["status"]), ("", "error"))
+        self.assertEqual(by_key["/hr/공지.txt"]["grade"], "O")                  # 키 약함 → 경로가 키
+        self.assertEqual(by_key["S-1"]["input_path"], "'=cmd|' /C calc'!A0")    # 수식으로 읽히지 않게
+        self.assertEqual((by_key["S-1"]["primary_reason"], by_key["S-1"]["keywords"]), ("'+내부 보고", "'@내부"))
+        self.assertEqual(handling_grade, "C")
+
+    # CSV 가리기 : C 줄 경로 · 근거 · 키워드, 취급 등급 S
+    def test_csv_mask(self):
+        scope = make_scope(report_settings=self._settings(), system_id="HR-01")
+        csv_text, handling_grade = render_csv(self.store.get_document_rows(**scope), mask_c=True)
+        rows = list(csv.reader(io.StringIO(csv_text[1:])))
+        c_row = dict(zip(CSV_HEADER, [row for row in rows if row[0] == "C-1"][0]))
+        self.assertEqual((c_row["input_path"], c_row["primary_reason"], c_row["keywords"], c_row["grade"]),
+                         (MASKED_TEXT, MASKED_TEXT, "", "C"))
+        self.assertEqual(handling_grade, "S")
+        self.assertNotIn("급여", csv_text)
+
+
+#######################################################################################################
+# US3 : GET /reports/n2sf?format=html|csv 응답
+#######################################################################################################
+class ReportFileApiTest(ServerTestBase):
+
+    def test_html_csv_response(self):
+        self._classify(PROBS_C_AUTO, doc_id="H-1", system_id="HR-01", repository="nas1")
+        self._classify(PROBS_S_AUTO, doc_id="H-2", system_id="HR-01")
+
+        html_response = app_module.get_n2sf_report(system_id="HR-01", format="html")
+        self.assertEqual(html_response.media_type, "text/html; charset=utf-8")
+        disposition = html_response.headers["content-disposition"]
+        self.assertIn('attachment; filename="n2sf_HR-01_', disposition)
+        self.assertTrue(disposition.endswith(".html"))
+        self.assertEqual(html_response.headers["x-report-handling-grade"], "C")
+        self.assertIn("④ 정책 · 모델 버전", html_response.body.decode("utf-8"))
+
+        csv_response = app_module.get_n2sf_report(system_id="HR-01", format="csv")
+        self.assertEqual(csv_response.media_type, "text/csv; charset=utf-8")
+        self.assertTrue(csv_response.body.startswith("﻿".encode("utf-8")))
+        self.assertEqual(len(csv_response.body.decode("utf-8").strip().splitlines()), 3)   # 머리글 + 2
+
+        # 한글 · '/' 가 든 시스템 이름 : ASCII 대체 이름 + filename* (UTF-8)
+        self._classify(PROBS_O_AUTO, doc_id="K-1", system_id="인사/급여")
+        korean_response = app_module.get_n2sf_report(system_id="인사/급여", format="csv")
+        korean_disposition = korean_response.headers["content-disposition"]
+        self.assertIn('filename="n2sf_______', korean_disposition)
+        self.assertIn("filename*=UTF-8''n2sf_%EC%9D%B8%EC%82%AC_%EA%B8%89%EC%97%AC_", korean_disposition)
+        self.assertEqual(korean_response.headers["x-report-handling-grade"], "O")
+
+        # JSON 에도 표본 · 취급 등급 · samples 인자
+        json_report = app_module.get_n2sf_report(system_id="HR-01", samples=1)
+        self.assertEqual((len(json_report.samples["C"]), json_report.handling_grade, json_report.sample_limit), (1, "C", 1))
+        self.assertIn("models", json_report.policy)
+
+
+#######################################################################################################
+# T017 : 10만 건 성능 (느림 — MOAI_SLOW_TESTS=1 일 때만)
+#######################################################################################################
+@unittest.skipUnless(os.environ.get("MOAI_SLOW_TESTS") == "1", "MOAI_SLOW_TESTS=1 일 때만 (10만 건 합성 DB)")
+class PerfTest(unittest.TestCase):
+
+    def setUp(self):
+        self.work_dir = tempfile.mkdtemp(prefix="moai_n2sf_perf_")
+        self.db_path = os.path.join(self.work_dir, "perf.db")
+        self.store = ResultStore(db_path=self.db_path)
+        build_synthetic_db(db_path=self.db_path, row_count=100000, system_count=10)
+
+    def tearDown(self):
+        shutil.rmtree(self.work_dir, ignore_errors=True)
+
+    def test_report_times(self):
+        report_settings = merge_report_settings({"REPORT_N2SF": {"PENDING_POLICY": "provisional"}})
+        json_times:list = []
+        html_times:list = []
+        for _ in range(10):
+            start_time = time.time()
+            report = build_full_report(store=self.store, report_settings=report_settings, system_id="SYS-00")
+            json_times.append(time.time() - start_time)
+            start_time = time.time()
+            render_html(build_full_report(store=self.store, report_settings=report_settings, system_id="SYS-00"))
+            html_times.append(time.time() - start_time)
+        json_p95 = sorted(json_times)[-1]   # 10회 중 가장 느린 값 (= p95 이상, 보수적)
+        html_p95 = sorted(html_times)[-1]
+        print(f"*PerfTest json 최대 {json_p95:.3f}초 · html 최대 {html_p95:.3f}초 (문서 {report['summary']['total']})")
+        self.assertLessEqual(json_p95, 2.0)
+        self.assertLessEqual(html_p95, 5.0)
+
+
+#------------------------------------------------------------------
+# 10만 건 합성 결과 DB 만들기 (T017 성능 시험 · 평가 스크립트 공용)
+# => 시스템 system_count 개에 고르게, 문서마다 결과 1건 (+ 10% 는 재분류로 2건), C 20% · S 30% · O 50%,
+#    검토 대기 5%, 실패 2%, 하향 이력(review_history 요청 · 승인 + grade_history) 문서 1% 씩
+# -in : db_path:str = ResultStore 로 이미 만든 DB, row_count:int = 100000, system_count:int = 10
+# -option : single_system:str = 'ALL-01' 이면 모든 문서를 한 시스템에 (최악 경우, default='')
+#------------------------------------------------------------------
+def build_synthetic_db(db_path:str, row_count:int, system_count:int, single_system:str = ""):
+    assert row_count > 0, f'row_count is wrong'
+    conn = sqlite3.connect(db_path)
+    result_rows:list = []
+    review_rows:list = []
+    grade_rows:list = []
+    grades = ["C", "S", "O"]
+    labels = {"C": "critical", "S": "secure", "O": "open"}
+    doc_index = 0
+    row_index = 0
+    while row_index < row_count:
+        doc_index += 1
+        doc_id = f"DOC-{doc_index}"
+        system_id = single_system
+        if not system_id:
+            system_id = f"SYS-{doc_index % system_count:02d}"
+        versions = 1
+        if doc_index % 10 == 0:
+            versions = 2   # 재분류된 문서
+        for version in range(versions):
+            row_index += 1
+            bucket = (doc_index * 7 + version) % 10
+            grade = "O"
+            if bucket < 2:
+                grade = "C"
+            elif bucket < 5:
+                grade = "S"
+            status = "success"
+            if doc_index % 50 == 0 and version == versions - 1:
+                status = "error"
+            review_status = "auto_confirmed"
+            provisional_grade = None
+            if doc_index % 20 == 0:
+                review_status = "needs_review"
+                provisional_grade = "S"
+            prob = 0.5 + (doc_index % 50) / 100.0
+            probs = {labels[name]: round((1 - prob) / 2, 4) for name in grades}
+            probs[labels[grade]] = prob
+            created_at = f"2026-12-{1 + doc_index % 28:02d}T10:{doc_index % 60:02d}:00+00:00"
+            request_id = f"perf-{row_index}"
+            result_rows.append((
+                request_id, "document", f"/nas/{system_id}/{doc_id}_{version}.pdf", status, labels[grade],
+                grade if status == "success" else None, prob if status == "success" else None,
+                json.dumps(probs), json.dumps({"primary_reason": f"근거 {doc_index}", "keywords": ["키워드", f"k{doc_index}"],
+                                               "estimated_item": "7"}, ensure_ascii=False),
+                created_at, doc_id, review_status if status == "success" else None, provisional_grade,
+                grade if status == "success" else None, system_id, "nas1", TEST_POLICY_SHA,
+                json.dumps({"llm": "qwen4", "lora": "cso-4b"}),
+            ))
+            if row_index >= row_count:
+                break
+        if doc_index % 100 == 0:
+            review_rows.append((f"perf-{row_index}", "request_downgrade", "S", "O", "auto_confirmed", "pending_approval",
+                                "하향 요청", "kim", created_at))
+            review_rows.append((f"perf-{row_index}", "approve", "S", "O", "pending_approval", "reviewed", "승인", "lee", created_at))
+            grade_rows.append((doc_id, 0, "C", "S", "policy_change", "[]", "[]", f"perf-{row_index}", None, None, created_at))
+    conn.executemany(
+        "INSERT INTO classify_results (request_id, source_type, input_path, status, label, code, confidence, probs_json, "
+        "rationale_json, created_at, doc_id, review_status, provisional_grade, final_grade, system_id, repository, "
+        "policy_version, models_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", result_rows)
+    conn.executemany(
+        "INSERT INTO review_history (request_id, action, from_grade, to_grade, from_status, to_status, reason, actor, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", review_rows)
+    conn.executemany(
+        "INSERT INTO grade_history (doc_key, key_weak, from_grade, to_grade, cause, changed_components_json, changed_models_json, "
+        "request_id, previous_request_id, batch_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", grade_rows)
+    conn.commit()
+    conn.close()
 
 
 if __name__ == "__main__":

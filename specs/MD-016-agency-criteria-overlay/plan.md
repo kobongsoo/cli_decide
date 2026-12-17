@@ -68,7 +68,7 @@ moai_decide/
 AGENCY: seoul
 NAME: "서울특별시"
 SOURCE: "서울특별시 정보공개 비공개 대상 정보 세부기준"   # 원문 제목
-SOURCE_VERSION: "YYYY-MM-DD"                                # [NEEDS CLARIFICATION 1]
+SOURCE_VERSION: "2026-06-25"                                # 12-17 결정 1
 ITEMS:
   "5":
     - ID: "5-1"

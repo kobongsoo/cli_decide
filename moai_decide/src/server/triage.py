@@ -48,10 +48,13 @@ REASON_MARKING_NOT_SUPPORTED = "marking_not_supported"
 #   => 못 본 내용을 O 로 자동 확정하지 않는다 (과소 분류 위험 원칙, spec FR-005b)
 REASON_CONTAINER_PARTIAL = "container_partial"
 REASON_CONTAINER_ENCRYPTED = "container_encrypted"
+# [bong][2026-12-17] MD-016 : 매칭된 기관 세부항목의 기본 등급(DEFAULT_GRADE)이 판정 등급과 다름 (등급은 바꾸지 않음, 검토 신호만)
+REASON_AGENCY_CRITERIA_MISMATCH = "agency_criteria_mismatch"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_ALWAYS_REVIEW, REASON_LOW_RES_PREVIEW,
                           REASON_INFERRED_RAISE,
+                          REASON_AGENCY_CRITERIA_MISMATCH,                                            # [bong][2026-12-17] MD-016
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
 
 # 등급 순서 : 클수록 높은 등급 (C > S > O, 기존 경계 규칙과 같음)
@@ -188,6 +191,7 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #       (잠정 등급 = 표시 등급과 상향 위험 등급 중 높은 쪽)
 #   3. 판정 S·O 인데 P(C) ≥ C_RISK_THRESHOLD        → needs_review / underclass_risk_c
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
+#   4c. [bong][2026-12-17] MD-016 기관 세부항목 기본 등급 ≠ 최종 등급 → needs_review / agency_criteria_mismatch (등급 불변)
 #   5. 판정이 LOW_CONFIDENCE_SKIP_GRADES 밖이고
 #      최고 확률 < AUTO_CONFIRM_THRESHOLD            → needs_review / low_confidence
 #      1·2위 차 < MIN_MARGIN                         → needs_review / low_margin
@@ -201,7 +205,11 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #------------------------------------------------------------------
 def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:Optional[dict]=None,
                          final_code:Optional[str]=None, inferred_raise:bool=False,
-                         low_resolution:bool=False, marking_grade:Optional[str]=None) -> dict:
+                         low_resolution:bool=False, marking_grade:Optional[str]=None,
+                         criteria_grade:Optional[str]=None) -> dict:
+    # [bong][2026-12-17] MD-016 : criteria_grade 인자 — 매칭된 기관 세부항목의 기본 등급 (없으면 None)
+    #   => 최종 등급과 다르면 규칙 4c 로 검토 (agency_criteria_mismatch). 등급 · 잠정 등급은 바꾸지 않는다 (사용자 결정 : 검토 신호만)
+    #   => 과소 분류 위험(규칙 3 · 4) · 표시 등급(2a)보다 뒤 : 확률 · 표시 근거가 더 구체적이라 그쪽 사유를 먼저 보여 줌
     # [bong][2026-12-16] MD-010 : marking_grade 인자 — CAD 표시가 가리키는 등급 (review=true 키워드만, 없으면 None)
     #   => 표시는 있는데 '표시만으로 올리지 않음' 규칙 때문에 최종 등급이 더 낮으면 과소 분류 위험이 가장 큰 경우라 사람에게 (FR-004a)
     #   => 확률 상향 위험(규칙 3 · 4)보다 먼저 본다 : 표시라는 구체적 근거가 있어 사유가 더 분명하고,
@@ -249,6 +257,11 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     # [bong][2026-12-16] MD-005 규칙 4b : AI 추정 업무로 올라감 → 사람이 확인 (과잉 분류 방향, US3 시나리오 3)
     if inferred_raise and raised_by_business and settings.get("REVIEW_INFERRED_RAISE", True):
         return _needs_review(reason=REASON_INFERRED_RAISE, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-17] MD-016 규칙 4c : 기관 세부항목 기본 등급 ≠ 최종 등급 → 검토 (등급 불변)
+    criteria_differs = criteria_grade in GRADE_RANK and criteria_grade != final_code
+    if criteria_differs and settings.get("REVIEW_AGENCY_CRITERIA_MISMATCH", True):
+        return _needs_review(reason=REASON_AGENCY_CRITERIA_MISMATCH, provisional_grade=provisional_grade)
 
     # 규칙 5 : 확신 · 여유 (C 처럼 면제된 등급은 건너뜀 — 틀려도 과잉 분류 쪽)
     skip_grades = settings.get("LOW_CONFIDENCE_SKIP_GRADES") or []

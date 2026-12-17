@@ -10,6 +10,7 @@
 #   - 전체 결과 목록 조회 (페이지네이션)
 #   - 통계 조회 (등급별 건수, 평균 처리 시간)
 #   - [bong][2026-12-17] MD-015 정보시스템 · 저장소 태그 저장, 시스템별 등급 집계용 묶음 수 (get_system_group_counts)
+#   - [bong][2026-12-17] MD-015 US3 리포트 : 근거 표본 · 문서 행 · 모델 수 · 하향 이력 (get_grade_samples 등)
 #----------------------------------------------------------------------
 # 사용 예시:
 #   from src.server.result_store import ResultStore
@@ -106,6 +107,10 @@ ADDED_COLUMNS = [
     #   => options_json 에도 남지만 GROUP BY · 인덱스를 쓰려고 전용 컬럼에 따로 저장 (plan Phase 0)
     ("system_id", "TEXT"),
     ("repository", "TEXT"),
+    # [bong][2026-12-17] MD-016 기관 세부기준 매칭 (rationale.agency · criteria_id, 매칭 안 함 · 없음이면 NULL)
+    #   => rationale_json 에도 있지만 통계 GROUP BY 용 전용 컬럼. INSERT 뒤 같은 트랜잭션의 UPDATE 로 채움
+    ("agency", "TEXT"),
+    ("criteria_id", "TEXT"),
 ]
 # [bong][2026-12-16] MD-006 등급 변경 원인
 CAUSE_POLICY_CHANGE = "policy_change"     # 판정 구성 요소(정책 · 문턱 · 매핑 · 택소노미) 지문이 직전과 다름
@@ -115,6 +120,24 @@ CAUSE_REVIEW = "review"                   # 사람 검토로 최종 등급을 �
 CAUSE_CONTENT_CHANGE = "content_change"   # 같은 문서의 본문이 바뀜
 CAUSE_OTHER = "other"                     # 그 밖 (같은 조건인데 판정이 흔들림 등)
 GRADE_RANK = {"O": 1, "S": 2, "C": 3}     # 올라감 · 내려감 판단용 (C 가 가장 높음)
+
+# [bong][2026-12-17] MD-015 US3 리포트용 SQL 조각 (상수 문자열만 — 사용자 입력 아님, 값은 늘 ? 바인딩)
+#   => EFFECTIVE_GRADE_SQL : 현재 등급 = grades.effective_grade 와 같은 규칙
+#        final_grade 가 올바르면 그것, 아니면 code → 검토 · 승인 대기면 잠정 등급(provisional_grade)과 비교해 높은 쪽
+#      (표본을 SQL 에서 등급으로 거르고 LIMIT 하려고 SQL 로 옮김. 같음은 test_n2sf_report 가 모든 조합으로 확인)
+_BASE_GRADE_SQL = ("(CASE WHEN final_grade IN ('C','S','O') THEN final_grade "
+                   "WHEN code IN ('C','S','O') THEN code ELSE NULL END)")
+_BASE_RANK_SQL = f"(CASE {_BASE_GRADE_SQL} WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN 'O' THEN 1 ELSE 0 END)"
+_PROVISIONAL_RANK_SQL = "(CASE provisional_grade WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN 'O' THEN 1 ELSE 0 END)"
+EFFECTIVE_GRADE_SQL = (
+    "CASE WHEN review_status IN ('needs_review','pending_approval') AND provisional_grade IN ('C','S','O') "
+    f"AND {_PROVISIONAL_RANK_SQL} > {_BASE_RANK_SQL} THEN provisional_grade ELSE {_BASE_GRADE_SQL} END"
+)
+DOC_KEY_SQL = "(CASE WHEN doc_id IS NULL OR doc_id = '' THEN input_path ELSE doc_id END)"   # grade_history.doc_key 와 같은 규칙
+GRADE_RANK_SQL_FROM = "(CASE h.from_grade WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN 'O' THEN 1 ELSE 0 END)"
+GRADE_RANK_SQL_TO = "(CASE h.to_grade WHEN 'C' THEN 3 WHEN 'S' THEN 2 WHEN 'O' THEN 1 ELSE 9 END)"   # 모르는 등급은 하향 아님(9)
+GRADE_PROB_KEY = {"C": "critical", "S": "secure", "O": "open"}   # probs_json 의 키 (등급 코드 → 라벨)
+LOWERING_REVIEW_ACTIONS = ["downgrade", "request_downgrade", "approve", "reject"]   # 리포트 하향 절에 넣는 검토 행위 (plan)
 
 ADDED_INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_doc_id ON classify_results(doc_id)",
@@ -487,6 +510,15 @@ class ResultStore:
             ))
 
             last_id = cursor.lastrowid
+
+            # [bong][2026-12-17] MD-016 : 기관 세부기준 매칭 값 (rationale 에 있을 때만, 같은 트랜잭션)
+            #   => INSERT 자리표시자를 늘리지 않으려고 따로 UPDATE (다른 기능이 INSERT 를 고쳐도 겹치지 않게)
+            rationale_for_criteria = (result or {}).get("rationale") or {}
+            agency_value = rationale_for_criteria.get("agency") or None
+            criteria_id_value = rationale_for_criteria.get("criteria_id") or None
+            if agency_value or criteria_id_value:
+                cursor.execute("UPDATE classify_results SET agency = ?, criteria_id = ? WHERE id = ?",
+                               (agency_value, criteria_id_value, last_id))
 
             #==============================================================
             # [bong][2026-12-16] MD-006 : 같은 문서의 직전 결과와 최종 등급이 다르면 등급 변경 이력 (FR-004)
@@ -1300,6 +1332,44 @@ class ResultStore:
                                 exclude_source_types:Optional[list] = None) -> list:
         rows:list = []
 
+        # [bong][2026-12-17] MD-015 US3 : 범위(최신 결과 · 시스템 · 저장소) 조건을 _system_scope_where 로 옮김
+        #   => 표본 · 문서 행 · 모델 수 조회도 같은 범위를 써서 집계와 리포트가 서로 다른 문서를 보지 않게
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
+                                                                 repository=repository, since=since, until=until,
+                                                                 exclude_source_types=exclude_source_types)
+
+        #==============================================================
+        # 문서 단위 최신 결과 → 칸 조합마다 건수
+        #==============================================================
+        select_sql = (
+            "SELECT system_id, repository, status, review_status, code, final_grade, provisional_grade, "
+            "CASE WHEN doc_id IS NULL OR doc_id = '' THEN 1 ELSE 0 END AS key_weak, policy_version, COUNT(*) AS doc_count "
+            f"FROM classify_results WHERE {scope_where_sql} "
+            "GROUP BY system_id, repository, status, review_status, code, final_grade, provisional_grade, key_weak, policy_version"
+        )
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(select_sql, scope_values).fetchall():
+                rows.append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_system_group_counts=>{e}")
+        return rows
+
+    #######################################################################################################
+    # _system_scope_where — '그 시스템의 문서 단위 최신 결과' 를 고르는 WHERE 조건 (MD-015 공용)
+    # [bong][2026-12-17] 새로 추가 (MD-015 US3, get_system_group_counts 에 있던 조건을 옮김)
+    # => 1) 안쪽 : 기간 · 입력 유형으로 거른 결과 중 문서 키(doc_id, 없으면 'path:'+입력 경로)마다 가장 큰 id
+    #    2) 바깥 : 그 최신 결과에 붙은 태그(시스템 · 저장소)로 거름 — 같은 문서는 최신 결과의 태그 하나만 (사용자 결정 1)
+    # => SQL 에 들어가는 것은 상수 조각과 ? 자리표시자뿐, 값은 모두 scope_values 로 바인딩
+    # -option : system_id · unassigned_only · repository · since · until · exclude_source_types (get_system_group_counts 와 같음)
+    # -out: scope_where_sql:str = "id IN (SELECT MAX(id) …) AND system_id = ?"
+    # -out: scope_values:tuple = 바인딩 값 (안쪽 → 바깥 순서)
+    #######################################################################################################
+    def _system_scope_where(self, system_id:Optional[str] = None, unassigned_only:bool = False,
+                            repository:Optional[str] = None, since:str = "", until:str = "",
+                            exclude_source_types:Optional[list] = None):
         #==============================================================
         # 1) 안쪽 조건 (최신 결과를 고르기 전에 거름) : 기간 · 입력 유형
         #==============================================================
@@ -1336,30 +1406,207 @@ class ResultStore:
         if repository:
             outer_parts.append("repository = ?")
             outer_values.append(repository)
-        outer_where_sql = ""
-        for outer_part in outer_parts:
-            outer_where_sql = outer_where_sql + " AND " + outer_part
 
-        #==============================================================
-        # 3) 문서 단위 최신 결과 → 칸 조합마다 건수
-        #==============================================================
+        # 3) 합치기
+        scope_where_sql = (f"id IN (SELECT MAX(id) FROM classify_results {inner_where_sql} "
+                           f"GROUP BY COALESCE(doc_id, 'path:' || input_path))")
+        for outer_part in outer_parts:
+            scope_where_sql = scope_where_sql + " AND " + outer_part
+        scope_values = tuple(inner_values) + tuple(outer_values)
+        return scope_where_sql, scope_values
+
+    #######################################################################################################
+    # get_grade_samples — 시스템 하나의 등급별 근거 표본 (리포트 ② 절, MD-015 US3 FR-006)
+    # [bong][2026-12-17] 새로 추가
+    # => 범위 : get_system_group_counts 와 같은 '문서 단위 최신 결과' 중 성공 결과
+    # => 등급 : 현재 등급(EFFECTIVE_GRADE_SQL — MD-007 effective_grade 와 같은 규칙)이 grade 인 것
+    # => 순서 : 그 등급의 확률(probs_json, 없으면 confidence) 높은 순 → 같으면 최근(id 큰) 순 (spec US3 수락 1)
+    # -in : grade:str = 'C' | 'S' | 'O'
+    # -in : limit:int = 10 (0 이면 빈 목록)
+    # -option : include_pending:bool = False 면 검토 · 승인 대기 결과는 뺌 (PENDING_POLICY=exclude 일 때, default=True)
+    # -option : 범위 인자 = _system_scope_where 와 같음
+    # -out: samples:list = [{request_id, doc_id, input_path, repository, review_status, code, final_grade,
+    #                        provisional_grade, confidence, grade_prob, rationale_json, policy_version, created_at, grade}]
+    #######################################################################################################
+    def get_grade_samples(self, grade:str, limit:int, include_pending:bool = True, system_id:Optional[str] = None,
+                          unassigned_only:bool = False, repository:Optional[str] = None, since:str = "", until:str = "",
+                          exclude_source_types:Optional[list] = None) -> list:
+        assert grade in GRADE_RANK, f'grade is wrong'
+        assert limit >= 0, f'limit is wrong'
+        samples:list = []
+        if limit == 0:
+            return samples
+
+        # 1) 범위 조건
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
+                                                                 repository=repository, since=since, until=until,
+                                                                 exclude_source_types=exclude_source_types)
+        pending_sql = ""
+        if not include_pending:
+            pending_sql = " AND (review_status IS NULL OR review_status NOT IN ('needs_review', 'pending_approval'))"
+
+        # 2) 그 등급 확률을 꺼낼 JSON 경로 (probs 키는 critical · secure · open)
+        prob_path = "$." + GRADE_PROB_KEY[grade]
+
         select_sql = (
-            "SELECT system_id, repository, status, review_status, code, final_grade, provisional_grade, "
-            "CASE WHEN doc_id IS NULL OR doc_id = '' THEN 1 ELSE 0 END AS key_weak, policy_version, COUNT(*) AS doc_count "
-            "FROM classify_results WHERE id IN ("
-            f" SELECT MAX(id) FROM classify_results {inner_where_sql} GROUP BY COALESCE(doc_id, 'path:' || input_path)"
-            f"){outer_where_sql} "
-            "GROUP BY system_id, repository, status, review_status, code, final_grade, provisional_grade, key_weak, policy_version"
+            "SELECT request_id, doc_id, input_path, repository, review_status, code, final_grade, provisional_grade, "
+            "confidence, rationale_json, policy_version, created_at, "
+            f"({EFFECTIVE_GRADE_SQL}) AS grade, "
+            "COALESCE(json_extract(probs_json, ?), confidence) AS grade_prob "
+            f"FROM classify_results WHERE {scope_where_sql} AND status = 'success' AND ({EFFECTIVE_GRADE_SQL}) = ?{pending_sql} "
+            "ORDER BY grade_prob DESC, id DESC LIMIT ?"
+        )
+        values = (prob_path,) + scope_values + (grade, limit)
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(select_sql, values).fetchall():
+                samples.append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_grade_samples=>{e}")
+        return samples
+
+    #######################################################################################################
+    # get_document_rows — 시스템 하나의 문서 단위 최신 결과 전부 (CSV 리포트, MD-015 US3)
+    # [bong][2026-12-17] 새로 추가
+    # => 실패 결과도 포함 (등급 칸은 비움). 등급 계산은 report_n2sf.py 가 effective_grade 로 함
+    # -option : 범위 인자 = _system_scope_where 와 같음
+    # -out: rows:list = [{request_id, doc_id, input_path, repository, status, error_code, review_status, code,
+    #                     final_grade, provisional_grade, confidence, rationale_json, policy_version, created_at}] (저장 순)
+    #######################################################################################################
+    def get_document_rows(self, system_id:Optional[str] = None, unassigned_only:bool = False,
+                          repository:Optional[str] = None, since:str = "", until:str = "",
+                          exclude_source_types:Optional[list] = None) -> list:
+        rows:list = []
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
+                                                                 repository=repository, since=since, until=until,
+                                                                 exclude_source_types=exclude_source_types)
+        select_sql = (
+            "SELECT request_id, doc_id, input_path, repository, status, error_code, review_status, code, final_grade, "
+            "provisional_grade, confidence, rationale_json, policy_version, created_at "
+            f"FROM classify_results WHERE {scope_where_sql} ORDER BY id ASC"
         )
         try:
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
-            for db_row in conn.execute(select_sql, tuple(inner_values) + tuple(outer_values)).fetchall():
+            for db_row in conn.execute(select_sql, scope_values).fetchall():
                 rows.append(dict(db_row))
             conn.close()
         except Exception as e:
-            print(f"[error]ResultStore.get_system_group_counts=>{e}")
+            print(f"[error]ResultStore.get_document_rows=>{e}")
         return rows
+
+    #######################################################################################################
+    # get_model_counts — 시스템 하나의 성공 결과가 쓴 모델 조합별 문서 수 (리포트 ④ 절, MD-015 US3)
+    # [bong][2026-12-17] 새로 추가
+    # -option : 범위 인자 = _system_scope_where 와 같음
+    # -out: rows:list = [{models_json, doc_count}]  (models_json 이 NULL 인 옛 결과도 한 줄)
+    #######################################################################################################
+    def get_model_counts(self, system_id:Optional[str] = None, unassigned_only:bool = False,
+                         repository:Optional[str] = None, since:str = "", until:str = "",
+                         exclude_source_types:Optional[list] = None) -> list:
+        rows:list = []
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
+                                                                 repository=repository, since=since, until=until,
+                                                                 exclude_source_types=exclude_source_types)
+        select_sql = (f"SELECT models_json, COUNT(*) AS doc_count FROM classify_results "
+                      f"WHERE {scope_where_sql} AND status = 'success' GROUP BY models_json")
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(select_sql, scope_values).fetchall():
+                rows.append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_model_counts=>{e}")
+        return rows
+
+    #######################################################################################################
+    # get_lowering_history — 시스템 하나의 하향 · 변경 이력 (리포트 ③ 절, MD-015 US3 FR-007 · SC-004)
+    # [bong][2026-12-17] 새로 추가
+    # => 대상 문서 : 문서 단위 최신 결과가 그 시스템(· 저장소)에 있는 문서 (기간은 문서 고르기에 쓰지 않음 —
+    #    사람 검토는 결과 행을 그 자리에서 고치므로, 결과를 만든 시각이 기간 밖이어도 하향은 기간 안일 수 있음)
+    # => 이력 두 곳 (plan 결정) :
+    #    review_history : action ∈ downgrade · request_downgrade · approve · reject (사람 검토 하향 · 승인 요청 · 승인 · 거절)
+    #    grade_history  : to_grade 가 from_grade 보다 낮은 것 (정책 · 모델 변경, 재분류, 사람 검토 등 원인 무관)
+    # => 기간(since · until)은 이력의 created_at 에 적용 (spec US3 수락 4)
+    # -option : limit:int = 이력마다 최대 줄 수 (최근 순, default=500). limit+1 줄까지 읽어 넘쳤는지 알 수 있게 함
+    # -option : 범위 인자 = _system_scope_where 와 같음 (since · until 은 이력 시각)
+    # -out: history:dict = {"review": [{id, request_id, action, from_grade, to_grade, reason, actor, created_at, doc_key, input_path}],
+    #                       "grade":  [{id, request_id, doc_key, key_weak, from_grade, to_grade, cause,
+    #                                   changed_components_json, changed_models_json, created_at}]}
+    #######################################################################################################
+    def get_lowering_history(self, limit:int = 500, system_id:Optional[str] = None, unassigned_only:bool = False,
+                             repository:Optional[str] = None, since:str = "", until:str = "",
+                             exclude_source_types:Optional[list] = None) -> dict:
+        assert limit >= 0, f'limit is wrong'
+        history:dict = {"review": [], "grade": []}
+
+        #==============================================================
+        # 1) 대상 문서 키 (기간 없이 — 위 설명) : doc_id, 없으면 입력 경로 (grade_history.doc_key 와 같은 규칙)
+        #==============================================================
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
+                                                                 repository=repository,
+                                                                 exclude_source_types=exclude_source_types)
+        members_sql = (f"SELECT {DOC_KEY_SQL} AS doc_key FROM classify_results WHERE {scope_where_sql}")
+
+        # 2) 이력 시각 조건
+        period_parts:list = []
+        period_values:list = []
+        if since:
+            period_parts.append("h.created_at >= ?")
+            period_values.append(since)
+        if until:
+            until_value = until
+            if len(until_value) == 10:
+                until_value = until_value + "T99"   # 날짜만 주면 그날 끝까지
+            period_parts.append("h.created_at <= ?")
+            period_values.append(until_value)
+        period_sql = ""
+        for period_part in period_parts:
+            period_sql = period_sql + " AND " + period_part
+
+        #==============================================================
+        # 3) 사람 검토 이력 (결과 행의 문서 키로 대상 확인)
+        #==============================================================
+        action_placeholders = ",".join(["?"] * len(LOWERING_REVIEW_ACTIONS))
+        review_key_sql = DOC_KEY_SQL.replace("doc_id", "r.doc_id").replace("input_path", "r.input_path")
+        review_sql = (
+            f"WITH members AS ({members_sql}) "
+            "SELECT h.id, h.request_id, h.action, h.from_grade, h.to_grade, h.reason, h.actor, h.created_at, "
+            f"{review_key_sql} AS doc_key, r.input_path "
+            "FROM review_history h JOIN classify_results r ON r.request_id = h.request_id "
+            f"WHERE h.action IN ({action_placeholders}) AND {review_key_sql} IN (SELECT doc_key FROM members){period_sql} "
+            "ORDER BY h.id DESC LIMIT ?"
+        )
+        review_values = scope_values + tuple(LOWERING_REVIEW_ACTIONS) + tuple(period_values) + (limit + 1,)
+
+        #==============================================================
+        # 4) 등급 변경 이력 중 내려간 것 (C 3 > S 2 > O 1, from 이 없으면 처음 분류라 하향 아님)
+        #==============================================================
+        grade_sql = (
+            f"WITH members AS ({members_sql}) "
+            "SELECT h.id, h.request_id, h.doc_key, h.key_weak, h.from_grade, h.to_grade, h.cause, "
+            "h.changed_components_json, h.changed_models_json, h.created_at "
+            "FROM grade_history h "
+            f"WHERE h.doc_key IN (SELECT doc_key FROM members) AND {GRADE_RANK_SQL_TO} < {GRADE_RANK_SQL_FROM}{period_sql} "
+            "ORDER BY h.id DESC LIMIT ?"
+        )
+        grade_values = scope_values + tuple(period_values) + (limit + 1,)
+
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(review_sql, review_values).fetchall():
+                history["review"].append(dict(db_row))
+            for db_row in conn.execute(grade_sql, grade_values).fetchall():
+                history["grade"].append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_lowering_history=>{e}")
+        return history
+
 
     def get_statistics(self) -> dict:
         """
@@ -1439,6 +1686,12 @@ class ResultStore:
                 component_counts.setdefault(component_name, {})[component_value] = component_count
             cursor.execute("SELECT COUNT(*) FROM classify_results WHERE status = 'success' AND policy_components_json IS NULL")
             no_fingerprint_count = cursor.fetchone()[0]
+            # [bong][2026-12-17] MD-016 : 기관 세부항목별 결과 수 (매칭된 것만, 매칭 없음 · 안 함은 빼고)
+            criteria_counts:dict = {}
+            cursor.execute("SELECT criteria_id, COUNT(*) FROM classify_results "
+                           "WHERE status = 'success' AND criteria_id IS NOT NULL GROUP BY criteria_id ORDER BY 2 DESC")
+            for criteria_value, criteria_count in cursor.fetchall():
+                criteria_counts[criteria_value] = criteria_count
 
             conn.close()
 
@@ -1456,6 +1709,7 @@ class ResultStore:
                 "by_policy_version": policy_version_counts,          # [bong][2026-12-16] MD-006
                 "by_policy_component": component_counts,             # [bong][2026-12-16] MD-006 {이름: {지문: 건수}}
                 "no_policy_components": no_fingerprint_count,        # [bong][2026-12-16] MD-006 지문 없는 옛 결과
+                "by_criteria_id": criteria_counts,                   # [bong][2026-12-17] MD-016 {'seoul:6-03': 건수}
             }
 
             return statistics

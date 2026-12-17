@@ -25,11 +25,11 @@
 - [x] T012 [US2] `GET /reports/n2sf`(JSON, system_id 유무 분기) + 응답 모델 — `moai_decide/src/server/app.py`, `moai_decide/src/server/schemas.py` (12-17 : `format=html·csv` 는 US3 전까지 400)
 
 ## Phase 5: User Story 3 — HTML/CSV 리포트 (P2)
-- [ ] T013 [P] [US3] 테스트: 표본 확률순·상한, 하향 이력(review_history + grade_history 합침) 누락 없음, HTML 이스케이프·4개 절, CSV BOM·머리글, 기간 필터 — `moai_decide/tests/test_n2sf_report.py`
-- [ ] T014 [US3] `get_grade_samples(system_id, grade, limit)`, `get_lowering_history(system_id, since, until, limit)` — `moai_decide/src/server/result_store.py`
-- [ ] T015 [US3] `render_html(report)`(단일 파일·인라인 CSS·`html.escape`·"시스템 등급 후보(사람 확정 필요)" 문구), `render_csv(rows)` — `moai_decide/src/server/report_n2sf.py`
-- [ ] T016 [US3] `format=html|csv` 응답(Content-Type·Content-Disposition 파일명) — `moai_decide/src/server/app.py`
-- [ ] T017 [US3] 성능 시험: 10만 건 합성 DB로 JSON p95 ≤ 2초, HTML ≤ 5초 측정 기록 — `moai_decide/tests/test_n2sf_report.py`(마커 `slow`)
+- [x] T013 [P] [US3] 테스트: 표본 확률순·상한, 하향 이력(review_history + grade_history 합침) 누락 없음, HTML 이스케이프·4개 절, CSV BOM·머리글, 기간 필터 — `moai_decide/tests/test_n2sf_report.py` (12-17 : 11개 추가 — SQL 현재 등급 식 625조합 대조 포함)
+- [x] T014 [US3] `get_grade_samples(system_id, grade, limit)`, `get_lowering_history(system_id, since, until, limit)` — `moai_decide/src/server/result_store.py` (12-17 : + `get_document_rows`(CSV) · `get_model_counts`, 범위 조건은 `_system_scope_where` 하나로 모음)
+- [x] T015 [US3] `render_html(report)`(단일 파일·인라인 CSS·`html.escape`·"시스템 등급 후보(사람 확정 필요)" 문구), `render_csv(rows)` — `moai_decide/src/server/report_n2sf.py` (12-17 : 머리에 '이 리포트의 취급 등급', CSV 수식 주입 막기, 머리글 끝에 `status`)
+- [x] T016 [US3] `format=html|csv` 응답(Content-Type·Content-Disposition 파일명) — `moai_decide/src/server/app.py` (12-17 : + `X-Report-Handling-Grade`, `samples` 인자, system_id 없는 html/csv 는 400)
+- [x] T017 [US3] 성능 시험: 10만 건 합성 DB로 JSON p95 ≤ 2초, HTML ≤ 5초 측정 기록 — `moai_decide/tests/test_n2sf_report.py`(마커 `slow`) (12-17 : unittest 라 마커 대신 `MOAI_SLOW_TESTS=1` 일 때만. HTTP p95 JSON 0.50초 · HTML 0.50초 — `doc/시스템등급리포트_성능평가보고서_20261217.md`)
 
 ## Phase 6: User Story 4 — 기존 결과 태그 일괄 지정 (P3)
 - [ ] T018 [P] [US4] 테스트: path_prefix·doc_ids 매칭, dry_run, 등급·grade_history 불변 — `moai_decide/tests/test_n2sf_report.py`
@@ -49,3 +49,6 @@
 - 2026-12-17 Phase 1~4(US1 · US2, MVP) 구현 · 커밋 전. 시험 `tests/test_n2sf_report.py` 27개, 전체 484 OK (skipped 6). 실서버 9115 검증 · 사용설명서 `doc/시스템등급집계_사용설명서_20261217.md`.
   - 결정 : 다중 태그 없음(최신 결과의 태그 하나), 식별자 체계 검사 안 함(형식만), `MASK_C_SAMPLES` 기본 false(plan 값).
   - 남은 것 : Phase 5(US3 HTML/CSV · 표본 · 하향 이력 · T017 성능), Phase 6(US4 일괄 태그), Phase 7(T020 일부는 design.md 8-1 · 설명서로 함, T021 spec-v2, T022).
+- 2026-12-17 Phase 5(US3) 구현 · 커밋 전 (US1 · US2 는 05e44de). 시험 38개(느린 성능 1 건너뜀), 전체 495 OK (skipped 7). 실서버 9115 에서 JSON · HTML · CSV · MASK_C_SAMPLES=true 확인, 설명서 8장 · 성능 평가 보고서.
+  - 결정 : 표본 '확률' = 그 등급에 AI 가 준 확률(없으면 confidence) + 'AI 판정' 칸을 함께 보임 / 하향 이력 기간은 이력 시각에 적용, 대상 문서는 기간 없이 최신 결과의 시스템 / 사람 검토 하향이 두 표에 남긴 같은 사건은 한 줄로 합침(sources 둘) / 취급 등급 = 경로 · 근거가 그대로 실린 문서의 최고 등급(자동, 사람 확정) / CSV 머리글 끝에 `status` 추가 · 취급 등급은 응답 머리로 / MASK_C_SAMPLES 는 표본 · 이력 · CSV 모두에 적용, 기본 false.
+  - 남은 것 : Phase 6(US4 일괄 태그), Phase 7(T020 일부, T021 spec-v2, T022), 컨테이너(MD-011) 자식 항목을 표본 근거로 보이기는 안 함.
