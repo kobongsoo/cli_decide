@@ -133,6 +133,7 @@ class FirstToken:
 # -in : messages = [{"role":"system","content":"..."}, {"role":"user","content":"..."}]
 # -option : logit_bias = None (Dict[int,float]이면 라벨 토큰에 보정 점수 추가)
 # -option : timeout = 300.0
+# -option : profile = [bong][2026-12-18] MD-019 BackendProfile (None 이면 예전 본문 그대로, default=None)
 # -out: FirstToken = 첫 토큰 결과 (token, top, elapsed, usage)
 # -에러: 응답에 logprobs가 없으면 RuntimeError
 #----------------------------------------------------------------------
@@ -143,6 +144,7 @@ def first_token(
     logit_bias:Optional[Dict[int, float]] = None,
     timeout:float = 300.0,
     top_logprobs:int = TOP_LOGPROBS,   # [bong][2026-12-09] settings 의 CLASSIFIER.TOP_LOGPROBS 를 받을 수 있게 추가
+    profile = None,                    # [bong][2026-12-18] MD-019 : BackendProfile (None 이면 예전 본문 그대로)
 ) -> FirstToken:
     """메시지를 보내고, 답의 '첫 토큰' 자리의 후보별 확률을 받아 온다.
 
@@ -171,6 +173,13 @@ def first_token(
     # JSON 키는 문자열이어야 해서 str()로 변환한다.
     if logit_bias:
         body["logit_bias"] = {str(k): v for k, v in logit_bias.items()}
+
+    #==============================================================
+    # [bong][2026-12-18] MD-019 백엔드별 본문 조정 (top_logprobs 상한 · chat_template_kwargs)
+    #   => profile 이 None 이면 아무것도 바꾸지 않는다 (예전 동작, 시험이 바이트까지 확인)
+    #==============================================================
+    if profile is not None:
+        body = profile.apply(body)
 
     # 응답시간 측정 시작: 요청 직전 시점 기록
     t0:float = time.perf_counter()

@@ -690,6 +690,7 @@ curl -X POST http://localhost:9100/classify \
 | 역할 | 모델 | 실행 환경 | 비고 |
 |------|------|-----------|------|
 | 텍스트 분류 (LLM) | Qwen3.5-4B-MLX-4bit + C/S/O LoRA | 로컬 mlx_vlm 서버 (포트 8082) | logits 기반 판별 |
+| 텍스트 분류 (LLM) — 리눅스 | Qwen3.5-4B 원본 + C/S/O LoRA(PEFT 변환) | vLLM 서버 (리눅스 GPU, 예: 포트 8000) — `MODELS.LLM_BACKEND: vllm` | 2026-12-18 MD-019 1단계. 같은 logits 판별, 프로파일 `BACKENDS.vllm`(top_logprobs≤20 · /tokenize 대조). 문서 · 텍스트만 — 음성 · 동영상 · 이미지(VLM 없을 때)는 `BACKEND_UNSUPPORTED`. 실서버 미검증 — `doc/추론백엔드_vLLM_사용설명서_20261218.md` |
 | 이미지·장면 이해 (VLM) | Qwen4.0 | 로컬 서버 (포트 8085) | 장면 설명 생성 |
 | 음성 전사 (STT) | whisper-large-v3-turbo | 로컬 GPU (mlx-whisper) | `Decide/models/` 참조 |
 | 텍스트 임베딩 | BAAI/bge-m3 | 로컬 sentence-transformers | 유사 문서 검색 |

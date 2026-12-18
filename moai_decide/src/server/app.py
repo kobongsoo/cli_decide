@@ -43,6 +43,14 @@
 #   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
 #   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
 #   GET  /statistics/changes            — 기간별 등급 변경 리포트
+#   [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기 셀프서비스 (DETECTORS.ENABLED, 꺼져 있으면 503, API 키 필요)
+#   POST /detectors                     — 이름 · 설명 · 키워드 · 예시 문서 · 기본 등급으로 초안(draft) 등록
+#   GET  /detectors                     — 탐지기 목록 (?status=draft|active|disabled)
+#   GET  /detectors/{id}                — 탐지기 · 마지막 시험 · 이력
+#   POST /detectors/{id}/test           — 운영 분류체계를 바꾸지 않고 양성 · 음성 문서로 사전 시험 (경고 코드)
+#   POST /detectors/{id}/approve        — custom 분류체계 파일에 쓰고 택소노미 다시 읽기 → policy_version 변경 (?force=true)
+#   POST /detectors/{id}/disable        — 파일에서 빼고 다시 읽기
+#     => POST /policy/reload 도 이제 택소노미(custom 포함)를 다시 읽는다 (실패하면 이전 분류체계 유지 · 409)
 #   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (CONTAINER.ENABLED)
 #   POST /classify 에 zip · 7z · eml · msg 를 넣으면 안의 항목을 하나씩 분류해 최고 등급을 승계 (result.children)
 #     => 항목이 CONTAINER.SYNC_MAX_ITEMS 보다 많고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
@@ -159,6 +167,8 @@ from src.classifier.video_direct import (classify_video_direct, merge_video_judg
                                          JUDGE_MODE_DIRECT, JUDGE_MODE_SCENE_TEXT, ERROR_NO_MOSAIC)
 # [bong][2026-12-09] 8082 에 C/S/O LoRA 어댑터가 붙었는지 점검
 from src.classifier.llm_selfcheck import LlmSelfCheck
+# [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 프로파일 (mlx | vllm)
+from src.classifier.backends import load_profile
 # [bong][2026-12-08] Phase 4: 결과 저장소 모듈 추가
 from src.server.result_store import get_result_store
 # [bong][2026-12-09] 보안 검사 (입력 경로 제한 · API 키)
@@ -192,6 +202,10 @@ from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_n
 from src.server.reclassify import (validate_criteria, select_targets, enqueue_targets, split_reclassify_mark)
 from src.server.result_store import CAUSE_RECLASSIFY
 from src.server.schemas import ReclassifyRequest
+# [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기
+from src.server.schemas import DetectorCreate, DetectorItem, DetectorTestRequest, DetectorTestResponse, DetectorActionResponse
+from src.server.detectors import (DetectorStore, DetectorError, merge_detector_settings, detected_detector,
+                                  STATUS_DRAFT, STATUS_ACTIVE, STATUS_DISABLED, SOURCE_DETECTOR)
 # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류
 from src.loader.doc_loader import download_url
 from src.loader.container_loader import (detect_container, merge_container_settings, count_top_level_items,
@@ -210,6 +224,7 @@ from src.server.security import validate_text_input
 from src.server.text_api import (merge_text_api_settings, normalize_text, cache_key, text_sha256, judged_end_in_original,
                                  TextResultCache, TextGate, TextApiMetrics, SOURCE_TYPE_TEXT)
 from src.classifier.llm_classifier import find_keyword_spans, ERROR_TIMEOUT
+from src.classifier.llm_classifier import ERROR_BACKEND_CHECK   # [bong][2026-12-18] MD-019 백엔드 시작 점검 실패 5005
 # [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계
 from src.server.schemas import N2sfSummaryResponse, N2sfReportResponse
 from src.server.report_n2sf import merge_report_settings, is_valid_tag_query, build_system_summary, build_system_report
@@ -282,6 +297,9 @@ _g_vlm_classifier:Optional[VlmClassifier] = None
 _g_video_classifier:Optional[VideoClassifier] = None
 # [bong][2026-12-09] LLM 분류 서버 점검기 (startup_event 에서 만듦)
 _g_llm_selfcheck:Optional[LlmSelfCheck] = None
+# [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 ('mlx' | 'vllm') 와 그 프로파일 (startup_event 에서 settings 로 정함)
+_g_llm_backend:str = "mlx"
+_g_llm_profile = None
 # [bong][2026-12-15] 세부 호수 추정기 (settings ITEM_ESTIMATE.ENABLED 일 때만 만듦)
 _g_item_estimator:Optional[ItemEstimator] = None
 # [bong][2026-12-17] MD-016 기관 비공개 세부기준 (서버 시작 · POST /policy/reload 때 _load_agency_criteria 가 채움)
@@ -293,6 +311,8 @@ _g_agency_warnings:list = []         # 경고 (보기 상한 초과 호 · 세�
 _g_taxonomy_classifiers:dict = {}
 _g_taxonomy_errors:dict = {}
 _g_taxonomy_warnings:dict = {}
+# [bong][2026-12-18] MD-021 : 탐지기 사전 시험용 VLM 요청 함수 (None 이면 실제 VLM 8085 — 시험에서 가짜 함수를 넣음)
+_g_detector_post_func = None
 # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (서버 시작 · POST /policy/reload 때 _load_business_grades 가 채움)
 _g_business_table = None
 _g_business_error:str = ""
@@ -351,6 +371,7 @@ def startup_event():
     global _g_policy, _g_classifier, _g_vlm_classifier, _g_video_classifier, _g_llm_selfcheck, _g_item_estimator   # [bong][2026-12-15] 세부 호수 추정기
     global _g_policy_version   # [bong][2026-12-16] MD-002 라벨 정책 버전
     global _g_lora_label       # [bong][2026-12-16] MD-006 LoRA 어댑터 이름@지문
+    global _g_llm_backend, _g_llm_profile   # [bong][2026-12-18] MD-019 추론 백엔드
 
     print("=" * 80)
     print("moai_decide 서버 시작")
@@ -394,14 +415,19 @@ def startup_event():
             # [bong][2026-12-09] settings 의 CLASSIFIER.BIAS · TOP_LOGPROBS 를 실제로 전달 (M1)
             #   => 예전에는 settings.yaml 에 값을 적어도 코드 기본값(10.0 · 11)만 쓰였다.
             classifier_settings = settings.get("CLASSIFIER", {})
+            # [bong][2026-12-18] MD-019 : MODELS.LLM_BACKEND 로 백엔드 프로파일 (없으면 mlx = 예전 동작, 모르는 이름이면 예외)
+            _g_llm_profile = load_profile(settings)
+            _g_llm_backend = _g_llm_profile.name
+            print(f"*LLM 추론 백엔드: {_g_llm_profile.describe()}")
             _g_classifier = LlmClassifier(
                 policy=_g_policy,
                 base_url=llm_base_url,
                 model=llm_model if llm_model else None,  # None이면 loaded_model()이 자동 선택
                 bias=float(classifier_settings.get("BIAS", 10.0)),              # 라벨 토큰(A/B/C) 보정 점수
                 top_logprobs=int(classifier_settings.get("TOP_LOGPROBS", 11)),  # 후보 토큰 수
+                profile=_g_llm_profile,                                         # [bong][2026-12-18] MD-019
             )
-            print(f"*LLM 분류기 초기화 완료: {llm_base_url}, model={_g_classifier.model}")
+            print(f"*LLM 분류기 초기화 완료: {llm_base_url}, model={_g_classifier.model}, backend={_g_llm_backend}")
 
             #==============================================================
             # [bong][2026-12-09] 어댑터가 실제로 붙었는지 점검 (정답이 분명한 문장 3개)
@@ -600,6 +626,9 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-16] MD-005 : 업무 기본등급 상속 → final_grade · grade_source (성공 결과만, 트리아지보다 먼저)
     business_used = _apply_business_grade(request=request, response=response)   # [bong][2026-12-16] MD-006 조회 여부
 
+    # [bong][2026-12-18] MD-021 : custom 분류체계로 탐지된 탐지기 표시 (+ APPLY_GRADE 면 기본 등급으로 상향, 업무 상속 뒤 · 트리아지 앞)
+    _apply_detector_grade(response=response)
+
     # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 응답에도 (성공 · 실패 모두, 없으면 null)
     response.system_id = request.options.system_id
     response.repository = request.options.repository
@@ -705,6 +734,20 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
     #   => 목록 밖 음성 형식(.vox 등)은 UNSUPPORTED_FORMAT + 지원 목록, 확장자만 음성이고 내용이 문서면 문서로 (근거에 불일치)
     #==============================================================
     audio_route = _detect_audio_route(request=request)
+
+    #==============================================================
+    # [bong][2026-12-18] MD-019 1단계 : 리눅스(vllm) 백엔드에서 못 하는 경로는 분명한 오류로 (FR-007, T010)
+    #   => 음성 · 동영상 = 맥 전용 mlx_whisper 받아쓰기, 이미지 · 동영상 = VLM(8085) — VLM_BASE_URL 이 비었으면 없음
+    #   => mlx 백엔드는 이 검사를 건너뛴다 (예전 동작 그대로)
+    #==============================================================
+    needs_stt = source_type == SourceType.VIDEO or (audio_route is not None and audio_route["route"] == "audio")
+    needs_vlm = source_type in (SourceType.IMAGE, SourceType.VIDEO)
+    unsupported_message = _backend_unsupported_message(needs_stt=needs_stt, needs_vlm=needs_vlm)
+    if unsupported_message:
+        return _error_response(request=request, request_id=request_id, start_time=start_time,
+                               code="BACKEND_UNSUPPORTED", message=unsupported_message,
+                               detail=f"MODELS.LLM_BACKEND={_g_llm_backend} — 1단계는 문서 · 텍스트 판정만 지원합니다.")
+
     if audio_route is not None:
         route_kind = audio_route["route"]
         #-------------------------------------------------------------------
@@ -737,6 +780,33 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
             request=request, request_id=request_id, start_time=start_time,
             code="UNSUPPORTED_FORMAT", message=f"source_type={source_type.value}는 지원되지 않습니다.",
         )
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-019 지금 백엔드에서 이 경로를 쓸 수 없으면 그 이유를 돌려준다. (쓸 수 있으면 '')
+# => mlx(맥) 백엔드는 늘 '' — 예전 동작 그대로
+# -in : needs_stt:bool = 음성 받아쓰기(mlx_whisper)가 필요한 경로인지 (음성 · 동영상)
+# -in : needs_vlm:bool = VLM(이미지 · 장면) 서버가 필요한 경로인지 (이미지 · 동영상)
+# -out: message:str = '이 백엔드(vllm)에서는 …을 지원하지 않습니다 …' 또는 ''
+#------------------------------------------------------------------
+def _backend_unsupported_message(needs_stt:bool, needs_vlm:bool) -> str:
+    profile = _g_llm_profile
+    if profile is None or _g_llm_backend == "mlx":
+        return ""
+
+    # 1) 받아쓰기 : 프로파일 SUPPORTS_STT=false 면 없음
+    missing_parts:list = []
+    if needs_stt and not profile.supports_stt:
+        missing_parts.append("음성 받아쓰기(mlx_whisper, 맥 전용)")
+
+    # 2) VLM : settings MODELS.VLM_BASE_URL 이 비었으면 없음
+    vlm_base_url = str((_load_settings().get("MODELS") or {}).get("VLM_BASE_URL") or "").strip()
+    if needs_vlm and not vlm_base_url:
+        missing_parts.append("VLM 서버(MODELS.VLM_BASE_URL 비어 있음)")
+
+    if not missing_parts:
+        return ""
+    return f"이 백엔드({_g_llm_backend})에서는 지원하지 않는 요청입니다 — 필요한 것: {', '.join(missing_parts)}"
 
 
 #==============================================================
@@ -986,6 +1056,7 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
             code="MODEL_ERROR", message=f"LLM 분류 실패 (code={classify_error})",
+            detail=_classifier_error_detail(classify_error=classify_error),   # [bong][2026-12-18] MD-019 : 백엔드 점검 실패면 이유
         )
 
     # 4) 응답 구성
@@ -1068,6 +1139,17 @@ def _check_llm_ready():
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-18] MD-019 분류 에러코드에 붙일 상세 설명 (백엔드 시작 점검 실패 5005 이면 그 이유, 그 외 '')
+# -in : classify_error:int = 5005
+# -out: detail:str
+#------------------------------------------------------------------
+def _classifier_error_detail(classify_error:int) -> str:
+    if classify_error != ERROR_BACKEND_CHECK or _g_classifier is None:
+        return ""
+    return str(getattr(_g_classifier, "backend_message", "") or "")
+
+
+#------------------------------------------------------------------
 # 모델 서버가 지금 응답하는지 확인한다. (GET {base_url}/v1/models)
 # [bong][2026-12-09] 새로 추가 (L4)
 # -in : base_url:str = 'http://localhost:8085'
@@ -1110,6 +1192,7 @@ def models():
         loaded=(_g_classifier is not None and llm_up),
         check=llm_check,
         check_message=llm_check_message,
+        backend=_g_llm_backend,   # [bong][2026-12-18] MD-019 추론 백엔드
     ))
 
     # VLM
@@ -3183,7 +3266,8 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        marking_grade=_marking_review_grade(response),          # [bong][2026-12-16] MD-010
                                        criteria_grade=_criteria_review_grade(response),        # [bong][2026-12-17] MD-016
                                        audio_truncated=_audio_review_flags(response)["truncated"],   # [bong][2026-12-17] MD-017
-                                       no_speech=_audio_review_flags(response)["no_speech"])         # [bong][2026-12-17] MD-017
+                                       no_speech=_audio_review_flags(response)["no_speech"],         # [bong][2026-12-17] MD-017
+                                       detector_raise=response.result.grade_source == SOURCE_DETECTOR)   # [bong][2026-12-18] MD-021
         review = dict(decided)
         #==============================================================
         # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
@@ -3392,7 +3476,8 @@ def _load_taxonomies(settings:dict):
 
     vlm_base_url = settings.get("MODELS", {}).get("VLM_BASE_URL", "http://localhost:8085")
     vlm_model = settings.get("MODELS", {}).get("VLM_MODEL", "")
-    for name, path in (taxonomy_settings.get("SETS") or {}).items():
+    # [bong][2026-12-18] MD-021 : SETS + 사용자 정의 탐지기 파일(있으면 'custom' 으로 자동 등록)
+    for name, path in _effective_taxonomy_sets(settings=settings).items():
         taxonomy, warnings, error = prepare_taxonomy(
             path=str(path), name=str(name),
             synonyms_dir=str(taxonomy_settings.get("SYNONYMS_DIR") or ""),
@@ -3416,6 +3501,99 @@ def _load_taxonomies(settings:dict):
               f"한 단계 보기 최대 {summary['max_choices_per_level']}개")
         for warning in warnings:
             print(f"[warn]택소노미 '{name}' => {warning}")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-021 : 실제로 읽을 분류체계 목록 = TAXONOMY.SETS + 사용자 정의 탐지기 파일
+#   => DETECTORS.ENABLED 이고 탐지기 파일(DETECTORS.FILE)이 있으면 DETECTORS.TAXONOMY_NAME('custom') 으로 더한다.
+#   => SETS 에 같은 이름이 이미 있으면 SETS 를 따른다 (운영자가 직접 정한 경로가 우선).
+#   => settings dict 자체는 바꾸지 않는다 (복사본에 더함).
+# -in : settings:dict = settings.yaml 전체
+# -out: sets:dict = {이름: 경로}
+#------------------------------------------------------------------
+def _effective_taxonomy_sets(settings:dict) -> dict:
+    taxonomy_settings = settings.get("TAXONOMY") or {}
+    sets:dict = dict(taxonomy_settings.get("SETS") or {})
+
+    detector_settings = merge_detector_settings(settings.get("DETECTORS"))
+    if not detector_settings.get("ENABLED"):
+        return sets
+    custom_name = str(detector_settings.get("TAXONOMY_NAME") or "custom")
+    custom_path = _detector_file_path(settings=settings)
+    if custom_name in sets:
+        return sets   # 운영자가 SETS 에 직접 적은 경로 우선
+    if os.path.isfile(custom_path):
+        sets[custom_name] = custom_path
+    return sets
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-021 : 탐지기 파일 절대 경로 (상대 경로면 moai_decide 기준 — 업무 매핑과 같은 방식)
+#------------------------------------------------------------------
+def _detector_file_path(settings:dict) -> str:
+    detector_settings = merge_detector_settings(settings.get("DETECTORS"))
+    file_path = str(detector_settings.get("FILE") or "config/taxonomies/custom.yaml")
+    if not os.path.isabs(file_path):
+        base_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+        file_path = os.path.normpath(os.path.join(base_dir, "..", file_path))
+    return file_path
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-021 : 택소노미를 다시 읽는다. 전에 잘 읽히던 분류체계가 이번에 실패하면 이전 상태로 되돌린다.
+#   => POST /policy/reload · 탐지기 승인 · 끄기가 부른다 (예전 /policy/reload 는 택소노미를 다시 읽지 않았다)
+#   => 되돌리는 것 : 분류기 · 오류 · 경고 전역 변수 + 정책 등록부의 'taxonomy:*' · 'synonyms' 지문
+#   => 새로 생긴 분류체계의 실패(예전에도 없던 것)는 되돌리지 않고 오류 목록에만 남김 (그 전에도 쓸 수 없었으므로)
+# -in : settings:dict = settings.yaml 전체
+# -out: error:str = '' 이면 성공, 아니면 실패한 이유 (이전 상태 유지됨)
+#------------------------------------------------------------------
+def _reload_taxonomies(settings:dict) -> str:
+    global _g_taxonomy_classifiers, _g_taxonomy_errors, _g_taxonomy_warnings
+    registry_prefixes = ["taxonomy:", "synonyms"]
+
+    # 1) 지금 상태 복사
+    previous_classifiers = dict(_g_taxonomy_classifiers)
+    previous_errors = dict(_g_taxonomy_errors)
+    previous_warnings = dict(_g_taxonomy_warnings)
+    previous_components = _g_policy_registry.save_prefixes(registry_prefixes)
+
+    # 2) 다시 읽기
+    try:
+        _load_taxonomies(settings=settings)
+    except Exception as e:
+        print(f"[error]_reload_taxonomies=>{e}")
+        _g_taxonomy_errors = {"(reload)": f"택소노미 다시 읽기 중 예외: {e}"}
+
+    # 3) 예전에 읽히던 분류체계가 이번에 실패했는지
+    #   => 목록에서 '빠진' 것은 실패가 아님 (예 : 마지막 탐지기를 꺼서 custom 파일을 지움, TAXONOMY.ENABLED=false)
+    expected_names:list = []
+    if (settings.get("TAXONOMY") or {}).get("ENABLED", False):
+        expected_names = list(_effective_taxonomy_sets(settings=settings).keys())
+    newly_failed:dict = {}
+    for name in previous_classifiers:
+        still_expected = name in expected_names
+        not_loaded = name in _g_taxonomy_errors or name not in _g_taxonomy_classifiers
+        if still_expected and not_loaded:
+            newly_failed[name] = _g_taxonomy_errors.get(name, "다시 읽은 목록에 없음")
+    if "(reload)" in _g_taxonomy_errors:
+        newly_failed["(reload)"] = _g_taxonomy_errors["(reload)"]
+
+    # 탐지기 파일(custom)이 이번에 처음 생겼는데 실패한 경우도 실패로 봄 (승인한 내용이 반영되지 않았으므로)
+    custom_name = str(merge_detector_settings(settings.get("DETECTORS")).get("TAXONOMY_NAME") or "custom")
+    if custom_name in _g_taxonomy_errors and custom_name not in newly_failed:
+        newly_failed[custom_name] = _g_taxonomy_errors[custom_name]
+
+    if not newly_failed:
+        return ""
+
+    # 4) 실패 → 이전 상태로 되돌림
+    _g_taxonomy_classifiers = previous_classifiers
+    _g_taxonomy_errors = previous_errors
+    _g_taxonomy_warnings = previous_warnings
+    _g_policy_registry.restore_prefixes(registry_prefixes, previous_components)
+    failed_text = "; ".join(f"{name}: {reason}" for name, reason in newly_failed.items())
+    print(f"[error]_reload_taxonomies=>실패해서 이전 분류체계 유지 : {failed_text}")
+    return failed_text
 
 
 #------------------------------------------------------------------
@@ -3724,6 +3902,10 @@ def reload_business_grades():
     global _g_business_table, _g_business_error, _g_business_warnings
     previous = (_g_business_table, _g_business_error, list(_g_business_warnings))
 
+    # [bong][2026-12-18] MD-021 : 택소노미(사용자 정의 탐지기 custom 포함)도 다시 읽음 (오류면 이전 분류체계 유지 → 아래에서 409)
+    #   => 업무 매핑이 분류체계 트리를 쓰므로(BUSINESS_GRADE.TAXONOMY) 업무 매핑보다 먼저 읽는다
+    taxonomy_reload_error = _reload_taxonomies(settings=_load_settings())
+
     # [bong][2026-12-17] MD-016 : 기관 세부기준도 다시 읽음 (오류면 이전 기준 유지 → 아래에서 409)
     agency_reload_error = _reload_agency_criteria(settings=_load_settings())
 
@@ -3739,10 +3921,263 @@ def reload_business_grades():
     # [bong][2026-12-17] MD-016 : 기관 세부기준 오류면 409 (업무 매핑은 새로 읽었고, 기관 기준은 이전 것을 그대로 씀)
     if agency_reload_error:
         raise HTTPException(status_code=409, detail=f"기관 세부기준 다시 읽기 실패 (이전 기준 유지): {agency_reload_error}")
+    # [bong][2026-12-18] MD-021 : 택소노미 오류면 409 (업무 매핑 · 기관 기준은 새로 읽었고, 분류체계는 이전 것을 그대로 씀)
+    if taxonomy_reload_error:
+        raise HTTPException(status_code=409, detail=f"택소노미 다시 읽기 실패 (이전 분류체계 유지): {taxonomy_reload_error}")
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
+            "taxonomies": sorted(_g_taxonomy_classifiers.keys()),   # [bong][2026-12-18] MD-021 : 다시 읽은 분류체계 이름
             "policy_version": _g_policy_registry.version,
             "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades")}
+
+
+#######################################################################################################
+# [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기 셀프서비스 (1단계 — API 만)
+#   흐름 : POST /detectors (초안) → POST /detectors/{id}/test (사전 시험) → POST /detectors/{id}/approve (승인)
+#          → config/taxonomies/custom.yaml 에 노드 → 택소노미 다시 읽기 → options.taxonomy="custom" 판정에 쓰임
+#   => 처리 본체는 src/server/detectors.py (DetectorStore). 여기서는 설정 · 글 추출 · 분류기 · 다시 읽기를 이어 준다.
+#   => API 키 검사는 앱 전역 의존성(_verify_api_key)이 이미 모든 경로에 적용한다 (FR-007).
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 탐지기 기능이 켜져 있는지 확인 (꺼져 있으면 503)
+#------------------------------------------------------------------
+def _require_detectors_enabled() -> dict:
+    detector_settings = merge_detector_settings(_load_settings().get("DETECTORS"))
+    if not detector_settings.get("ENABLED"):
+        raise HTTPException(status_code=503, detail="사용자 정의 탐지기가 꺼져 있습니다 (DETECTORS.ENABLED=false).")
+    return detector_settings
+
+
+#------------------------------------------------------------------
+# 탐지기 시험 · 등록에 쓸 문서 글 추출 (기존 문서 분류와 같은 추출기 재사용 — 다른 결과가 나오지 않게)
+# -in : path:str = 문서 경로 (허용 폴더 검사는 DetectorStore 가 먼저 함)
+# -out: text:str · error_message:str ('' 이면 성공)
+#------------------------------------------------------------------
+def _extract_text_for_detector(path:str):
+    request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=path)
+    doc_text, _stats, error_code, error_message = _extract_document_text(request=request, settings=_load_settings())
+    if error_code:
+        return "", f"{error_code}: {error_message}"
+    return doc_text, ""
+
+
+#------------------------------------------------------------------
+# 시험용 택소노미 판정기 (임시 분류체계마다 새로 만듦 — 운영 판정기는 건드리지 않음)
+#------------------------------------------------------------------
+def _detector_classifier_factory(taxonomy):
+    settings = _load_settings()
+    model_settings = settings.get("MODELS") or {}
+    return TaxonomyClassifier(taxonomy=taxonomy,
+                              vlm_base_url=str(model_settings.get("VLM_BASE_URL") or "http://localhost:8085"),
+                              vlm_model=str(model_settings.get("VLM_MODEL") or ""),
+                              settings=settings.get("TAXONOMY") or {}, post_func=_g_detector_post_func)
+
+
+#------------------------------------------------------------------
+# 지금 운영 중인 custom 분류체계 (없으면 None)
+#------------------------------------------------------------------
+def _operational_custom_taxonomy():
+    detector_settings = merge_detector_settings(_load_settings().get("DETECTORS"))
+    classifier = _g_taxonomy_classifiers.get(str(detector_settings.get("TAXONOMY_NAME") or "custom"))
+    if classifier is None:
+        return None
+    return classifier.taxonomy
+
+
+#------------------------------------------------------------------
+# 탐지기 승인 · 끄기 뒤 다시 읽기 : 택소노미 + (업무 매핑이 이 분류체계를 쓰면) 업무 매핑
+# -out: error:str ('' 이면 성공)
+#------------------------------------------------------------------
+def _reload_after_detector_change() -> str:
+    settings = _load_settings()
+    error = _reload_taxonomies(settings=settings)
+    if error:
+        return error
+    custom_name = str(merge_detector_settings(settings.get("DETECTORS")).get("TAXONOMY_NAME") or "custom")
+    business_taxonomy = str(_business_settings().get("TAXONOMY") or "").strip()
+    if _business_settings().get("ENABLED") and business_taxonomy == custom_name:
+        _load_business_grades(settings=settings)   # 분류체계 트리가 바뀌었으므로 dc_id 상속표도 다시
+    # 텍스트 판정 캐시는 정책 지문이 키에 들어 있어 따로 비우지 않아도 됨 (MD-014)
+    return ""
+
+
+#------------------------------------------------------------------
+# DetectorStore 를 만든다. (요청마다 — 설정 · DB 경로가 시험에서 바뀌어도 그대로 따르게)
+#------------------------------------------------------------------
+def _detector_store() -> DetectorStore:
+    settings = _load_settings()
+    return DetectorStore(
+        result_store=get_result_store(), settings=settings, file_path=_detector_file_path(settings=settings),
+        extract_text_func=_extract_text_for_detector,
+        classifier_factory=_detector_classifier_factory,
+        operational_taxonomy_func=_operational_custom_taxonomy,
+        reload_func=_reload_after_detector_change,
+        policy_version_func=lambda: _g_policy_registry.version,
+    )
+
+
+#------------------------------------------------------------------
+# 탐지기 dict → 응답 (description_final 은 spec 응답 이름)
+#------------------------------------------------------------------
+def _detector_item(detector:dict, include_history:bool=False) -> DetectorItem:
+    item = DetectorItem(
+        id=detector["id"], name=detector["name"], status=detector["status"],
+        description=detector.get("description") or "", description_final=detector.get("description") or "",
+        description_source=detector.get("description_source") or "",
+        keywords=list(detector.get("keywords") or []), sample_path=detector.get("sample_path") or "",
+        sample_sha256=detector.get("sample_sha256"), default_grade=detector.get("default_grade"),
+        created_at=detector.get("created_at"), approved_at=detector.get("approved_at"),
+        updated_at=detector.get("updated_at"), last_test=detector.get("last_test"),
+    )
+    if include_history:
+        item.history = get_result_store().list_detector_history(detector_id=detector["id"])
+    return item
+
+
+#----------------------------------------------------------------------
+# POST /detectors — 탐지기 초안 등록 (US1 시나리오 1 · 4)
+#----------------------------------------------------------------------
+@app.post("/detectors", response_model=DetectorItem)
+def create_detector(body:DetectorCreate):
+    _require_detectors_enabled()
+    try:
+        detector = _detector_store().register(name=body.name, sample_path=body.sample_path, description=body.description,
+                                              keywords=body.keywords, default_grade=body.default_grade)
+    except DetectorError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return _detector_item(detector)
+
+
+#----------------------------------------------------------------------
+# GET /detectors — 탐지기 목록 (?status=draft|active|disabled)
+#----------------------------------------------------------------------
+@app.get("/detectors")
+def list_detectors(status:str = ""):
+    detector_settings = _require_detectors_enabled()
+    if status and status not in [STATUS_DRAFT, STATUS_ACTIVE, STATUS_DISABLED]:
+        raise HTTPException(status_code=400, detail=f"status 는 draft · active · disabled 중 하나입니다: {status}")
+    detectors = get_result_store().list_detectors(status=status)
+    items:list = []
+    for detector in detectors:
+        items.append(_detector_item(detector).model_dump(mode="json"))
+    max_choices = int((_load_settings().get("TAXONOMY") or {}).get("MAX_CHOICES", 10))
+    active_count = len(get_result_store().list_detectors(status=STATUS_ACTIVE))
+    return {"count": len(items), "detectors": items, "active_count": active_count,
+            "max_detectors": max_choices - 1,   # 한 단계 보기 한도 - '해당 없음'
+            "taxonomy": detector_settings.get("TAXONOMY_NAME"), "apply_grade": bool(detector_settings.get("APPLY_GRADE"))}
+
+
+#----------------------------------------------------------------------
+# GET /detectors/{detector_id} — 탐지기 · 마지막 시험 · 이력
+#----------------------------------------------------------------------
+@app.get("/detectors/{detector_id}", response_model=DetectorItem)
+def get_detector(detector_id:str):
+    _require_detectors_enabled()
+    try:
+        detector = _detector_store().get(detector_id)
+    except DetectorError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return _detector_item(detector, include_history=True)
+
+
+#----------------------------------------------------------------------
+# POST /detectors/{detector_id}/test — 사전 시험 (US1 시나리오 2 · 3, 운영 분류체계 무변경)
+#----------------------------------------------------------------------
+@app.post("/detectors/{detector_id}/test", response_model=DetectorTestResponse)
+def detector_test(detector_id:str, body:Optional[DetectorTestRequest] = None):   # 이름이 test_ 로 시작하면 pytest 가 시험으로 잘못 모을 수 있어 detector_test
+    _require_detectors_enabled()
+    if body is None:
+        body = DetectorTestRequest()
+    try:
+        report = _detector_store().run_test(detector_id=detector_id, negative_paths=body.negative_paths,
+                                            extra_positive_paths=body.extra_positive_paths)
+    except DetectorError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return DetectorTestResponse(**{key: value for key, value in report.items() if key != "thresholds"})
+
+
+#----------------------------------------------------------------------
+# POST /detectors/{detector_id}/approve?force=false — 승인 → 파일 · 다시 읽기 · policy_version (US2 시나리오 1 ~ 3)
+#----------------------------------------------------------------------
+@app.post("/detectors/{detector_id}/approve", response_model=DetectorActionResponse)
+def approve_detector(detector_id:str, force:bool = False):
+    _require_detectors_enabled()
+    try:
+        result = _detector_store().approve(detector_id=detector_id, force=force)
+    except DetectorError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return DetectorActionResponse(**result)
+
+
+#----------------------------------------------------------------------
+# POST /detectors/{detector_id}/disable — 끄기 → 파일에서 빼고 다시 읽기 (US2 시나리오 4)
+#----------------------------------------------------------------------
+@app.post("/detectors/{detector_id}/disable", response_model=DetectorActionResponse)
+def disable_detector(detector_id:str):
+    _require_detectors_enabled()
+    try:
+        result = _detector_store().disable(detector_id=detector_id)
+    except DetectorError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+    return DetectorActionResponse(**result)
+
+
+#------------------------------------------------------------------
+# 판정 결과에 탐지기를 표시하고, 설정으로 켰으면 기본 등급으로 최종 등급을 올린다. (US3, FR-008)
+#   => taxonomy_result.detector = {id, name, default_grade, prob, applied, raised}
+#   => APPLY_GRADE=false(기본) : 표시만. 근거 상세에 '탐지기 … 탐지' 를 덧붙임
+#   => APPLY_GRADE=true : 기본 등급 > 지금 최종 등급(업무 상속 뒤, 없으면 내용 판정)일 때만 올림 (하향 없음)
+#      → final_grade · grade_source='detector', 트리아지가 review_reason 'detector_raise' 로 검토에 보냄
+# -in : response:ClassifyResponse
+# -out: raised:bool = 최종 등급을 올렸으면 True
+#------------------------------------------------------------------
+def _apply_detector_grade(response:Optional[ClassifyResponse]) -> bool:
+    try:
+        if response is None or response.result is None or response.status != Status.SUCCESS:
+            return False
+        detector_settings = merge_detector_settings(_load_settings().get("DETECTORS"))
+        if not detector_settings.get("ENABLED"):
+            return False
+
+        # 1) custom 분류체계 판정에서 탐지기를 골랐는지
+        custom_name = str(detector_settings.get("TAXONOMY_NAME") or "custom")
+        result = response.result
+        detected = detected_detector(taxonomy_result=result.taxonomy_result, taxonomy=_operational_custom_taxonomy(),
+                                     taxonomy_name=custom_name)
+        if detected is None:
+            return False
+
+        # 2) 상향할지 : 켜져 있고 기본 등급이 지금 최종 등급보다 높을 때만
+        content_grade = result.code
+        current_grade = result.final_grade or content_grade
+        apply_grade = bool(detector_settings.get("APPLY_GRADE"))
+        default_grade = detected.get("default_grade")
+        is_higher = default_grade in GRADE_RANK and GRADE_RANK[default_grade] > GRADE_RANK[current_grade]
+        raised = apply_grade and is_higher
+        detected["applied"] = apply_grade
+        detected["raised"] = raised
+        result.taxonomy_result["detector"] = detected
+
+        # 3) 상향 반영 · 근거
+        detector_text = f"탐지기 {detected['id']}({detected['name']}) 탐지"
+        if detected.get("prob") is not None:
+            detector_text += f" {float(detected['prob']) * 100:.0f}%"
+        if raised:
+            result.final_grade = default_grade
+            result.grade_source = SOURCE_DETECTOR
+            detector_text += f" — 기본 등급 {default_grade} 로 상향 ({current_grade}→{default_grade})"
+        elif default_grade:
+            detector_text += f" — 기본 등급 {default_grade} (등급 반영 {'켬, 이미 같거나 높음' if apply_grade else '꺼짐 : 표시만'})"
+        if result.rationale is not None:
+            result.rationale.detail = f"{result.rationale.detail} | {detector_text}".lstrip(" |")
+        return raised
+
+    except Exception as e:
+        # 탐지기 표시가 실패해도 내용 판정 결과는 저장해야 함
+        print(f"[error]_apply_detector_grade=>{e}")
+        traceback.print_exc()
+        return False
 
 
 #######################################################################################################
@@ -3959,11 +4394,26 @@ def _current_models() -> dict:
         vlm_name = short_model_name(getattr(_g_vlm_classifier, "model", ""))
     if llm_name:
         models["llm"] = llm_name
+        # [bong][2026-12-18] MD-019 : 기본(mlx)이 아닐 때만 남김 — 결과 기록 규칙과 같게 (없으면 mlx 로 읽음)
+        if _g_llm_backend != "mlx":
+            models["llm_backend"] = _g_llm_backend
     if _g_lora_label:
         models["lora"] = _g_lora_label
     if vlm_name:
         models["vlm"] = vlm_name
     return models
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-019 결과 processing.models.llm_backend 에 남길 값
+# => 기본 백엔드(mlx)면 '' (남기지 않음) — 예전 결과 · 맥 결과의 models 가 그대로이고, 값이 없으면 mlx 로 읽는다.
+# => vllm 등 다른 백엔드면 그 이름 (재분류 model_changed=llm_backend 로 골라낼 수 있게)
+# -out: backend:str = '' | 'vllm'
+#------------------------------------------------------------------
+def _recorded_llm_backend() -> str:
+    if _g_llm_backend == "mlx":
+        return ""
+    return _g_llm_backend
 
 
 #------------------------------------------------------------------
@@ -4029,7 +4479,8 @@ def _stamp_policy_and_models(request:ClassifyRequest, response:ClassifyResponse,
         # 2) 실제로 부른 모델 (LLM 을 불렀으면 그 서버의 LoRA 어댑터도)
         model_settings = _load_settings().get("MODELS") or {}
         models = models_from_calls(calls=calls, llm_base_url=str(model_settings.get("LLM_BASE_URL") or ""),
-                                   vlm_base_url=str(model_settings.get("VLM_BASE_URL") or ""), lora=_g_lora_label)
+                                   vlm_base_url=str(model_settings.get("VLM_BASE_URL") or ""), lora=_g_lora_label,
+                                   llm_backend=_recorded_llm_backend())   # [bong][2026-12-18] MD-019 (FR-004)
 
         processing = response.result.processing
         processing.policy_version = snapshot["policy_version"] or None
@@ -5151,7 +5602,8 @@ def _classify_text(request:TextClassifyRequest, request_id:str, start_time:float
         return response, http_status, {}, normalized_text
     if classify_error != 0:
         response, http_status = _text_error(request_id=request_id, start_time=start_time, code="MODEL_ERROR",
-                                            message=f"LLM 분류 실패 (code={classify_error})", policy_version=policy_version)
+                                            message=f"LLM 분류 실패 (code={classify_error})", policy_version=policy_version,
+                                            detail=_classifier_error_detail(classify_error=classify_error))   # [bong][2026-12-18] MD-019
         return response, http_status, {}, normalized_text
 
     # 6) 트리아지 신호 · 캐시 저장 (span 은 캐시하지 않음)

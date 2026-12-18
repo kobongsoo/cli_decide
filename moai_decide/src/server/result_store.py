@@ -12,6 +12,7 @@
 #   - [bong][2026-12-17] MD-015 정보시스템 · 저장소 태그 저장, 시스템별 등급 집계용 묶음 수 (get_system_group_counts)
 #   - [bong][2026-12-17] MD-015 US3 리포트 : 근거 표본 · 문서 행 · 모델 수 · 하향 이력 (get_grade_samples 등)
 #   - [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정 · 되돌리기 (assign_tags · undo_tag_assignment)
+#   - [bong][2026-12-18] MD-021 사용자 정의 탐지기 · 이력 (detectors · detector_history 표)
 #----------------------------------------------------------------------
 # 사용 예시:
 #   from src.server.result_store import ResultStore
@@ -181,6 +182,46 @@ TAG_ERROR_NOT_FOUND = "not_found"                   # 되돌릴 배치 없음
 TAG_ERROR_ALREADY_UNDONE = "already_undone"         # 이미 되돌린 배치
 TAG_ERROR_DB = "db_error"
 
+# [bong][2026-12-18] MD-021 : 사용자 정의 문서유형 탐지기 (src/server/detectors.py 가 씀)
+#   => detectors : 탐지기 한 개에 한 줄. status = draft(초안) | active(승인 · 판정에 쓰임) | disabled(끔)
+#      keywords_json · last_test_json 은 JSON 글 (목록 · 마지막 사전 시험 결과)
+#   => detector_history : 생성 · 시험 · 승인 · 끄기를 지우지 않고 쌓음 (FR-005)
+#      file_sha_before · file_sha_after : custom 분류체계 파일 지문 (파일을 쓰지 않은 행위는 NULL, 파일이 없으면 '')
+#      → 마지막 '파일 쓰기' 행의 file_sha_after 와 지금 파일 지문이 다르면 누가 손으로 고친 것 (덮어쓰기 방지 409)
+CREATE_DETECTOR_SQL = [
+    """
+    CREATE TABLE IF NOT EXISTS detectors (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT,
+        keywords_json TEXT,
+        sample_path TEXT,
+        sample_sha256 TEXT,
+        default_grade TEXT,
+        status TEXT NOT NULL,
+        last_test_json TEXT,
+        created_at TEXT NOT NULL,
+        approved_at TEXT,
+        updated_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS detector_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        detector_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        at TEXT NOT NULL,
+        actor TEXT,
+        file_sha_before TEXT,
+        file_sha_after TEXT,
+        policy_version TEXT,
+        note TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_detector_history_detector ON detector_history(detector_id)",
+]
+DETECTOR_ID_PREFIX = "det_"   # 탐지기 id 앞머리 (det_001, det_002 …)
+
 ADDED_INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_doc_id ON classify_results(doc_id)",
     "CREATE INDEX IF NOT EXISTS idx_job_id ON classify_results(job_id)",
@@ -271,7 +312,7 @@ REVIEW_REASON_ORDER_SQL = (
     "WHEN 'container_encrypted' THEN 1 WHEN 'container_partial' THEN 1 "   # [bong][2026-12-16] MD-011 못 본 내용 (과소 분류 위험)
     "WHEN 'always_review_grade' THEN 2 "
     "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
-    "WHEN 'inferred_business_raise' THEN 4 "   # [bong][2026-12-16] MD-005
+    "WHEN 'inferred_business_raise' THEN 4 WHEN 'detector_raise' THEN 4 "   # [bong][2026-12-16] MD-005 · [bong][2026-12-18] MD-021 탐지기 상향
     "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 WHEN 'sample_audit' THEN 7 ELSE 8 END"
 )
 
@@ -346,6 +387,10 @@ class ResultStore:
 
         # [bong][2026-12-17] MD-015 US4 : 태그 일괄 지정 기록 테이블
         for table_sql in CREATE_TAG_ASSIGN_SQL:
+            cursor.execute(table_sql)
+
+        # [bong][2026-12-18] MD-021 : 사용자 정의 탐지기 · 이력 테이블
+        for table_sql in CREATE_DETECTOR_SQL:
             cursor.execute(table_sql)
 
         conn.commit()
@@ -1903,6 +1948,200 @@ class ResultStore:
         except Exception as e:
             print(f"[error]ResultStore.list_tag_assignments=>{e}")
         return batches
+
+    #######################################################################################################
+    # [bong][2026-12-18] MD-021 사용자 정의 탐지기 저장 · 조회 · 이력
+    #######################################################################################################
+
+    #------------------------------------------------------------------
+    # 다음 탐지기 id 를 만든다. ('det_001' 다음은 'det_002', 지운 적이 없으므로 가장 큰 번호 + 1)
+    # -out: detector_id:str = 'det_003'
+    #------------------------------------------------------------------
+    def next_detector_id(self) -> str:
+        largest_number:int = 0
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            for (detector_id,) in conn.execute("SELECT id FROM detectors").fetchall():
+                number_text = str(detector_id).replace(DETECTOR_ID_PREFIX, "", 1)
+                if number_text.isdigit() and int(number_text) > largest_number:
+                    largest_number = int(number_text)
+        finally:
+            conn.close()
+        return f"{DETECTOR_ID_PREFIX}{largest_number + 1:03d}"
+
+    #------------------------------------------------------------------
+    # 탐지기 한 개를 새로 저장한다. (이름이 겹치면 실패)
+    # -in : detector:dict = {id, name, description, keywords, sample_path, sample_sha256, default_grade, status, created_at}
+    # -out: saved:bool = True 면 저장, False 면 이름 · id 중복 (UNIQUE 위반)
+    #------------------------------------------------------------------
+    def create_detector(self, detector:dict) -> bool:
+        assert detector.get("id"), f'detector id is empty'
+        assert detector.get("name"), f'detector name is empty'
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            conn.execute(
+                "INSERT INTO detectors (id, name, description, keywords_json, sample_path, sample_sha256, default_grade, "
+                "status, last_test_json, created_at, approved_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (detector["id"], detector["name"], detector.get("description", ""),
+                 json.dumps(detector.get("keywords") or [], ensure_ascii=False),
+                 detector.get("sample_path", ""), detector.get("sample_sha256"), detector.get("default_grade"),
+                 detector.get("status", "draft"), None, detector["created_at"], None, detector["created_at"]),
+            )
+            conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            return False   # 같은 이름(또는 id)이 이미 있음
+        finally:
+            conn.close()
+
+    #------------------------------------------------------------------
+    # DB 한 줄 → 탐지기 dict (JSON 칸을 풀어 줌)
+    #------------------------------------------------------------------
+    def _detector_from_row(self, db_row) -> dict:
+        detector = dict(db_row)
+        detector["keywords"] = _json_or_none(detector.pop("keywords_json")) or []
+        detector["last_test"] = _json_or_none(detector.pop("last_test_json"))
+        return detector
+
+    #------------------------------------------------------------------
+    # 탐지기 한 개 (id 로)
+    # -out: detector:dict|None
+    #------------------------------------------------------------------
+    def get_detector(self, detector_id:str) -> Optional[dict]:
+        assert detector_id, f'detector_id is empty'
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            db_row = conn.execute("SELECT * FROM detectors WHERE id = ?", (detector_id,)).fetchone()
+        finally:
+            conn.close()
+        if db_row is None:
+            return None
+        return self._detector_from_row(db_row)
+
+    #------------------------------------------------------------------
+    # 이름으로 탐지기 찾기 (중복 등록 확인용)
+    #------------------------------------------------------------------
+    def get_detector_by_name(self, name:str) -> Optional[dict]:
+        assert name, f'name is empty'
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            db_row = conn.execute("SELECT * FROM detectors WHERE name = ?", (name,)).fetchone()
+        finally:
+            conn.close()
+        if db_row is None:
+            return None
+        return self._detector_from_row(db_row)
+
+    #------------------------------------------------------------------
+    # 탐지기 목록 (id 순)
+    # -option : status:str = 'draft' | 'active' | 'disabled' (default='' → 전부)
+    # -out: detectors:list
+    #------------------------------------------------------------------
+    def list_detectors(self, status:str = "") -> list:
+        detectors:list = []
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            if status:
+                db_rows = conn.execute("SELECT * FROM detectors WHERE status = ? ORDER BY id", (status,)).fetchall()
+            else:
+                db_rows = conn.execute("SELECT * FROM detectors ORDER BY id").fetchall()
+        finally:
+            conn.close()
+        for db_row in db_rows:
+            detectors.append(self._detector_from_row(db_row))
+        return detectors
+
+    #------------------------------------------------------------------
+    # 탐지기 칸을 바꾼다. (바꿀 수 있는 칸만, updated_at 은 늘 지금)
+    # -in : detector_id:str = 'det_001'
+    # -in : changes:dict = {status, last_test, approved_at, description, …}
+    # -out: updated:bool
+    #------------------------------------------------------------------
+    def update_detector(self, detector_id:str, changes:dict) -> bool:
+        assert detector_id, f'detector_id is empty'
+        # 칸 이름은 아래 고정 목록에서만 고름 (SQL 에 이름을 넣으므로 사용자 입력이 들어가면 안 됨)
+        column_by_key = {"status": "status", "approved_at": "approved_at", "description": "description",
+                         "default_grade": "default_grade", "last_test": "last_test_json", "keywords": "keywords_json"}
+        set_parts:list = []
+        values:list = []
+        for key, value in changes.items():
+            if key not in column_by_key:
+                continue
+            column_name = column_by_key[key]
+            if column_name.endswith("_json"):
+                value = json.dumps(value, ensure_ascii=False)
+            set_parts.append(f"{column_name} = ?")
+            values.append(value)
+        set_parts.append("updated_at = ?")
+        values.append(datetime.now().astimezone().isoformat(timespec="seconds"))
+        values.append(detector_id)
+
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            cursor = conn.execute(f"UPDATE detectors SET {', '.join(set_parts)} WHERE id = ?", values)
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+    #------------------------------------------------------------------
+    # 이력 한 줄을 남긴다. (FR-005)
+    # -in : detector_id:str · action:str = 'create' | 'test' | 'approve' | 'disable' | 'approve_failed'
+    # -option : actor:str = 누가 (API 는 'api', default='api')
+    # -option : file_sha_before · file_sha_after = 파일을 쓴 행위만 (쓰지 않았으면 None)
+    # -option : policy_version · note
+    #------------------------------------------------------------------
+    def add_detector_history(self, detector_id:str, action:str, actor:str = "api", file_sha_before:Optional[str] = None,
+                             file_sha_after:Optional[str] = None, policy_version:Optional[str] = None, note:str = ""):
+        assert detector_id, f'detector_id is empty'
+        assert action, f'action is empty'
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            conn.execute(
+                "INSERT INTO detector_history (detector_id, action, at, actor, file_sha_before, file_sha_after, policy_version, note) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (detector_id, action, datetime.now().astimezone().isoformat(timespec="seconds"), actor,
+                 file_sha_before, file_sha_after, policy_version, note),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    #------------------------------------------------------------------
+    # 탐지기 이력 (오래된 순, detector_id 가 비면 전부)
+    #------------------------------------------------------------------
+    def list_detector_history(self, detector_id:str = "") -> list:
+        history:list = []
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            if detector_id:
+                db_rows = conn.execute("SELECT * FROM detector_history WHERE detector_id = ? ORDER BY id", (detector_id,)).fetchall()
+            else:
+                db_rows = conn.execute("SELECT * FROM detector_history ORDER BY id").fetchall()
+        finally:
+            conn.close()
+        for db_row in db_rows:
+            history.append(dict(db_row))
+        return history
+
+    #------------------------------------------------------------------
+    # 마지막으로 API 가 custom 분류체계 파일을 쓴 뒤의 파일 지문
+    # -out: file_sha:str|None = None 이면 API 가 쓴 적 없음, '' 이면 API 가 마지막에 파일을 지웠음(탐지기 0개)
+    #------------------------------------------------------------------
+    def last_detector_file_sha(self) -> Optional[str]:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            db_row = conn.execute("SELECT file_sha_after FROM detector_history WHERE file_sha_after IS NOT NULL "
+                                  "ORDER BY id DESC LIMIT 1").fetchone()
+        finally:
+            conn.close()
+        if db_row is None:
+            return None
+        return db_row[0]
 
     def get_statistics(self) -> dict:
         """

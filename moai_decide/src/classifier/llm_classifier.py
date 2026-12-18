@@ -45,6 +45,14 @@ from src.policy.policy_loader import CsoPolicy
 from src.policy.policy_loader import build_policy_reason
 # [bong][2026-12-09] 등급 설명 문장 공통 함수 (L3)
 from src.policy.policy_loader import build_grade_detail
+# [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 (mlx | vllm) — 모델 목록 · 라벨 토큰 번호 대조
+from src.classifier.backends import (
+    TOKENS_MISMATCH,
+    TOKENS_OK,
+    TOKENS_UNCHECKED,
+    check_label_tokens,
+    list_server_models,
+)
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -72,6 +80,15 @@ KEYWORD_LIST = [
 
 # [bong][2026-12-17] MD-014 : LLM 요청이 제한 시간을 넘겼을 때의 에러코드 (예전에는 5001 '서버 요청 실패'에 섞여 있었음)
 ERROR_TIMEOUT = 5004
+
+# [bong][2026-12-18] MD-019 : 백엔드 시작 점검(모델 이름 · 라벨 토큰 번호) 실패로 판정을 막았을 때의 에러코드
+#   => 서버(app)가 MODEL_ERROR 로 바꿔 돌려주고, 자가 점검도 '실패' 로 본다.
+ERROR_BACKEND_CHECK = 5005
+
+# [bong][2026-12-18] MD-019 : 백엔드 시작 점검 상태
+BACKEND_CHECK_OK = "ok"                 # 점검 통과 (또는 점검이 필요 없는 백엔드 — mlx)
+BACKEND_CHECK_UNCHECKED = "unchecked"   # 서버가 응답하지 않아 아직 못 함 → 다음 판정 요청 때 다시
+BACKEND_CHECK_BLOCKED = "blocked"       # 모델 이름이 서버 목록에 없거나 라벨 토큰 번호가 다름 → 판정 막음
 
 
 #==============================================================
@@ -161,11 +178,12 @@ def build_cso_messages(policy:CsoPolicy, text:str, max_chars:int=0,
 # -option : top_logprobs:int = 후보 토큰 수 (default=11)
 # -option : max_chars:int = 글 최대 글자 수 (0=자르지 않음)
 # -option : timeout:float = 요청 제한 시간(초) (default=300)
+# -option : profile = [bong][2026-12-18] MD-019 BackendProfile (None 이면 예전 본문, default=None)
 # -out: result:dict = {grade, code, letter, confidence, probs, first_token, elapsed_ms, usage, missing}
 #------------------------------------------------------------------
 def run_cso_logits(policy:CsoPolicy, text:str, base_url:str, model:str, variants:Dict[str, List[str]],
                    logit_bias:Optional[Dict[int, float]]=None, top_logprobs:int=TOP_LOGPROBS,
-                   max_chars:int=0, timeout:float=300.0) -> dict:
+                   max_chars:int=0, timeout:float=300.0, profile=None) -> dict:
     assert text and text.strip(), f'text is empty'
     assert model, f'model is empty'
 
@@ -176,11 +194,13 @@ def run_cso_logits(policy:CsoPolicy, text:str, base_url:str, model:str, variants
     # => 요청 단계의 실패는 모두 RuntimeError 로 바꿔 올린다.
     #    호출자(LlmClassifier.classify)가 RuntimeError=5001(서버 요청 실패), 그 외=5002(확률 계산 실패)로 구분하기 위해.
     #    (서버가 꺼져 있으면 urllib 의 URLError 가 나는데, 이것도 '서버 요청 실패'로 분류돼야 한다)
+    # [bong][2026-12-18] MD-019 : 프로파일이 있을 때만 profile 인자를 넘긴다
+    #   => 없으면 예전과 똑같은 호출 (first_token 을 바꿔 끼운 기존 시험 · 도구도 그대로 동작)
+    first_token_kwargs:dict = {"logit_bias": logit_bias, "timeout": timeout, "top_logprobs": top_logprobs}
+    if profile is not None:
+        first_token_kwargs["profile"] = profile
     try:
-        result:FirstToken = first_token(
-            base_url, model, messages,
-            logit_bias=logit_bias, timeout=timeout, top_logprobs=top_logprobs,
-        )
+        result:FirstToken = first_token(base_url, model, messages, **first_token_kwargs)
     except RuntimeError:
         raise
     except Exception as e:
@@ -297,12 +317,26 @@ class LlmClassifier:
         model:Optional[str] = None,
         bias:float = DEFAULT_BIAS,
         top_logprobs:int = TOP_LOGPROBS,
+        profile = None,   # [bong][2026-12-18] MD-019 BackendProfile (None = 예전 mlx 동작 그대로)
     ):
         # 정책 객체 저장
         self.policy = policy
 
         # 서버 주소 (끝의 / 제거)
         self.base_url = base_url.rstrip("/")
+
+        #==============================================================
+        # [bong][2026-12-18] MD-019 추론 백엔드
+        #   => vllm 은 LLM_MODEL 에 --lora-modules 이름을 적어야 한다.
+        #      비워 두면 loaded_model() 이 목록 첫 모델(= LoRA 없는 원본)을 골라 조용히 원본으로 판정하므로 시작을 막는다.
+        #==============================================================
+        self.profile = profile
+        self.backend:str = "mlx"
+        if profile is not None:
+            self.backend = profile.name
+        needs_lora_name = profile is not None and profile.model_is_lora_name
+        if needs_lora_name and not model:
+            raise ValueError(f"{self.backend} 백엔드는 MODELS.LLM_MODEL 에 LoRA 이름(vllm serve --lora-modules 의 이름, 예: mc)을 적어야 합니다")
 
         # 모델 지정: 없으면 서버에 지금 로드된 모델을 씀
         if model:
@@ -311,7 +345,11 @@ class LlmClassifier:
             self.model = loaded_model(self.base_url)
 
         # vocab.json 로드 (logit_bias용)
-        self.vocab = Vocab(find_vocab(self.model))
+        # [bong][2026-12-18] MD-019 : 프로파일에 VOCAB_PATH 가 있으면 그 파일 (vllm 은 모델 이름이 LoRA 이름이라 HF 캐시에서 못 찾음)
+        vocab_path = find_vocab(self.model)
+        if profile is not None and profile.vocab_path:
+            vocab_path = profile.vocab_path
+        self.vocab = Vocab(vocab_path)
 
         # 기호(A/B/C) 변형 토큰 목록 생성
         # A/B/C는 대소문자 변형을 쓰지 않음 (소문자 'a'는 영어 관사와 겹침)
@@ -326,6 +364,85 @@ class LlmClassifier:
         # 요청 파라미터
         self.top_logprobs = top_logprobs
         self._bias_value = bias
+        # [bong][2026-12-18] MD-019 : 백엔드 상한으로 미리 잘라 둠 (예: mlx 에 20 을 적으면 11)
+        if profile is not None:
+            self.top_logprobs = profile.clamp_top_logprobs(top_logprobs)
+
+        # [bong][2026-12-18] MD-019 : 백엔드 시작 점검 (vllm = 모델 이름이 서버 목록에 있는지 + 라벨 토큰 번호 대조)
+        #   => 서버가 꺼져 있어도 예외를 올리지 않고 'unchecked' 로 두었다가 첫 판정 요청 때 다시 점검한다.
+        self.backend_status:str = BACKEND_CHECK_OK
+        self.backend_message:str = ""
+        needs_backend_check = profile is not None and profile.check_tokenize
+        if needs_backend_check:
+            self.backend_status = BACKEND_CHECK_UNCHECKED
+            self.check_backend()
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-18] MD-019 백엔드 시작 점검 (T007, FR-003)
+    #   1) MODEL_IS_LORA_NAME 이면 LLM_MODEL 이 서버 /v1/models 목록에 있는지 (LoRA 가 안 붙었거나 이름이 틀림)
+    #   2) 라벨 토큰(A/B/C) 번호를 서버 /tokenize 로 다시 구해 로컬 vocab.json 번호와 대조
+    #      => 다르면 막음. 로컬 vocab 이 없으면 서버 번호로 logit_bias 를 새로 만든다.
+    # -out: status:str = 'ok' | 'unchecked' | 'blocked'  (self.backend_status 도 같이 바뀜)
+    # -out: message:str = 사람이 읽을 설명 (self.backend_message)
+    #------------------------------------------------------------------
+    def check_backend(self) -> Tuple[str, str]:
+        profile = self.profile
+        if profile is None or not profile.check_tokenize:
+            self.backend_status, self.backend_message = BACKEND_CHECK_OK, ""
+            return self.backend_status, self.backend_message
+
+        # 1) 모델(LoRA) 이름이 서버 목록에 있는지
+        if profile.model_is_lora_name:
+            try:
+                server_models = list_server_models(base_url=self.base_url)
+            except Exception as e:
+                self.backend_status = BACKEND_CHECK_UNCHECKED
+                self.backend_message = f"{self.backend} 서버 모델 목록 조회 실패 ({self.base_url}): {e}"
+                print(f"[warn]LlmClassifier.check_backend=>{self.backend_message}")
+                return self.backend_status, self.backend_message
+            if self.model not in server_models:
+                self.backend_status = BACKEND_CHECK_BLOCKED
+                self.backend_message = (f"LLM_MODEL='{self.model}' 가 {self.backend} 서버 모델 목록 {server_models} 에 없습니다 — "
+                                        f"vllm serve --enable-lora --lora-modules {self.model}=<PEFT 폴더> 로 띄웠는지 확인하세요.")
+                print(f"[error]LlmClassifier.check_backend=>{self.backend_message}")
+                return self.backend_status, self.backend_message
+
+        # 2) 라벨 토큰 번호 대조
+        report = check_label_tokens(base_url=self.base_url, model=self.model,
+                                    variants=self.variants, local_id_of=self.vocab.id_of)
+        token_status = report["status"]
+        #-------------------------------------------------------------------
+        if token_status == TOKENS_MISMATCH:
+            self.backend_status = BACKEND_CHECK_BLOCKED
+            self.backend_message = report["message"]
+            print("=" * 80)
+            print(f"[error]LlmClassifier.check_backend=>{self.backend_message}")
+            print("=" * 80)
+        #-------------------------------------------------------------------
+        elif token_status == TOKENS_UNCHECKED:
+            self.backend_status = BACKEND_CHECK_UNCHECKED
+            self.backend_message = report["message"]
+            print(f"[warn]LlmClassifier.check_backend=>{self.backend_message}")
+        #-------------------------------------------------------------------
+        elif token_status == TOKENS_OK:
+            self.backend_status = BACKEND_CHECK_OK
+            self.backend_message = report["message"]
+            # 로컬 vocab 이 없어 bias 가 비었으면 서버 번호로 만든다 (모든 라벨 모양에 같은 값)
+            if not self.bias and self._bias_value != 0:
+                server_bias:Dict[int, float] = {}
+                for token_id in report["server_ids"].values():
+                    server_bias[int(token_id)] = float(self._bias_value)
+                self.bias = server_bias
+                self.backend_message = self.backend_message + f" — 로컬 vocab 없음, 서버 번호로 logit_bias {len(server_bias)}개"
+            print(f"*LLM 백엔드 점검 통과: {self.backend_message}")
+        #-------------------------------------------------------------------
+        else:
+            # /tokenize 없음 (404) : 대조는 못 하지만 판정은 막지 않음 (로컬 vocab 기준 bias 그대로)
+            self.backend_status = BACKEND_CHECK_OK
+            self.backend_message = report["message"]
+            print(f"[warn]LlmClassifier.check_backend=>{self.backend_message}")
+
+        return self.backend_status, self.backend_message
 
     def build_messages(self, text:str) -> List[dict]:
         """분류할 텍스트를 채팅 메시지로 조립한다.
@@ -343,6 +460,7 @@ class LlmClassifier:
         -out: Tuple[dict, int] = (분류 결과 dict, 에러코드)
                에러코드: 0=성공, 5001=서버 요청 실패, 5002=logprob 파싱 실패, 5003=빈 글 ([bong][2026-12-09] 추가)
                         5004=제한 시간 초과 ([bong][2026-12-17] MD-014 추가 — 예전에는 5001 에 섞여 있었음)
+                        5005=백엔드 시작 점검 실패 ([bong][2026-12-18] MD-019 — 모델 이름 · 라벨 토큰 번호)
 
         분류 결과 dict:
           {
@@ -363,6 +481,18 @@ class LlmClassifier:
             print(f"[error]LlmClassifier.classify=>분류할 글이 비어 있습니다")
             return {}, 5003
 
+        #==============================================================
+        # [bong][2026-12-18] MD-019 백엔드 시작 점검 : 아직 못 했으면 다시, 실패(blocked)면 판정하지 않음 (5005)
+        #   => mlx(프로파일 없음 포함)는 늘 'ok' 라 예전과 같다.
+        #==============================================================
+        #   => getattr 기본값 : __init__ 을 거치지 않고 만든 분류기(시험의 가짜 등)는 예전처럼 점검 없이 판정
+        backend_status = getattr(self, "backend_status", BACKEND_CHECK_OK)
+        if backend_status == BACKEND_CHECK_UNCHECKED:
+            self.check_backend()
+        if getattr(self, "backend_status", BACKEND_CHECK_OK) == BACKEND_CHECK_BLOCKED:
+            print(f"[error]LlmClassifier.classify=>백엔드 점검 실패로 판정하지 않음: {self.backend_message}")
+            return {}, ERROR_BACKEND_CHECK
+
         # [bong][2026-12-09] 공통 함수 run_cso_logits() 로 교체 (L3) — 에러코드 구분은 그대로 유지
         try:
             classify_result = run_cso_logits(
@@ -370,6 +500,7 @@ class LlmClassifier:
                 base_url=self.base_url, model=self.model, variants=self.variants,
                 logit_bias=self.bias, top_logprobs=self.top_logprobs,
                 max_chars=max_chars, timeout=timeout,   # [bong][2026-12-17] MD-014 : 기본값이면 예전과 같음
+                profile=getattr(self, "profile", None),  # [bong][2026-12-18] MD-019 : None 이면 예전 본문
             )
         except RuntimeError as e:
             # [bong][2026-12-17] MD-014 : 시간 초과는 따로 5004 로 (텍스트 판정 API 가 MODEL_TIMEOUT 으로 구분)

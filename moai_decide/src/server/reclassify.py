@@ -30,7 +30,7 @@ from typing import Optional
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 CRITERIA_KEYS = ["policy_version_not", "component_changed", "model_changed", "since", "until", "grades", "doc_ids"]
-MODEL_KEYS = ["llm", "lora", "vlm"]
+MODEL_KEYS = ["llm", "lora", "vlm", "llm_backend"]   # [bong][2026-12-18] MD-019 : 다른 백엔드로 판정한 결과도 골라 재분류
 ITEM_QUEUED = "queued"      # 작업을 만듦
 ITEM_MISSING = "missing"    # 원본이 없어 작업을 못 만듦
 ITEM_FAILED = "failed"      # 작업 등록 자체가 실패 (대기열 가득 등)

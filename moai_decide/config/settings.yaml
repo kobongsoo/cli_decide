@@ -12,6 +12,11 @@ SERVER:
 
 # ── AI 모델 서버 주소 ──────────────────────────────────
 MODELS:
+  # [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 : mlx = 맥 mlx_vlm 서버(지금까지) | vllm = 리눅스 GPU vLLM 서버
+  #   => 비우거나 빼면 mlx. vllm 이면 LLM_BASE_URL 을 vLLM 주소(예: http://gpu-srv:8000), LLM_MODEL 을 --lora-modules 이름(예: "mc")으로
+  #   => vllm 1단계는 문서 · 텍스트 판정만 (음성 · 동영상은 BACKEND_UNSUPPORTED, 이미지는 VLM_BASE_URL 이 있을 때만)
+  #   => 설명서 : doc/추론백엔드_vLLM_사용설명서_20261218.md
+  LLM_BACKEND: "mlx"
   LLM_BASE_URL: "http://localhost:8082"   # mlx_vlm 서버 (Qwen3.5-4B + C/S/O LoRA)
   LLM_MODEL: "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit"  # LoRA가 적용된 모델 경로
   VLM_BASE_URL: "http://localhost:8085"   # Qwen4.0 서버 (이미지·동영상 장면 이해)
@@ -52,6 +57,26 @@ CLASSIFIER:
   TOP_LOGPROBS: 11       # 서버에 요청할 후보 토큰 수 (mlx-lm 최대 11)
   # [bong][2026-12-09] THRESHOLD 는 어디에서도 쓰지 않아 지움 (판정은 세 등급 중 확률이 가장 높은 것)
   # [bong][2026-12-16] 확률 문턱은 아래 TRIAGE 섹션으로 옮김 (판정은 그대로, 사람 검토로 보낼지만 정함)
+
+# ── 추론 백엔드별 프로파일 ──────────────────────────────
+# [bong][2026-12-18] MD-019 : MODELS.LLM_BACKEND 로 고른 백엔드에 적용 (src/classifier/backends.py 의 기본값을 덮어씀, 빼면 기본값)
+#   TOP_LOGPROBS_MAX   : 서버가 받는 top_logprobs 상한 — CLASSIFIER.TOP_LOGPROBS 가 더 크면 잘라서 보냄 (vLLM 은 serve --max-logprobs 와 같게)
+#   TEMPLATE_KWARGS    : chat_template_kwargs (enable_thinking 을 끄지 않으면 첫 토큰이 <think> 가 되어 판정 불가)
+#   CHECK_TOKENIZE     : 시작 때 /tokenize 로 라벨 토큰(A/B/C) 번호를 서버 토크나이저와 대조 — 다르면 판정을 막음 (vLLM 만 /tokenize 있음)
+#   MODEL_IS_LORA_NAME : LLM_MODEL 이 LoRA 이름이어야 하는지 (서버 /v1/models 목록에 있는지 시작 때 확인)
+#   SUPPORTS_STT       : 음성 · 동영상 받아쓰기(mlx_whisper) 가능 여부 — false 면 그 요청은 BACKEND_UNSUPPORTED
+#   VOCAB_PATH         : 원본 모델 vocab.json (선택) — 있으면 서버 번호와 대조, 없으면 서버 번호로 logit_bias 를 만듦
+BACKENDS:
+  mlx:
+    TOP_LOGPROBS_MAX: 11
+    TEMPLATE_KWARGS: {enable_thinking: false}
+  vllm:
+    TOP_LOGPROBS_MAX: 20
+    TEMPLATE_KWARGS: {enable_thinking: false}
+    CHECK_TOKENIZE: true
+    MODEL_IS_LORA_NAME: true
+    SUPPORTS_STT: false
+    VOCAB_PATH: ""
 
 # ── 다운로드 (YouTube 등) ─────────────────────────────
 DOWNLOAD:
@@ -266,6 +291,7 @@ TRIAGE:
   SAMPLE_RATES: {}                    # 등급별 표본 비율, 예 {"C": 0.05, "S": 0.05, "O": 0.02} (있으면 SAMPLE_RATE 대신)
   DOWNGRADE_NEEDS_APPROVAL: true      # true 면 하향 변경은 승인자 /approve 뒤에 반영 (상향은 바로)
   REVIEW_INFERRED_RAISE: true          # [bong][2026-12-16] MD-005 : AI 추정 업무로 최종 등급이 올라간 결과를 검토 목록에 (inferred_business_raise)
+  REVIEW_DETECTOR_RAISE: true          # [bong][2026-12-18] MD-021 : 탐지기 기본 등급(DETECTORS.APPLY_GRADE)으로 올라간 결과를 검토 목록에 (detector_raise)
   REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
   REVIEW_NO_SPEECH: true               # [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧은 음성(O)을 검토 목록에 (no_speech)
   REVIEW_AUDIO_TRUNCATED: true         # [bong][2026-12-17] MD-017 : STT 상한으로 앞부분만 들은 음성을 검토 목록에 (audio_truncated)
@@ -290,6 +316,21 @@ TAXONOMY:
   MAX_TEXT_CHARS: 1500                # 판정에 줄 본문 앞부분 최대 글자 수
   MODE: "always"                      # always = 늘 VLM 판정 | fallback = 요청의 rule_candidates 가 있으면 VLM 생략
   TIMEOUT_SEC: 60                     # VLM 요청 최대 시간
+
+#----------------------------------------------------------------------
+# [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기 셀프서비스 (1단계 — API 만, src/server/detectors.py)
+#   => POST /detectors 등록 → POST /detectors/{id}/test 사전 시험 → POST /detectors/{id}/approve 승인
+#   => 승인된 탐지기는 FILE(단층 YAML)에 노드로 쓰이고, 그 파일이 있으면 TAXONOMY.SETS 에 TAXONOMY_NAME 으로 자동 등록된다
+#      (요청 options.taxonomy = "custom" 이면 그 탐지기들로 판정). 한 단계 보기 한도 때문에 탐지기는 최대 MAX_CHOICES-1 개(기본 9개)
+#----------------------------------------------------------------------
+DETECTORS:
+  ENABLED: true                       # false 면 /detectors API 를 막고(503) custom 분류체계도 자동 등록하지 않음
+  FILE: "config/taxonomies/custom.yaml" # 승인된 탐지기를 쓰는 분류체계 파일 (상대 경로는 moai_decide 기준, API 가 씀 — 손으로 고치면 다음 API 쓰기가 409)
+  TAXONOMY_NAME: "custom"             # TAXONOMY.SETS 에 자동 등록할 이름 (요청 options.taxonomy 에 쓰는 값)
+  TEST_MIN_PROB: null                 # 사전 시험에서 양성 문서 확률이 이보다 낮으면 LOW_POSITIVE (null 이면 TAXONOMY.MIN_PROB 0.35)
+  NEGATIVE_MAX_PROB: 0.5              # 음성 문서가 이 탐지기를 1위로, 이 확률 이상으로 고르면 NEGATIVE_HIT
+  CONFUSED_MARGIN: 0.2                # 양성 문서에서 이 탐지기와 다른 노드의 확률 차가 이보다 작으면 CONFUSED (0~1, 클수록 엄격)
+  APPLY_GRADE: false                  # true 면 탐지된 탐지기의 기본 등급으로 최종 등급을 올림(상향만, review_reason detector_raise). false = 표시만
 
 #----------------------------------------------------------------------
 # [bong][2026-12-16] MD-005 업무 기본등급 상속과 내용 기반 상향 (N2SF 참조가이드 대응)

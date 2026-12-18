@@ -123,6 +123,15 @@ DWG 내장 미리보기 해석(`src/cad/dwg_preview.py`)은 자체 작성 코드
 | whisper-large-v3-turbo (MLX) | `VIDEO.STT_MODEL_PATH` | MIT (OpenAI Whisper) | 원본 모델 카드 기준 — 이 폴더 README 에는 라이선스 줄 없음, **확인 필요** |
 | BAAI/bge-m3 | `MODELS.EMBEDDING_MODEL` | MIT | 원본 모델 카드 기준 — 로컬 폴더 미확인 |
 
+### 6-1. 리눅스 추론 서버 (MD-019 1단계, 2026-12-18 추가) — 배포: 고객이 GPU 서버에 따로 설치
+
+> moai_decide 서버 코드는 vLLM 을 import 하지 않는다 (HTTP 로만 부름 — 서버 쪽 새 의존성 0, 변환 도구도 표준 라이브러리만). 아래는 **고객 서버에 함께 설치를 안내할 때** 고지할 후보이며, 판 · 의존 라이선스는 리눅스 GPU 서버 확보 후 실제 설치본으로 다시 조사한다(미검증).
+
+| 구성요소 | 설정 키 | 라이선스 | 비고 |
+|---|---|---|---|
+| vLLM | `MODELS.LLM_BACKEND: vllm` · `LLM_BASE_URL` | Apache-2.0 | 공개 저장소 기준 — 설치 판 미확인. PyTorch(BSD-3-Clause) · CUDA 런타임(NVIDIA EULA) 등 의존은 설치 후 `pip-licenses` 로 조사 |
+| Qwen3.5-4B 원본 가중치 (+ 자체 LoRA 의 PEFT 변환본) | `LLM_MODEL`(LoRA 이름) · `LLM_ADAPTER_PATH` | Apache-2.0 (예상) | MLX 4bit 판과 같은 원본 — **원본 모델 카드 확인 필요**. 변환본은 자체 LoRA(`tools/convert_lora_mlx_to_peft.py`) |
+
 ## 7. 다시 조사하는 법
 
 ```bash

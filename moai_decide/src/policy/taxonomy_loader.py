@@ -9,6 +9,8 @@
 #   1) 엠파워 내보내기 JSON (doc_classification_export.json)
 #      {"source": …, "node_count": 28, "nodes": [{"dc_id", "parent_dc_id", "order_num", "title", "status", "path_ids", "path_titles", "path"}]}
 #   2) 1차 단층 YAML (시험용) : NAME · QUESTION · NODES[{ID, TITLE, DESCRIPTION}] — 모두 최상위 노드
+#      [bong][2026-12-18] MD-021 : 사용자 정의 탐지기 파일(config/taxonomies/custom.yaml)도 이 형식 + DEFAULT_GRADE · KEYWORDS
+#      (두 칸은 없어도 됨 — 예전 파일은 그대로 읽힘)
 #
 # 폐지 노드 처리 (plan 결정 6, 2026-12-16 MpowerClassify 확인) :
 #   => MpowerClassify 는 노드 '자기' status 만 본다 (axes.py TaxonomyNode.active, doc_rules.py T6).
@@ -20,8 +22,12 @@
 # taxonomy, error = load_taxonomy(path="tests/samples/taxonomy/doc_classification_export.itsec.json", name="itsec")
 # taxonomy.choices_under(None)        # 최상위 보기 노드 목록 (사용 중, 순서대로)
 # taxonomy.path_text("DC_002_001")    # '제품/기술 > 매뉴얼'
+# [bong][2026-12-18] MD-021 : 운영 분류체계를 건드리지 않고 초안 노드를 더한 '시험용' 분류체계
+# draft = TaxonomyNode(dc_id="det_001", parent=None, order=99, title="무기체계 시험평가 보고서", active=True)
+# test_taxonomy = with_extra_nodes(taxonomy=taxonomy, nodes=[draft])
 #----------------------------------------------------------------------
 
+import copy
 import json
 import os
 from typing import Dict, List, Optional, Tuple
@@ -33,6 +39,7 @@ import yaml  # pip install PyYAML
 PATH_SEPARATOR = " > "         # 경로 구분자 (제목에 '/' 가 들어갈 수 있어 '>' 만 씀)
 DEFAULT_MAX_CHOICES = 10       # 한 단계 보기 최대 수 (보기 글자 A~J, 최상위는 NONE 포함)
 NONE_CHOICE_COUNT = 1          # 최상위에 더하는 '해당 없음' 보기 수
+VALID_GRADES = ["C", "S", "O"] # [bong][2026-12-18] MD-021 : 단층 YAML DEFAULT_GRADE 로 받을 수 있는 등급
 
 
 #######################################################################################################
@@ -57,11 +64,15 @@ class TaxonomyNode:
         self.children:List[str] = []  # 자식 dc_id (순서대로, 로더가 채움)
         self.description = ""         # 보기 글에 쓸 설명 (taxonomy_describe 가 채움)
         self.description_source = ""  # 'auto' | 'custom'
+        # [bong][2026-12-18] MD-021 사용자 정의 탐지기 노드의 확장 칸 (단층 YAML 의 DEFAULT_GRADE · KEYWORDS, 없으면 None · [])
+        self.default_grade:Optional[str] = None   # 'C' | 'S' | 'O' — 탐지되면 이 등급으로 올릴 수 있음 (DETECTORS.APPLY_GRADE)
+        self.keywords:List[str] = []              # 등록 때 받은 키워드 (설명에 이미 녹아 있음, 표시용)
 
     def to_dict(self) -> dict:
         return {"dc_id": self.dc_id, "parent": self.parent, "order": self.order, "title": self.title,
                 "active": self.active, "children": list(self.children), "description": self.description,
-                "description_source": self.description_source}
+                "description_source": self.description_source,
+                "default_grade": self.default_grade, "keywords": list(self.keywords)}   # [bong][2026-12-18] MD-021
 
 
 #######################################################################################################
@@ -316,6 +327,23 @@ def load_yaml(path:str, name:str="", max_choices:int=DEFAULT_MAX_CHOICES) -> Tup
         if description:
             node.description = description
             node.description_source = "custom"
+
+        #==============================================================
+        # [bong][2026-12-18] MD-021 확장 칸 : DEFAULT_GRADE · KEYWORDS (없으면 무시 — 예전 파일과 같은 결과)
+        #==============================================================
+        default_grade = str(raw_node.get("DEFAULT_GRADE") or "").strip().upper()
+        if default_grade:
+            if default_grade not in VALID_GRADES:
+                return None, f"{node_id} 의 DEFAULT_GRADE 가 C · S · O 가 아닙니다: {default_grade}"
+            node.default_grade = default_grade
+        raw_keywords = raw_node.get("KEYWORDS") or []
+        if isinstance(raw_keywords, str):   # 'a, b' 처럼 글 하나로 적은 경우도 받아 줌
+            raw_keywords = raw_keywords.split(",")
+        for keyword in raw_keywords:
+            keyword_text = str(keyword).strip()
+            if keyword_text:
+                node.keywords.append(keyword_text)
+
         nodes[node_id] = node
 
     taxonomy_name = name or str(data.get("NAME") or os.path.splitext(os.path.basename(path))[0])
@@ -336,3 +364,61 @@ def load_taxonomy(path:str, name:str, max_choices:int=DEFAULT_MAX_CHOICES) -> Tu
     if extension in [".yaml", ".yml"]:
         return load_yaml(path=path, name=name, max_choices=max_choices)
     return None, f"모르는 분류체계 형식입니다 (.json · .yaml): {path}"
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-021 : 기존 분류체계에 노드를 더한 '새' 분류체계를 만든다. (탐지기 사전 시험용)
+#   => 원래 분류체계(운영 중인 객체)는 바꾸지 않는다. 노드를 모두 복사해 새 Taxonomy 를 만든다.
+#      (Taxonomy 를 만들면 _link_children 이 노드의 children 을 다시 채우므로, 복사하지 않으면 운영 노드가 바뀜)
+#   => 같은 ID 가 이미 있으면 더하는 노드로 바꿔 끼운다 (이미 승인된 탐지기를 다시 시험할 때)
+# -in : taxonomy:Taxonomy|None = 운영 분류체계 (None 이면 더하는 노드만으로 만듦)
+# -in : nodes:list = [TaxonomyNode, …] 더할 최상위 노드 (parent=None)
+# -option : name:str = 새 분류체계 이름 (default='' → 원래 이름, 원래도 없으면 'custom')
+# -out: new_taxonomy:Taxonomy
+#------------------------------------------------------------------
+def with_extra_nodes(taxonomy:Optional[Taxonomy], nodes:List[TaxonomyNode], name:str="") -> Taxonomy:
+    assert nodes, f'nodes is empty'
+
+    # 1) 더할 노드 ID 목록 (원래 노드 중 같은 ID 는 빼고 새 노드로 바꿔 끼움)
+    extra_ids:list = []
+    for extra_node in nodes:
+        assert extra_node.parent is None, f'extra node must be top level: {extra_node.dc_id}'
+        extra_ids.append(extra_node.dc_id)
+
+    # 2) 원래 노드 복사 (얕은 복사 + 목록 칸은 새 목록 — children 은 새 Taxonomy 가 다시 채움)
+    copied_nodes:Dict[str, TaxonomyNode] = {}
+    last_order:int = 0
+    question:str = ""
+    source:str = "yaml"
+    taxonomy_name:str = name
+    if taxonomy is not None:
+        question = taxonomy.question
+        source = taxonomy.source
+        if not taxonomy_name:
+            taxonomy_name = taxonomy.name
+        for dc_id, original_node in taxonomy.nodes.items():
+            if dc_id in extra_ids:
+                continue   # 새 노드로 바꿔 끼움
+            copied_node = copy.copy(original_node)
+            copied_node.children = []
+            copied_node.keywords = list(original_node.keywords)
+            copied_nodes[dc_id] = copied_node
+            if original_node.order > last_order:
+                last_order = original_node.order
+    if not taxonomy_name:
+        taxonomy_name = "custom"
+
+    # 3) 새 노드는 원래 노드 뒤 순서로 (보기 순서 : 운영 노드 → 초안 노드)
+    for extra_node in nodes:
+        copied_node = copy.copy(extra_node)
+        copied_node.children = []
+        copied_node.keywords = list(extra_node.keywords)
+        last_order += 1
+        copied_node.order = last_order
+        copied_nodes[copied_node.dc_id] = copied_node
+
+    new_taxonomy = Taxonomy(name=taxonomy_name, source=source, nodes=copied_nodes, question=question)
+    # 설명 수 (GET /taxonomies/{name} 표시용, 원래 값이 있으면 그대로)
+    if taxonomy is not None and hasattr(taxonomy, "description_counts"):
+        new_taxonomy.description_counts = dict(taxonomy.description_counts)
+    return new_taxonomy

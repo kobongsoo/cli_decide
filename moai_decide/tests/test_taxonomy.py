@@ -18,6 +18,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
 
 from src.policy.taxonomy_loader import load_taxonomy, load_export_json, load_yaml              # noqa: E402
+from src.policy.taxonomy_loader import TaxonomyNode, with_extra_nodes                          # noqa: E402  [bong][2026-12-18] MD-021
 from src.policy.taxonomy_describe import (aliases_for, describe_nodes, load_synonyms,          # noqa: E402
                                           prepare_taxonomy)
 from src.classifier.taxonomy_classifier import TaxonomyClassifier, NONE_ID                     # noqa: E402
@@ -329,6 +330,79 @@ class RobustTest(unittest.TestCase):
             result = classifier.classify(text="문서")
             self.assertEqual(result["status"], "success", path)
             self.assertEqual(taxonomy.choices_under(result["dc_id"]), [], path)   # 잎에 닿음
+
+
+#######################################################################################################
+# [bong][2026-12-18] MD-021 T003 : 단층 YAML 확장 칸(DEFAULT_GRADE · KEYWORDS) · 메모리 노드 추가 (탐지기 사전 시험용)
+#######################################################################################################
+class LoaderExtensionTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def write_yaml(self, text:str) -> str:
+        path = os.path.join(self.temp_dir, "custom.yaml")
+        with open(path, "w", encoding="utf-8") as yaml_file:
+            yaml_file.write(text)
+        return path
+
+    def test_extension_fields_read(self):
+        path = self.write_yaml("NAME: custom\nNODES:\n"
+                               "  - {ID: det_001, TITLE: 시험평가 보고서, DESCRIPTION: 시험평가 결과, DEFAULT_GRADE: s, KEYWORDS: [시험평가, 운용시험]}\n"
+                               "  - {ID: det_002, TITLE: 회의록, KEYWORDS: '회의, 안건'}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertEqual(error, "")
+        self.assertEqual(taxonomy.nodes["det_001"].default_grade, "S")          # 소문자도 받아 대문자로
+        self.assertEqual(taxonomy.nodes["det_001"].keywords, ["시험평가", "운용시험"])
+        self.assertEqual(taxonomy.nodes["det_002"].keywords, ["회의", "안건"])  # 글 하나로 적은 키워드
+        self.assertIsNone(taxonomy.nodes["det_002"].default_grade)
+        self.assertEqual(taxonomy.nodes["det_001"].to_dict()["default_grade"], "S")
+
+    def test_old_yaml_unchanged(self):
+        # 확장 칸이 없는 예전 파일은 예전과 똑같이 읽힘 (설명 출처 custom, 등급 없음)
+        path = self.write_yaml("NAME: 부서\nNODES:\n  - {ID: HR, TITLE: 인사, DESCRIPTION: 채용}\n  - {ID: FIN, TITLE: 재무}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertEqual(error, "")
+        self.assertEqual(taxonomy.choices_under(None), ["HR", "FIN"])
+        self.assertEqual(taxonomy.nodes["HR"].description_source, "custom")
+        self.assertIsNone(taxonomy.nodes["FIN"].default_grade)
+        self.assertEqual(taxonomy.nodes["FIN"].keywords, [])
+
+    def test_bad_default_grade_rejected(self):
+        path = self.write_yaml("NODES:\n  - {ID: det_001, TITLE: 가, DEFAULT_GRADE: X}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertIsNone(taxonomy)
+        self.assertIn("DEFAULT_GRADE", error)
+
+    def test_with_extra_nodes_keeps_original(self):
+        path = self.write_yaml("NAME: custom\nQUESTION: 어떤 유형?\nNODES:\n  - {ID: det_001, TITLE: 가}\n  - {ID: det_002, TITLE: 나}\n")
+        original, _ = load_yaml(path=path)
+        draft = TaxonomyNode(dc_id="det_003", parent=None, order=0, title="다", active=True)
+        draft.description = "초안 설명"
+        extended = with_extra_nodes(taxonomy=original, nodes=[draft])
+        self.assertEqual(extended.choices_under(None), ["det_001", "det_002", "det_003"])   # 초안은 맨 뒤
+        self.assertEqual(extended.question, "어떤 유형?")
+        self.assertEqual(extended.nodes["det_003"].description, "초안 설명")
+        # 원래 분류체계 · 노드 객체는 그대로
+        self.assertEqual(original.choices_under(None), ["det_001", "det_002"])
+        self.assertNotIn("det_003", original.nodes)
+        self.assertIsNot(extended.nodes["det_001"], original.nodes["det_001"])
+
+    def test_with_extra_nodes_replaces_same_id_and_none_base(self):
+        path = self.write_yaml("NODES:\n  - {ID: det_001, TITLE: 옛 이름}\n  - {ID: det_002, TITLE: 나}\n")
+        original, _ = load_yaml(path=path, name="custom")
+        renamed = TaxonomyNode(dc_id="det_001", parent=None, order=0, title="새 이름", active=True)
+        extended = with_extra_nodes(taxonomy=original, nodes=[renamed])
+        self.assertEqual(extended.choices_under(None), ["det_002", "det_001"])
+        self.assertEqual(extended.nodes["det_001"].title, "새 이름")
+        self.assertEqual(original.nodes["det_001"].title, "옛 이름")
+        # 운영 분류체계가 없으면 더하는 노드만으로
+        alone = with_extra_nodes(taxonomy=None, nodes=[renamed], name="custom")
+        self.assertEqual(alone.name, "custom")
+        self.assertEqual(alone.choices_under(None), ["det_001"])
 
 
 #######################################################################################################

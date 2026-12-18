@@ -24,11 +24,13 @@
 #   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 : ClassifyOptions.system_id · repository, ClassifyResponse 태그,
 #                      N2sfSystemSummary · N2sfSummaryResponse · N2sfAggregate · N2sfReportResponse
 #   [bong][2026-12-17] MD-017 음성 단독 판정 : SourceType.AUDIO, ProcessingInfo.audio, ClassifyOptions.max_audio_sec 기본 None
+#   [bong][2026-12-18] MD-021 사용자 정의 탐지기 : DetectorCreate · DetectorItem · DetectorTestRequest · DetectorTestResponse ·
+#                      DetectorActionResponse
 #----------------------------------------------------------------------
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import List, Optional   # [bong][2026-12-18] MD-021 : List (탐지기 스키마)
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -180,7 +182,7 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-16] MD-004 택소노미 판정 결과 (options.taxonomy 가 있을 때만)
     taxonomy_result:Optional[dict] = Field(default=None, description="{taxonomy, dc_id, path, path_text, prob, levels, second, stopped_at_level, unassigned, rationale, …}")
     # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade = max(업무 기본등급, 내용 판정), code · probs 는 내용 판정 그대로)
-    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual")
+    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향)")
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
@@ -244,6 +246,8 @@ class ModelInfo(BaseModel):
     # [bong][2026-12-09] LLM 점검 결과 (어댑터가 붙었는지) — 'ok' | 'failed' | 'unchecked' | 'disabled', 그 외 역할은 ""
     check:str = Field(default="", description="점검 상태 (LLM 만: ok/failed/unchecked/disabled)")
     check_message:str = Field(default="", description="점검 결과 설명")
+    # [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 ('mlx' | 'vllm'), 그 외 역할은 ""
+    backend:str = Field(default="", description="추론 백엔드 (LLM 만: mlx/vllm)")
 
 
 class ModelsResponse(BaseModel):
@@ -694,3 +698,70 @@ class TagAssignmentListResponse(BaseModel):
     """GET /reports/tags — 태그 일괄 지정 기록 (최근 순)"""
     batches:list = Field(description="[{batch_id, criteria, system_id, repository, overwrite, actor, matched, updated, created_at, "
                                      "undone_at, undone_by, undone_count}]")
+
+
+#######################################################################################################
+# [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기 셀프서비스 (1단계 — API)
+#   흐름 : POST /detectors (초안) → POST /detectors/{id}/test (사전 시험) → POST /detectors/{id}/approve (승인)
+#######################################################################################################
+
+class DetectorCreate(BaseModel):
+    """POST /detectors 요청 본문 — 탐지기 초안 만들기"""
+    name:str = Field(description="탐지기(문서유형) 이름, 겹치면 409. 예 '무기체계 시험평가 보고서'")
+    description:str = Field(default="", description="설명 (비면 기존 설명 자동 생성 + 키워드로 채움)")
+    keywords:List[str] = Field(default_factory=list, description="키워드 목록 (설명 끝에 '(키워드: …)' 로 붙음). 예 ['시험평가', '운용시험']")
+    sample_path:str = Field(description="예시(양성) 문서 경로 — SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함")
+    default_grade:Optional[str] = Field(default=None, description="탐지되면 쓸 기본 등급 C · S · O (null 이면 표시만). DETECTORS.APPLY_GRADE 가 켜져야 최종 등급에 반영(상향만)")
+
+
+class DetectorItem(BaseModel):
+    """탐지기 한 개 (GET /detectors · POST /detectors 응답)"""
+    id:str = Field(description="탐지기 id (det_001 …) — custom 분류체계의 노드 ID 이자 taxonomy_result.dc_id")
+    name:str = Field(description="이름 (custom 분류체계의 노드 TITLE)")
+    status:str = Field(description="draft(초안) | active(승인 · 판정에 쓰임) | disabled(끔)")
+    description:str = Field(default="", description="설명 (입력 설명 또는 자동 생성 설명 + 키워드)")
+    description_final:str = Field(default="", description="보기 글에 실제로 쓰는 설명 (description 과 같음, spec 응답 이름)")
+    description_source:str = Field(default="", description="custom(입력) | auto(자동 생성) — 등록(POST) 응답에만 채움, 목록 · 조회는 이력 create 의 note 에 남음")
+    keywords:List[str] = Field(default_factory=list, description="키워드")
+    sample_path:str = Field(default="", description="예시 문서 경로")
+    sample_sha256:Optional[str] = Field(default=None, description="예시 문서 sha256 (등록 때)")
+    default_grade:Optional[str] = Field(default=None, description="기본 등급 C · S · O (null 이면 표시만)")
+    created_at:Optional[str] = None
+    approved_at:Optional[str] = None
+    updated_at:Optional[str] = None
+    last_test:Optional[dict] = Field(default=None, description="마지막 사전 시험 결과 (DetectorTestResponse 와 같은 모양)")
+    history:Optional[list] = Field(default=None, description="이력 [{action, at, actor, file_sha_before, file_sha_after, policy_version, note}] (GET /detectors/{id} 만)")
+
+
+class DetectorTestRequest(BaseModel):
+    """POST /detectors/{id}/test 요청 본문"""
+    negative_paths:List[str] = Field(default_factory=list, description="이 탐지기에 걸리면 안 되는 문서 경로 (2건 이상 권장)")
+    extra_positive_paths:List[str] = Field(default_factory=list, description="예시 문서 말고 더 시험할 양성 문서 경로")
+
+
+class DetectorTestResponse(BaseModel):
+    """POST /detectors/{id}/test 응답 — 운영 분류체계는 바꾸지 않은 채(임시 분류체계) 판정한 결과"""
+    detector_id:str
+    positive:Optional[dict] = Field(default=None, description="예시 문서 {path, prob, rank, chosen, elapsed_sec} (rank 1 = 1위)")
+    positives:list = Field(default_factory=list, description="예시 + 추가 양성 문서 전부 [{path, prob, rank, chosen, elapsed_sec, error?}]")
+    negatives:list = Field(default_factory=list, description="음성 문서 [{path, prob, rank, chosen, hit, elapsed_sec, error?}]")
+    confused_with:list = Field(default_factory=list, description="예시 문서에서 이 탐지기 다음으로 높은 노드 top-3 [{id, title, prob, within_margin}]")
+    warnings:List[str] = Field(default_factory=list, description="LOW_POSITIVE | NEGATIVE_HIT | CONFUSED | OVER_LIMIT")
+    messages:List[str] = Field(default_factory=list, description="경고마다 한국어 안내 (예 '설명 · 키워드를 보강하세요')")
+    choices:list = Field(default_factory=list, description="시험한 보기 노드 id (운영 탐지기 + 이 탐지기, '해당 없음' 제외)")
+    policy_version:Optional[str] = Field(default=None, description="시험 때 정책 묶음 지문 (운영 분류체계는 바뀌지 않음)")
+    vlm_calls:int = Field(default=0, description="이번 시험에서 부른 VLM 횟수")
+    elapsed_sec:float = Field(default=0.0, description="시험 전체 시간 (초, SC-002 측정)")
+    tested_at:Optional[str] = None
+
+
+class DetectorActionResponse(BaseModel):
+    """POST /detectors/{id}/approve · disable 응답"""
+    id:str
+    status:str = Field(description="바뀐 뒤 상태 active | disabled")
+    policy_version:Optional[str] = Field(default=None, description="바뀐 뒤 정책 묶음 지문 (파일을 바꿨으면 이전과 다름)")
+    previous_policy_version:Optional[str] = Field(default=None, description="바뀌기 전 정책 묶음 지문")
+    taxonomy:Optional[str] = Field(default=None, description="반영된 분류체계 이름 (DETECTORS.TAXONOMY_NAME, 기본 custom)")
+    active_count:int = Field(default=0, description="승인된(active) 탐지기 수")
+    file_sha256:Optional[str] = Field(default=None, description="쓴 뒤 custom 분류체계 파일 지문 ('' 이면 파일 없음 — 탐지기 0개)")
+    warnings:List[str] = Field(default_factory=list, description="승인 때 남아 있던 시험 경고 (force=true 로 승인했을 때)")

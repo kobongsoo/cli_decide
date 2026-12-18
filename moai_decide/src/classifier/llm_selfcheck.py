@@ -61,6 +61,29 @@ STATUS_OK = "ok"                 # 통과
 STATUS_FAILED = "failed"         # 실패 (어댑터 안 붙음 의심)
 STATUS_DISABLED = "disabled"     # 설정으로 끔
 
+# [bong][2026-12-18] MD-019 : 분류기가 '백엔드 시작 점검 실패'(모델 이름 · 라벨 토큰 번호)로 판정을 막았을 때의 에러코드
+#   => llm_classifier.ERROR_BACKEND_CHECK 와 같은 값. 서버 꺼짐(미확인)이 아니라 설정 오류이므로 '실패' 로 본다.
+#   => (순환 import 를 피하려고 숫자를 여기 따로 적음)
+ERROR_BACKEND_CHECK = 5005
+
+# [bong][2026-12-18] MD-019 : 점검 실패 때 백엔드별로 확인할 것
+ADAPTER_HINT_BY_BACKEND = {
+    "mlx": "8082 를 mlx_vlm.server --adapter-path 로 띄웠는지 확인하세요.",
+    "vllm": "vllm serve --enable-lora --lora-modules <이름>=<PEFT 폴더> 로 띄웠는지, MODELS.LLM_MODEL 이 그 <이름> 인지 확인하세요.",
+}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-18] MD-019 분류기의 백엔드 이름 ('mlx' | 'vllm'). 예전 분류기 · 가짜 분류기는 'mlx'
+# -in : classifier = LlmClassifier 또는 classify() 를 가진 가짜 객체
+# -out: backend:str
+#------------------------------------------------------------------
+def classifier_backend(classifier) -> str:
+    backend = str(getattr(classifier, "backend", "") or "")
+    if not backend:
+        backend = "mlx"
+    return backend
+
 
 #######################################################################################################
 # LLM 분류 서버 점검기
@@ -107,6 +130,15 @@ class LlmSelfCheck:
             expected_grade = probe["expect"]
             result, error = classifier.classify(probe["text"])
 
+            # [bong][2026-12-18] MD-019 : 백엔드 시작 점검 실패 → 설정 오류이므로 '실패' (BLOCK_ON_FAIL 이면 판정 막음)
+            if error == ERROR_BACKEND_CHECK:
+                backend = classifier_backend(classifier)
+                backend_message = str(getattr(classifier, "backend_message", "") or "")
+                self.status = STATUS_FAILED
+                self.message = f"점검 실패 [{backend}] — 백엔드 시작 점검 실패: {backend_message}"
+                print(f"[error]LlmSelfCheck.run=>{self.message}")
+                return self.status, self.message
+
             # 1) 서버 요청 실패 → 판단 불가 (꺼져 있을 수 있음)
             if error != 0:
                 self.status = STATUS_UNCHECKED
@@ -126,17 +158,24 @@ class LlmSelfCheck:
 
         # 3) 결과 정리
         summary = ", ".join(summary_parts)
+        # [bong][2026-12-18] MD-019 : 메시지에 백엔드 이름 · 백엔드별 확인 방법 (T011)
+        #   => mlx 는 예전 문장을 그대로 두고 앞에 '[mlx]' 만 붙이지 않는다 (기존 운영 로그 · 시험 문구 유지)
+        backend = classifier_backend(classifier)
+        adapter_hint = ADAPTER_HINT_BY_BACKEND.get(backend, ADAPTER_HINT_BY_BACKEND["mlx"])
+        backend_tag = ""
+        if backend != "mlx":
+            backend_tag = f" [{backend}]"
         if failed_parts:
             self.status = STATUS_FAILED
-            self.message = (f"점검 실패 ({summary}) — C/S/O LoRA 어댑터가 붙지 않은 것으로 보입니다. "
-                            f"8082 를 mlx_vlm.server --adapter-path 로 띄웠는지 확인하세요. 상세: {'; '.join(failed_parts)}")
+            self.message = (f"점검 실패{backend_tag} ({summary}) — C/S/O LoRA 어댑터가 붙지 않은 것으로 보입니다. "
+                            f"{adapter_hint} 상세: {'; '.join(failed_parts)}")
             print("=" * 80)
             print(f"[error]LlmSelfCheck.run=>{self.message}")
             print("=" * 80)
         else:
             self.status = STATUS_OK
-            self.message = f"점검 통과 ({summary})"
-            print(f"*LLM 점검 통과: {summary}")
+            self.message = f"점검 통과{backend_tag} ({summary})"   # [bong][2026-12-18] MD-019 : vllm 이면 '[vllm]' 표시
+            print(f"*LLM 점검 통과{backend_tag}: {summary}")   # [bong][2026-12-18] MD-019 : vllm 이면 '[vllm]' 표시
 
         return self.status, self.message
 

@@ -176,6 +176,35 @@ class PolicyRegistry:
                     self.components.pop(name, None)
 
     #------------------------------------------------------------------
+    # [bong][2026-12-18] MD-021 : 이름이 prefixes 중 하나로 시작하는 구성 요소를 복사해 둔다 (다시 읽기 실패 때 되돌리기용)
+    # -in : prefixes:list = ['taxonomy:', 'synonyms']
+    # -out: saved:dict = {이름: 구성 요소 dict 복사본}
+    #------------------------------------------------------------------
+    def save_prefixes(self, prefixes:List[str]) -> dict:
+        saved:dict = {}
+        with self.lock:
+            for name, component in self.components.items():
+                for prefix in prefixes:
+                    if name.startswith(prefix):
+                        saved[name] = dict(component)
+                        break
+        return saved
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-18] MD-021 : save_prefixes 로 복사해 둔 상태로 되돌린다
+    #   => 같은 prefixes 로 시작하는 지금 구성 요소를 모두 지우고 복사본을 다시 넣음 (loaded_at 은 바꾸지 않음)
+    #------------------------------------------------------------------
+    def restore_prefixes(self, prefixes:List[str], saved:dict):
+        with self.lock:
+            for name in list(self.components):
+                for prefix in prefixes:
+                    if name.startswith(prefix):
+                        self.components.pop(name, None)
+                        break
+            for name, component in saved.items():
+                self.components[name] = dict(component)
+
+    #------------------------------------------------------------------
     # 지금 등록된 구성 요소 지문 {이름: 지문}
     #------------------------------------------------------------------
     def fingerprints(self) -> dict:
@@ -219,6 +248,7 @@ class PolicyRegistry:
 #   => 같은 이름으로 다시 학습해도 지문으로 구분된다.
 # -in : adapter_path:str = '/…/qwen35-4b-mc-lora' (폴더 또는 .safetensors 파일)
 # -out: label:str ('' 이면 어댑터 없음 · 못 읽음)
+# [bong][2026-12-18] MD-019 : PEFT 폴더(vLLM 용, adapter_model.safetensors)도 지문을 만든다 (MLX 파일이 있으면 그것 먼저 — 예전과 같음)
 #------------------------------------------------------------------
 def lora_label(adapter_path:str) -> str:
     if not adapter_path:
@@ -226,6 +256,10 @@ def lora_label(adapter_path:str) -> str:
     adapter_path = adapter_path.rstrip("/")
     if os.path.isdir(adapter_path):
         weights_path = os.path.join(adapter_path, "adapters.safetensors")
+        # [bong][2026-12-18] MD-019 : MLX 어댑터 파일이 없고 PEFT 파일이 있으면 그 파일로 지문
+        peft_weights_path = os.path.join(adapter_path, "adapter_model.safetensors")
+        if not os.path.exists(weights_path) and os.path.exists(peft_weights_path):
+            weights_path = peft_weights_path
         adapter_name = os.path.basename(adapter_path)
     else:
         weights_path = adapter_path
@@ -281,9 +315,10 @@ def finish_call_trace() -> list:
 # -in : calls:list = finish_call_trace() 결과
 # -in : llm_base_url · vlm_base_url:str = settings MODELS 의 서버 주소
 # -in : lora:str = lora_label() 결과 ('' 이면 어댑터 없음)
-# -out: models:dict = {'llm': 'Qwen3.5-4B-MLX-4bit', 'lora': 'qwen35-4b-mc-lora@3f9a21c0b4de', 'vlm': '…'} (부른 것만)
+# -option : llm_backend:str = [bong][2026-12-18] MD-019 텍스트 LLM 백엔드 'mlx' | 'vllm' (LLM 을 불렀을 때만 남김, ''=안 남김)
+# -out: models:dict = {'llm': 'Qwen3.5-4B-MLX-4bit', 'lora': '…', 'llm_backend': 'vllm', 'vlm': '…'} (부른 것만, mlx 기본은 llm_backend 를 안 넘겨 기록 안 함)
 #------------------------------------------------------------------
-def models_from_calls(calls:list, llm_base_url:str, vlm_base_url:str, lora:str = "") -> dict:
+def models_from_calls(calls:list, llm_base_url:str, vlm_base_url:str, lora:str = "", llm_backend:str = "") -> dict:
     models:dict = {}
     llm_prefix = (llm_base_url or "").rstrip("/")
     vlm_prefix = (vlm_base_url or "").rstrip("/")
@@ -294,6 +329,8 @@ def models_from_calls(calls:list, llm_base_url:str, vlm_base_url:str, lora:str =
             models["llm"] = short_model_name(model) or "auto"
             if lora:
                 models["lora"] = lora
+            if llm_backend:
+                models["llm_backend"] = llm_backend   # [bong][2026-12-18] MD-019 (FR-004)
         elif is_vlm_call:
             models["vlm"] = short_model_name(model) or "auto"
     return models
