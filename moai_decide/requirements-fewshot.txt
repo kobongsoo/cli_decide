@@ -1,0 +1,23 @@
+#----------------------------------------------------------------------
+# MD-022 이미지 유형 few-shot 예시용 선택 패키지 (기능을 켤 때만 설치)
+# - 설치 (맥 arm64)  : pip install -r requirements-fewshot.txt
+# - 설치 (리눅스)    : 같은 명령 — 아래 --extra-index-url 로 CPU 전용 torch 휠(+cpu)을 받는다
+#                      => CUDA 휠은 NVIDIA 라이브러리(수 GB) · 별도 약관이 따라오므로 쓰지 않는다 (research.md 7절)
+# - 오프라인 반입    : 인터넷 PC 에서 pip download -r requirements-fewshot.txt -d wheels/ (대상 OS · 파이썬 3.12 에 맞춰)
+#                      → 반입 후 pip install --no-index --find-links wheels/ -r requirements-fewshot.txt
+# - 출처 : cli_decide/specs/MD-022-image-fewshot-examples/research.md (4절 반입 · 9절 라이선스)
+#   torch BSD-3 · transformers Apache-2.0 · safetensors Apache-2.0 · tokenizers Apache-2.0 (transformers 가 같이 설치)
+#----------------------------------------------------------------------
+# 주의 :
+#   => FEWSHOT.ENABLED=false(기본)면 서버는 이 패키지들을 import 하지 않는다 (설치 안 해도 됨)
+#   => 판은 잠정 고정 — 실제 반입 휠로 T002a(모델 반입) 때 확정하고 이 파일을 갱신한다 (GPU 사용 가능해지면 실행)
+#   => SigLIP2 고정 해상도 판(patch16-224) · DINOv2 를 읽으려면 transformers 4.49 이상
+#   => numpy 는 transformers 이미지 전처리가 의존성으로 함께 설치한다
+#----------------------------------------------------------------------
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+torch==2.7.1 ; sys_platform == "darwin"         # 맥 : MPS 포함 기본 휠
+torch==2.7.1+cpu ; sys_platform == "linux"      # 리눅스 : CPU 전용 휠 (CUDA 미포함)
+transformers==4.53.2                            # AutoImageProcessor · AutoModel 로 로컬 폴더에서만 적재 (local_files_only)
+safetensors==0.5.3                              # model.safetensors 읽기 (pickle .bin 은 쓰지 않음)

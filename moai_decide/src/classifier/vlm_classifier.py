@@ -237,17 +237,20 @@ class VlmClassifier:
             "confidence": common["confidence"],
         }
 
-    def classify_image(self, image_b64: str, mime_type: str) -> Dict:
+    def classify_image(self, image_b64: str, mime_type: str, extra_image_rules: Optional[List[str]] = None) -> Dict:
         """
         이미지를 전체 파이프라인으로 분류한다.
         [bong][2026-12-08] 변경: IMAGE_RULES를 사용해 VLM이 직접 A/B/C 판정
-        
+
         1) VLM으로 이미지 분석 (설명 + 텍스트 추출) — rationale용
         2) [NEW] VLM으로 IMAGE_RULES 기반 직접 분류 — 최종 등급
         3) 개인정보 감지 시 등급 상향
-        
+
         -in : image_b64:str = base64 인코딩된 이미지
         -in : mime_type:str = 이미지 MIME 타입
+        -option : extra_image_rules:list = [bong][2026-12-18] MD-022 IMAGE_RULES 끝에 덧붙일 규칙 (default=None → 예전과 같음)
+                  => 예) ["이 사진은 기관이 등록한 예시 유형 '레이더장비'(기관 기본 등급 S)와 매우 비슷하다. …"]
+                  => 판정 방식(첫 토큰 A/B/C 확률)은 그대로, 규칙 목록 끝에 한 줄만 늘어남 (cso_policy.yaml 원문은 안 바뀜)
         -out: result:dict = 분류 결과
         """
         result = {
@@ -268,8 +271,17 @@ class VlmClassifier:
 
         # 2) [NEW] IMAGE_RULES 기반 직접 VLM 분류 (최종 등급)
         try:
-            direct_result = self.classify_image_with_rules(image_b64, mime_type)
-            
+            #==============================================================
+            # [bong][2026-12-18] MD-022 : few-shot 힌트가 있으면 IMAGE_RULES 뒤에 붙여 규칙 목록을 바꿔 넘김
+            #   => 힌트가 없으면 rules_override 를 주지 않아 예전 호출과 완전히 같다 (기능 끔 = 기존과 동일)
+            #==============================================================
+            if extra_image_rules:
+                base_image_rules = list(getattr(self.policy, 'image_rules', []) or [])   # 원본 목록은 건드리지 않게 복사
+                rules_with_hint = base_image_rules + list(extra_image_rules)
+                direct_result = self.classify_image_with_rules(image_b64, mime_type, rules_override=rules_with_hint)
+            else:
+                direct_result = self.classify_image_with_rules(image_b64, mime_type)
+
             if direct_result["status"] == "success":
                 result["classification"] = {
                     "grade": direct_result["label"],

@@ -195,6 +195,27 @@ AGENCY_CRITERIA:
   MAX_CHOICES: 10            # '해당 없음' 포함 보기 상한 → 호당 세부항목 9개까지 (넘는 호는 매칭 건너뜀)
   CSO_MAX_CHARS: 800         # INJECT_CSO 요약 최대 글자 수 (넘으면 예시 빼고 → 그래도 넘으면 앞에서 자름)
 
+#----------------------------------------------------------------------
+# [bong][2026-12-18] MD-022 고객 이미지 유형 few-shot 예시 (1단계 — 사진 판정만, src/classifier/image_fewshot.py)
+#   => DIR/<유형>/positive · negative · meta.yaml 예시 사진을 이미지 임베딩 모델로 벡터화(캐시)해 두고,
+#      새 사진이 한 유형과 충분히 비슷하면 VLM 판정 규칙(IMAGE_RULES) 끝에 힌트 한 줄을 붙인다 (판정 방식은 그대로)
+#   => 기본 끔. 켜려면 requirements-fewshot.txt 설치 + 가중치 반입(models/, SHA256SUMS) + 문턱 정하기 → 서버 재시작
+#   => 가중치가 없거나 sha256 이 맞지 않으면 시작 로그 오류 + 기능 자동 끔 (판정은 계속)
+#   => 예시 사진을 바꿨으면 POST /policy/reload (정책 버전 구성 요소 image_examples 지문이 바뀜)
+#----------------------------------------------------------------------
+FEWSHOT:
+  ENABLED: false                      # true 면 서버 시작 때 모델 · 예시를 읽고 사진 판정에 유사 유형 힌트를 넣음
+  DIR: "config/image_examples"        # 예시 폴더 (상대 경로는 moai_decide 기준) — 폴더 규칙은 그 안 README.md
+  MODEL: "dinov2"                     # dinov2 (DINOv2-B/14, 기본) | siglip2 (SigLIP2-B/16 영상부, A/B 후보) | thumb8 (시험 전용 가짜)
+  MODEL_PATH: "models/dinov2-base"    # 반입한 가중치 폴더 (config.json · preprocessor_config.json · model.safetensors · SHA256SUMS · LICENSE)
+  DEVICE: "auto"                      # auto (맥 MPS → 없으면 CPU) | mps | cpu — 리눅스는 CPU 휠이라 늘 CPU
+  CACHE_PATH: "data/image_examples_cache.json"   # 예시 임베딩 캐시 (벡터만, 모델 · 파일 sha256 이 같으면 재사용)
+  TOP_K: 3                            # 양성 예시 유사도 상위 몇 개를 평균할지
+  SIM_THRESHOLD: 0.0                  # 이 유사도 이상일 때만 힌트 — 아직 미정(T015 실모델 시험 후). 모델별로 {dinov2: 0.6, siglip2: 0.7} 처럼도 씀
+  NEG_MARGIN: 0.0                     # 양성 유사도 − 음성 최대 유사도가 이 이상일 때만 힌트 — 아직 미정(T015)
+  MIN_POSITIVE: 20                    # 유형당 권장 양성 장수 (모자라면 경고만)
+  RAISE_GRADE: false                  # true 면 유형 기본 등급으로 최종 등급 상향(상향만, review_reason fewshot_raise). false = 힌트만
+
 CAD:
   WORKER_PYTHON: ".venv_cad/bin/python"      # CAD 워커 파이썬 (서버 루트 기준 상대 경로)
   WORKER_SCRIPT: "src/cad/cad_worker.py"     # 워커 스크립트 (서버 루트 기준 상대 경로)
@@ -292,6 +313,7 @@ TRIAGE:
   DOWNGRADE_NEEDS_APPROVAL: true      # true 면 하향 변경은 승인자 /approve 뒤에 반영 (상향은 바로)
   REVIEW_INFERRED_RAISE: true          # [bong][2026-12-16] MD-005 : AI 추정 업무로 최종 등급이 올라간 결과를 검토 목록에 (inferred_business_raise)
   REVIEW_DETECTOR_RAISE: true          # [bong][2026-12-18] MD-021 : 탐지기 기본 등급(DETECTORS.APPLY_GRADE)으로 올라간 결과를 검토 목록에 (detector_raise)
+  REVIEW_FEWSHOT_RAISE: true           # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급(FEWSHOT.RAISE_GRADE)으로 올라간 결과를 검토 목록에 (fewshot_raise)
   REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
   REVIEW_NO_SPEECH: true               # [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧은 음성(O)을 검토 목록에 (no_speech)
   REVIEW_AUDIO_TRUNCATED: true         # [bong][2026-12-17] MD-017 : STT 상한으로 앞부분만 들은 음성을 검토 목록에 (audio_truncated)

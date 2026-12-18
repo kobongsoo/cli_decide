@@ -76,6 +76,7 @@
 #     => 길이가 AUDIO.SYNC_MAX_SEC 보다 길고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
 #----------------------------------------------------------------------
 
+import base64   # [bong][2026-12-18] MD-022 사진 base64 → 바이트 (예시 유형 비교)
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
 import tempfile   # [bong][2026-12-16] MD-011 컨테이너 요청별 작업 폴더
 import urllib.parse   # [bong][2026-12-16] MD-011 URL 경로의 확장자로 컨테이너인지 볼 때
@@ -206,6 +207,9 @@ from src.server.schemas import ReclassifyRequest
 from src.server.schemas import DetectorCreate, DetectorItem, DetectorTestRequest, DetectorTestResponse, DetectorActionResponse
 from src.server.detectors import (DetectorStore, DetectorError, merge_detector_settings, detected_detector,
                                   STATUS_DRAFT, STATUS_ACTIVE, STATUS_DISABLED, SOURCE_DETECTOR)
+# [bong][2026-12-18] MD-022 고객 이미지 유형 few-shot 예시 (사진 판정 힌트) — 이 모듈은 torch 를 import 하지 않음 (끔이면 모델 미적재)
+from src.classifier.image_fewshot import (prepare_fewshot, hint_line, rationale_fields, open_image_bytes,
+                                          SOURCE_FEWSHOT, GRADE_RANK as FEWSHOT_GRADE_RANK)
 # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류
 from src.loader.doc_loader import download_url
 from src.loader.container_loader import (detect_container, merge_container_settings, count_top_level_items,
@@ -313,6 +317,9 @@ _g_taxonomy_errors:dict = {}
 _g_taxonomy_warnings:dict = {}
 # [bong][2026-12-18] MD-021 : 탐지기 사전 시험용 VLM 요청 함수 (None 이면 실제 VLM 8085 — 시험에서 가짜 함수를 넣음)
 _g_detector_post_func = None
+# [bong][2026-12-18] MD-022 이미지 유형 few-shot 예시 (서버 시작 · POST /policy/reload 때 _load_fewshot 이 채움)
+_g_fewshot_index = None              # FewshotIndex — 꺼짐 · 모델 없음 · 오류면 None (그때는 기존 사진 판정과 같음)
+_g_fewshot_status:dict = {}          # 상태 {enabled, active, error, warnings, model, types, …} (시작 로그 · reload 응답)
 # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (서버 시작 · POST /policy/reload 때 _load_business_grades 가 채움)
 _g_business_table = None
 _g_business_error:str = ""
@@ -509,6 +516,9 @@ def startup_event():
     # [bong][2026-12-17] MD-016 기관 비공개 세부기준 (세부 호수 추정기 뒤 : 추정기에 기준을 붙임)
     _load_agency_criteria(settings=settings)
 
+    # [bong][2026-12-18] MD-022 이미지 유형 few-shot 예시 (꺼져 있으면 모델 · 예시를 읽지 않음)
+    _load_fewshot(settings=settings)
+
     # [bong][2026-12-16] MD-006 : 정책 묶음 지문 · 등록 안 된 정책 파일 경고
     print(f"*정책 묶음 지문: {_g_policy_registry.version[:19]}… (구성 요소 {len(_g_policy_registry.fingerprints())}개)")
     for missing_path in _unregistered_policy_files():
@@ -628,6 +638,9 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
 
     # [bong][2026-12-18] MD-021 : custom 분류체계로 탐지된 탐지기 표시 (+ APPLY_GRADE 면 기본 등급으로 상향, 업무 상속 뒤 · 트리아지 앞)
     _apply_detector_grade(response=response)
+
+    # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급 상향 (FEWSHOT.RAISE_GRADE 일 때만, 탐지기 뒤 · 트리아지 앞)
+    _apply_fewshot_grade(response=response)
 
     # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 응답에도 (성공 · 실패 모두, 없으면 null)
     response.system_id = request.options.system_id
@@ -1268,9 +1281,18 @@ def _classify_image(request:ClassifyRequest, request_id:str, start_time:float) -
             code=code, message=msg,
         )
 
+    # [bong][2026-12-18] MD-022 : 예시 유형과 비교 → 기준을 넘으면 IMAGE_RULES 끝에 힌트 한 줄 (꺼져 있으면 {} · 힌트 없음)
+    fewshot = _match_fewshot(image_b64=image_b64)
+    extra_image_rules = None
+    if fewshot.get("applied"):
+        extra_image_rules = [hint_line(match=fewshot)]
+
     # 2) VLM 분석 + LLM 분류
     try:
-        classification_result = _g_vlm_classifier.classify_image(image_b64, mime_type)
+        if extra_image_rules:
+            classification_result = _g_vlm_classifier.classify_image(image_b64, mime_type, extra_image_rules=extra_image_rules)
+        else:
+            classification_result = _g_vlm_classifier.classify_image(image_b64, mime_type)   # 예전 호출 그대로 (기능 끔 = 기존과 동일)
     except Exception as e:
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
@@ -1337,7 +1359,11 @@ def _classify_image(request:ClassifyRequest, request_id:str, start_time:float) -
         estimated_item=estimated_item,
         estimated_items=estimated_items,
         **criteria_rationale_fields(item_estimate),   # [bong][2026-12-17] MD-016 기관 세부항목
+        fewshot=rationale_fields(match=fewshot),       # [bong][2026-12-18] MD-022 예시 유형 근거 (끔이면 {})
     )
+    # [bong][2026-12-18] MD-022 : 힌트를 넣었으면 근거 상세에도 한 줄 (유사도 · 음성 유사도)
+    if fewshot.get("applied"):
+        rationale.detail = f"{rationale.detail} | {_fewshot_detail_text(fewshot=fewshot)}"
 
     # processing 통계
     processing = ProcessingInfo(
@@ -3267,7 +3293,8 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        criteria_grade=_criteria_review_grade(response),        # [bong][2026-12-17] MD-016
                                        audio_truncated=_audio_review_flags(response)["truncated"],   # [bong][2026-12-17] MD-017
                                        no_speech=_audio_review_flags(response)["no_speech"],         # [bong][2026-12-17] MD-017
-                                       detector_raise=response.result.grade_source == SOURCE_DETECTOR)   # [bong][2026-12-18] MD-021
+                                       detector_raise=response.result.grade_source == SOURCE_DETECTOR,   # [bong][2026-12-18] MD-021
+                                       fewshot_raise=response.result.grade_source == SOURCE_FEWSHOT)     # [bong][2026-12-18] MD-022
         review = dict(decided)
         #==============================================================
         # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
@@ -3909,6 +3936,9 @@ def reload_business_grades():
     # [bong][2026-12-17] MD-016 : 기관 세부기준도 다시 읽음 (오류면 이전 기준 유지 → 아래에서 409)
     agency_reload_error = _reload_agency_criteria(settings=_load_settings())
 
+    # [bong][2026-12-18] MD-022 : 이미지 유형 예시 폴더도 다시 읽음 (모델은 다시 읽지 않음, 바뀐 사진만 임베딩 · 오류면 이전 색인 유지)
+    _reload_fewshot(settings=_load_settings())
+
     _load_business_grades(settings=_load_settings())
     if _g_business_error:
         failed_error = _g_business_error
@@ -3927,6 +3957,7 @@ def reload_business_grades():
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "taxonomies": sorted(_g_taxonomy_classifiers.keys()),   # [bong][2026-12-18] MD-021 : 다시 읽은 분류체계 이름
+            "fewshot": _fewshot_status_brief(),                     # [bong][2026-12-18] MD-022 : 예시 유형 색인 상태
             "policy_version": _g_policy_registry.version,
             "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades")}
 
@@ -4176,6 +4207,186 @@ def _apply_detector_grade(response:Optional[ClassifyResponse]) -> bool:
     except Exception as e:
         # 탐지기 표시가 실패해도 내용 판정 결과는 저장해야 함
         print(f"[error]_apply_detector_grade=>{e}")
+        traceback.print_exc()
+        return False
+
+
+#######################################################################################################
+# [bong][2026-12-18] MD-022 고객 이미지 유형 few-shot 예시 (1단계 — 사진 판정만)
+#   흐름 : settings FEWSHOT → 시작 · POST /policy/reload 때 예시 폴더 읽기 · 임베딩 캐시(src/classifier/image_fewshot.py)
+#          → 사진 분류(_classify_image) 때 유형별 유사도 → 기준 통과면 IMAGE_RULES 끝에 힌트 한 줄 → rationale.fewshot
+#          → RAISE_GRADE 면 유형 기본 등급으로 최종 등급 상향(상향만) + 트리아지 review_reason 'fewshot_raise'
+#   => 기능 끔(기본) · 모델 없음 · sha256 불일치면 _g_fewshot_index = None → 사진 판정은 기존과 완전히 같다 (FR-008)
+#######################################################################################################
+
+#------------------------------------------------------------------
+# moai_decide 폴더 (FEWSHOT 의 상대 경로 기준 — 업무 매핑 · 기관 기준과 같은 방식)
+#------------------------------------------------------------------
+def _fewshot_base_dir() -> str:
+    config_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+    return os.path.normpath(os.path.join(config_dir, ".."))
+
+
+#------------------------------------------------------------------
+# 예시 유형 색인을 준비해 전역 · 정책 지문에 반영한다. (서버 시작 · 다시 읽기)
+# -in : settings:dict = settings.yaml 전체
+# -option : embedder_factory = 임베더를 만드는 함수 (default=None → 설정대로 새로 만듦, 다시 읽기는 이전 모델 재사용)
+# -out: error:str = 켰는데 준비하지 못한 이유 ('' 이면 성공 또는 꺼짐)
+#------------------------------------------------------------------
+def _load_fewshot(settings:dict, embedder_factory=None) -> str:
+    global _g_fewshot_index, _g_fewshot_status
+    section = settings.get("FEWSHOT") or {}
+
+    # 1) 준비 (꺼져 있으면 prepare_fewshot 가 아무것도 읽지 않고 돌아옴)
+    index, status = prepare_fewshot(section=section, base_dir=_fewshot_base_dir(), embedder_factory=embedder_factory)
+    _g_fewshot_index = index
+    _g_fewshot_status = status
+
+    # 2) 정책 묶음 지문 : 켜져서 쓰는 중일 때만 구성 요소 'image_examples' (꺼진 기능이 지문을 바꾸지 않게)
+    if index is not None:
+        _g_policy_registry.register_settings(name="image_examples", values=index.component_values(),
+                                             section=f"FEWSHOT {index.folder}")
+    else:
+        _g_policy_registry.unregister("image_examples")
+
+    # 3) 로그
+    if not status.get("enabled"):
+        print("*이미지 유형 예시(few-shot): 꺼짐 (FEWSHOT.ENABLED=false)")
+        return ""
+    if status.get("error"):
+        print(f"[error]이미지 유형 예시 => {status['error']} → 기능 자동 끔 (사진 판정은 기존대로)")
+        return str(status["error"])
+    type_names:list = []
+    for type_info in status.get("types") or []:
+        type_names.append(f"{type_info['name']}(양성 {type_info['positive']} · 음성 {type_info['negative']})")
+    print(f"*이미지 유형 예시 적재: 모델 {status.get('model')} · 장치 {status.get('device')} · 유형 {len(type_names)}개 "
+          f"{type_names} · 캐시 {status.get('cache')} · 문턱 {status.get('sim_threshold')} · 음성 차이 {status.get('neg_margin')} "
+          f"· RAISE_GRADE={status.get('raise_grade')}")
+    for warning in status.get("warnings") or []:
+        print(f"[warn]이미지 유형 예시 => [{warning['code']}] {warning['type']} {warning['file']} {warning['message']}".rstrip())
+    return ""
+
+
+#------------------------------------------------------------------
+# 다시 읽기 (POST /policy/reload) — 모델은 다시 읽지 않고 예시 폴더만 다시 읽음 (바뀐 사진만 임베딩)
+#   => 새로 읽다 실패하면 이전 색인 · 지문을 그대로 둔다 (다른 정책 다시 읽기는 막지 않음, 응답 fewshot.error 로 알림)
+# -out: error:str ('' 이면 성공 또는 꺼짐)
+#------------------------------------------------------------------
+def _reload_fewshot(settings:dict) -> str:
+    global _g_fewshot_index, _g_fewshot_status
+    previous_index = _g_fewshot_index
+    previous_status = _g_fewshot_status
+
+    # 1) 이전 모델 재사용 (settings.yaml 은 재시작해야 바뀌므로 모델 설정은 같음)
+    embedder_factory = None
+    if previous_index is not None:
+        previous_embedder = previous_index.embedder
+
+        def reuse_previous_embedder(_settings, _base_dir):
+            return previous_embedder, ""
+
+        embedder_factory = reuse_previous_embedder
+
+    # 2) 새로 읽기
+    error = _load_fewshot(settings=settings, embedder_factory=embedder_factory)
+    if not error or previous_index is None:
+        return error
+
+    # 3) 실패 → 이전 색인으로 되돌림
+    _g_fewshot_index = previous_index
+    _g_fewshot_status = dict(previous_status)
+    _g_fewshot_status["reload_error"] = error
+    _g_policy_registry.register_settings(name="image_examples", values=previous_index.component_values(),
+                                         section=f"FEWSHOT {previous_index.folder}")
+    print(f"[error]이미지 유형 예시 다시 읽기 실패 → 이전 예시 유지: {error}")
+    return error
+
+
+#------------------------------------------------------------------
+# reload 응답에 넣을 짧은 상태
+#------------------------------------------------------------------
+def _fewshot_status_brief() -> dict:
+    status = _g_fewshot_status or {}
+    brief = {"enabled": bool(status.get("enabled")), "active": _g_fewshot_index is not None,
+             "error": status.get("reload_error") or status.get("error") or "",
+             "model": status.get("model"), "types": len(status.get("types") or []),
+             "warnings": len(status.get("warnings") or []),
+             "fingerprint": _g_policy_registry.fingerprints().get("image_examples")}
+    return brief
+
+
+#------------------------------------------------------------------
+# 사진 한 장을 예시 유형과 비교한다 (_classify_image 가 VLM 판정 전에 부름)
+# -in : image_b64:str = 분류할 사진 base64
+# -out: fewshot:dict = FewshotIndex.match() 결과 (+ms) — 꺼짐이면 {}, 실패면 {applied: False, error}
+#       => 실패해도 판정은 기존대로 계속 (힌트만 없음)
+#------------------------------------------------------------------
+def _match_fewshot(image_b64:str) -> dict:
+    index = _g_fewshot_index
+    if index is None or not image_b64:
+        return {}
+    try:
+        image_bytes = base64.b64decode(image_b64)
+        image = open_image_bytes(image_bytes)
+        return index.match_image(image=image)
+    except Exception as e:
+        print(f"[error]_match_fewshot=>{e}")
+        return {"applied": False, "error": f"예시 유형 비교 실패: {e}"}
+
+
+#------------------------------------------------------------------
+# 근거 상세에 붙일 글 : "예시 유형 '시험유형'(기본 S) 유사 0.99 · 음성 0.05 — 판정 힌트로 사용"
+#------------------------------------------------------------------
+def _fewshot_detail_text(fewshot:dict) -> str:
+    grade_text = ""
+    if fewshot.get("default_grade"):
+        grade_text = f"(기본 {fewshot['default_grade']})"
+    negative_text = "음성 예시 없음"
+    if fewshot.get("neg_sim") is not None:
+        negative_text = f"음성 {float(fewshot['neg_sim']):.2f}"
+    return f"예시 유형 '{fewshot.get('type')}'{grade_text} 유사 {float(fewshot.get('sim', 0.0)):.2f} · {negative_text} — 판정 힌트로 사용"
+
+
+#------------------------------------------------------------------
+# RAISE_GRADE 면 예시 유형 기본 등급으로 최종 등급을 올린다 (FR-005, 상향만 — 내용 우선)
+#   => 힌트를 실제로 넣은(applied) 사진만. 기본 등급 > 지금 최종 등급(업무 · 탐지기 뒤, 없으면 내용 판정)일 때만
+#   => 올리면 final_grade · grade_source='fewshot' · rationale.fewshot.raised=true → 트리아지 'fewshot_raise'
+# -in : response:ClassifyResponse
+# -out: raised:bool
+#------------------------------------------------------------------
+def _apply_fewshot_grade(response:Optional[ClassifyResponse]) -> bool:
+    try:
+        if response is None or response.result is None or response.status != Status.SUCCESS:
+            return False
+        rationale = response.result.rationale
+        if rationale is None or not rationale.fewshot or not rationale.fewshot.get("applied"):
+            return False
+
+        # 1) 설정 : 지금 쓰는 색인의 설정 (정책 지문에 들어간 값과 같게), 색인이 없으면 settings.yaml
+        raise_grade = False
+        if _g_fewshot_index is not None:
+            raise_grade = bool(_g_fewshot_index.settings.get("RAISE_GRADE"))
+        else:
+            raise_grade = bool((_load_settings().get("FEWSHOT") or {}).get("RAISE_GRADE"))
+
+        # 2) 올릴지 : 켜져 있고 기본 등급이 지금 최종 등급보다 높을 때만
+        result = response.result
+        current_grade = result.final_grade or result.code
+        default_grade = str(rationale.fewshot.get("default_grade") or "")
+        is_higher = default_grade in FEWSHOT_GRADE_RANK and FEWSHOT_GRADE_RANK[default_grade] > FEWSHOT_GRADE_RANK.get(current_grade, 0)
+        if not (raise_grade and is_higher):
+            return False
+
+        # 3) 반영 · 근거
+        result.final_grade = default_grade
+        result.grade_source = SOURCE_FEWSHOT
+        rationale.fewshot["raised"] = True
+        rationale.detail = f"{rationale.detail} | 예시 유형 기본 등급 {default_grade} 로 상향 ({current_grade}→{default_grade})".lstrip(" |")
+        return True
+
+    except Exception as e:
+        # 상향이 실패해도 내용 판정 결과는 저장해야 함
+        print(f"[error]_apply_fewshot_grade=>{e}")
         traceback.print_exc()
         return False
 
@@ -4456,6 +4667,10 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     is_video_result = result.processing is not None and bool(result.processing.video)
     if is_video_result:
         used_names.append("video_settings")
+    # [bong][2026-12-18] MD-022 : 사진 판정에 예시 유형 비교를 했으면 (적용 여부와 상관없이) 예시 폴더 · 모델 지문
+    used_fewshot = rationale is not None and bool(rationale.fewshot) and "sim" in rationale.fewshot
+    if used_fewshot:
+        used_names.append("image_examples")
     return used_names
 
 

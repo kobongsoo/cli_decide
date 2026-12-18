@@ -5,3 +5,7 @@ moai_decide/tests/samples/videos/
 .venv_cad/
 
 .venv/
+
+# [bong][2026-12-18] MD-022 이미지 임베딩 모델 가중치(반입본) · 예시 임베딩 캐시 — 저장소에 넣지 않음
+moai_decide/models/
+moai_decide/data/image_examples_cache.json

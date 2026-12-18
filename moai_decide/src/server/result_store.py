@@ -313,6 +313,7 @@ REVIEW_REASON_ORDER_SQL = (
     "WHEN 'always_review_grade' THEN 2 "
     "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
     "WHEN 'inferred_business_raise' THEN 4 WHEN 'detector_raise' THEN 4 "   # [bong][2026-12-16] MD-005 · [bong][2026-12-18] MD-021 탐지기 상향
+    "WHEN 'fewshot_raise' THEN 4 "             # [bong][2026-12-18] MD-022 이미지 유형 예시 상향
     "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 WHEN 'sample_audit' THEN 7 ELSE 8 END"
 )
 

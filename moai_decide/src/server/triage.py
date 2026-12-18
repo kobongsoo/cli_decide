@@ -42,6 +42,8 @@ REASON_OVERRIDE_KEPT = "manual_override_kept"   # 같은 문서를 사람이 이
 REASON_INFERRED_RAISE = "inferred_business_raise"
 # [bong][2026-12-18] MD-021 : 사용자 정의 탐지기 기본 등급 때문에 최종 등급이 내용 판정보다 올라감 (DETECTORS.APPLY_GRADE, 과잉 분류 확인용)
 REASON_DETECTOR_RAISE = "detector_raise"
+# [bong][2026-12-18] MD-022 : 이미지 유형 예시(few-shot) 기본 등급 때문에 최종 등급이 내용 판정보다 올라감 (FEWSHOT.RAISE_GRADE, 과잉 분류 확인용)
+REASON_FEWSHOT_RAISE = "fewshot_raise"
 # [bong][2026-12-16] MD-008 : DWG 저해상도 미리보기로 판정 — 표식을 놓치기 쉬움 (과소 분류 위험)
 REASON_LOW_RES_PREVIEW = "low_resolution_preview"
 # [bong][2026-12-16] MD-010 : CAD 표시(대외비 · ITAR 등)가 가리키는 등급이 최종 등급보다 높음 — 표시만으로 올리지 않은 결과 (과소 분류 위험)
@@ -63,6 +65,7 @@ REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKI
                           REASON_NO_SPEECH,                                                          # [bong][2026-12-17] MD-017
                           REASON_INFERRED_RAISE,
                           REASON_DETECTOR_RAISE,                                                     # [bong][2026-12-18] MD-021
+                          REASON_FEWSHOT_RAISE,                                                      # [bong][2026-12-18] MD-022
                           REASON_AGENCY_CRITERIA_MISMATCH,                                            # [bong][2026-12-17] MD-016
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
 
@@ -89,6 +92,7 @@ DEFAULT_TRIAGE_SETTINGS = {
     "DOWNGRADE_NEEDS_APPROVAL": True,
     "REVIEW_INFERRED_RAISE": True,   # [bong][2026-12-16] MD-005 : AI 추정 업무로 올라간 결과를 검토 목록에
     "REVIEW_DETECTOR_RAISE": True,   # [bong][2026-12-18] MD-021 : 탐지기 기본 등급으로 올라간 결과를 검토 목록에 (detector_raise)
+    "REVIEW_FEWSHOT_RAISE": True,    # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급으로 올라간 결과를 검토 목록에 (fewshot_raise)
     "REVIEW_MARKING_NOT_SUPPORTED": True,   # [bong][2026-12-16] MD-010 : CAD 표시 등급 > 최종 등급이면 검토 목록에
     "REVIEW_NO_SPEECH": True,               # [bong][2026-12-17] MD-017 : 말소리 없음 음성(O)을 검토 목록에
     "REVIEW_AUDIO_TRUNCATED": True,         # [bong][2026-12-17] MD-017 : STT 상한으로 잘린 음성을 검토 목록에
@@ -221,7 +225,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
                          final_code:Optional[str]=None, inferred_raise:bool=False,
                          low_resolution:bool=False, marking_grade:Optional[str]=None,
                          criteria_grade:Optional[str]=None,
-                         audio_truncated:bool=False, no_speech:bool=False, detector_raise:bool=False) -> dict:
+                         audio_truncated:bool=False, no_speech:bool=False, detector_raise:bool=False,
+                         fewshot_raise:bool=False) -> dict:
+    # [bong][2026-12-18] MD-022 : fewshot_raise 인자 — 이미지 유형 예시 기본 등급으로 최종 등급이 올라갔는지
+    #   => 탐지기 상향(규칙 4b')과 같은 자리 · 같은 뜻 : 과잉 분류일 수 있으니 사람이 확인 (TRIAGE.REVIEW_FEWSHOT_RAISE, 기본 켬)
     # [bong][2026-12-18] MD-021 : detector_raise 인자 — 사용자 정의 탐지기 기본 등급으로 최종 등급이 올라갔는지
     #   => 업무 AI 추정 상향(규칙 4b)과 같은 자리 · 같은 뜻 : 과잉 분류일 수 있으니 사람이 확인 (TRIAGE.REVIEW_DETECTOR_RAISE, 기본 켬)
     # [bong][2026-12-17] MD-017 : audio_truncated · no_speech 인자 — 음성 결과의 잘림 · 말소리 없음 (음성이 아니면 늘 False)
@@ -289,6 +296,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     # [bong][2026-12-18] MD-021 규칙 4b' : 탐지기 기본 등급으로 올라감 → 사람이 확인 (과잉 분류 방향)
     if detector_raise and raised_by_business and settings.get("REVIEW_DETECTOR_RAISE", True):
         return _needs_review(reason=REASON_DETECTOR_RAISE, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-18] MD-022 규칙 4b'' : 이미지 유형 예시 기본 등급으로 올라감 → 사람이 확인 (과잉 분류 방향)
+    if fewshot_raise and raised_by_business and settings.get("REVIEW_FEWSHOT_RAISE", True):
+        return _needs_review(reason=REASON_FEWSHOT_RAISE, provisional_grade=provisional_grade)
 
     # [bong][2026-12-17] MD-016 규칙 4c : 기관 세부항목 기본 등급 ≠ 최종 등급 → 검토 (등급 불변)
     criteria_differs = criteria_grade in GRADE_RANK and criteria_grade != final_code

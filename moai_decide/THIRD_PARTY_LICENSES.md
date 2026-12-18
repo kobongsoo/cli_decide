@@ -132,6 +132,19 @@ DWG 내장 미리보기 해석(`src/cad/dwg_preview.py`)은 자체 작성 코드
 | vLLM | `MODELS.LLM_BACKEND: vllm` · `LLM_BASE_URL` | Apache-2.0 | 공개 저장소 기준 — 설치 판 미확인. PyTorch(BSD-3-Clause) · CUDA 런타임(NVIDIA EULA) 등 의존은 설치 후 `pip-licenses` 로 조사 |
 | Qwen3.5-4B 원본 가중치 (+ 자체 LoRA 의 PEFT 변환본) | `LLM_MODEL`(LoRA 이름) · `LLM_ADAPTER_PATH` | Apache-2.0 (예상) | MLX 4bit 판과 같은 원본 — **원본 모델 카드 확인 필요**. 변환본은 자체 LoRA(`tools/convert_lora_mlx_to_peft.py`) |
 
+### 6-2. 이미지 유형 예시 임베딩 (MD-022 1단계, 2026-12-18 추가) — 배포: 기능을 켤 때만 선택 설치 · 반입
+
+> 기능 끔(`FEWSHOT.ENABLED: false`, 기본)이면 서버는 아래 패키지를 import 하지 않고 가중치도 읽지 않는다. 패키지는 `requirements-fewshot.txt`(판 잠정 고정), 가중치는 오프라인 반입(`models/<이름>/`, safetensors · SHA256SUMS · LICENSE · 모델 카드 사본). **판 · HF 커밋 해시는 모델 반입(T002a, GPU 사용 가능해지면 실행) 때 실제 반입본으로 기입한다(미검증).** 조사 근거: `specs/MD-022-image-fewshot-examples/research.md`.
+
+| 구성요소 | 설정 키 | 라이선스 | 비고 |
+|---|---|---|---|
+| torch 2.7.1 (맥) · 2.7.1+cpu (리눅스) | `requirements-fewshot.txt` | BSD-3-Clause | 리눅스는 CPU 휠만 (CUDA 휠의 NVIDIA 라이브러리 · 약관 회피) |
+| transformers 4.53.2 | 〃 | Apache-2.0 | `local_files_only=True` 로컬 적재만 |
+| safetensors 0.5.3 | 〃 | Apache-2.0 | pickle `.bin` 가중치는 받지 않음 (코드에서 거부) |
+| tokenizers (transformers 의존) | 〃 | Apache-2.0 | 글자부는 안 쓰지만 설치됨 |
+| DINOv2-B/14 `facebook/dinov2-base` | `FEWSHOT.MODEL: dinov2` · `MODEL_PATH` | Apache-2.0 (가중치 · 코드) | 기본. 커밋 해시 · LICENSE 사본은 반입 때 기입. 저장소의 비상업 부속물(XRay-DINO · Cell-DINO)은 반입 안 함 |
+| SigLIP2-B/16 영상부 `google/siglip2-base-patch16-224` | `FEWSHOT.MODEL: siglip2` | Apache-2.0 | A/B 비교 후보 (T015). 커밋 해시는 반입 때 기입 |
+
 ## 7. 다시 조사하는 법
 
 ```bash

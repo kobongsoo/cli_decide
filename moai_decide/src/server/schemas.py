@@ -136,6 +136,8 @@ class Rationale(BaseModel):
     criteria_prob:Optional[float] = Field(default=None, description="세부항목 1위 확률 (0~1). 매칭 없음이면 None")
     criteria_status:str = Field(default="", description="matched · none(해당 없음 · 문턱 미만) · skipped(그 호에 세부항목 없음) · error · ''(안 함)")
     criteria_default_grade:str = Field(default="", description="세부항목에 기관이 정한 기본 등급 C/S/O (없으면 빈 값, 다르면 검토 사유 agency_criteria_mismatch)")
+    # [bong][2026-12-18] MD-022 고객 이미지 유형 few-shot 예시 유사도 (사진 판정만, settings.yaml FEWSHOT) — 기능 끔 · 사진 아님이면 빈 dict
+    fewshot:dict = Field(default_factory=dict, description="이미지 유형 예시 근거 {type, default_grade, sim, neg_sim, applied, raised, model, ms} — applied=true 면 VLM 규칙 끝에 힌트를 넣음, raised=true 면 FEWSHOT.RAISE_GRADE 로 최종 등급을 올림")
 
 
 #------------------------------------------------------------------
@@ -182,7 +184,7 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-16] MD-004 택소노미 판정 결과 (options.taxonomy 가 있을 때만)
     taxonomy_result:Optional[dict] = Field(default=None, description="{taxonomy, dc_id, path, path_text, prob, levels, second, stopped_at_level, unassigned, rationale, …}")
     # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade = max(업무 기본등급, 내용 판정), code · probs 는 내용 판정 그대로)
-    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향)")
+    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향)")
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
