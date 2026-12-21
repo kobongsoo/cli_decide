@@ -165,7 +165,8 @@ class PackFileTest(unittest.TestCase):
         self.assertNotIn("drawing", self.taxonomy.choices_under(drawing.parent))
         self.assertNotIn("spec_sheet", self.taxonomy.nodes)  # 시방서는 2단계
         self.assertTrue(self.taxonomy.hint_only)
-        self.assertEqual(self.taxonomy.version, "2026.12-draft")
+        # [bong][2026-12-21] T014 설명 보강 1회 뒤 팩 판이 draft2 로 바뀜
+        self.assertEqual(self.taxonomy.version, "2026.12-draft2")
 
     def test_descriptions_are_specific(self):
         # 택소노미 PoC : 설명 품질이 정확도를 가장 크게 좌우 → 모든 노드에 직접 쓴 설명, 유형 설명은 40자 이상

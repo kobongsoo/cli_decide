@@ -14,6 +14,7 @@
 #   => 폴더 이름 = 정답 유형 ID (팩에 없는 ID 폴더는 경고하고 건너뜀)
 #   => 파일 이름이 'syn_' 으로 시작하면 합성 문서 (보고서에 합성 비율을 적음, spec Assumptions)
 #   => 파일 이름이 'boundary_' 로 시작하면 경계 쌍 표본 (기안문 ↔ 보고서, 입찰 제안 ↔ 계약서 등) — 따로 적중률을 냄
+#   => [bong][2026-12-21] 'boundary_syn_' 으로 시작하면 경계 쌍 + 합성 문서 둘 다로 셈
 #   => 숨김 파일('.' 으로 시작)은 뺌
 #
 # 지표 (status=error 는 채점에서 빼고 따로 셈) :
@@ -46,6 +47,8 @@ from src.classifier import doc_type as doc_type_module                    # noqa
 #----------------------------------------------------------------------
 SYNTHETIC_PREFIX = "syn_"               # 합성 문서 파일 이름 앞머리
 BOUNDARY_PREFIX = "boundary_"           # 경계 쌍 표본 파일 이름 앞머리
+# [bong][2026-12-21] T003 : 합성 경계 쌍은 'boundary_syn_' 으로 이름 붙임 → 경계 쌍이면서 합성 문서로도 셈
+BOUNDARY_SYNTHETIC_PREFIX = BOUNDARY_PREFIX + SYNTHETIC_PREFIX
 TEXT_EXTENSIONS = [".txt", ".md"]       # 직접 방식에서 읽을 수 있는 형식
 GROUP_TARGET = 0.90                     # production 전환 기준 : 상위 묶음 적중
 TOP1_TARGET = 0.80                      # production 전환 기준 : 유형 top-1
@@ -80,10 +83,12 @@ def collect_samples(samples_dir:str, taxonomy) -> tuple:
             file_path = os.path.join(type_dir, file_name)
             if not os.path.isfile(file_path):
                 continue
+            # [bong][2026-12-21] 합성 여부 : 'syn_' 또는 'boundary_syn_' 으로 시작하면 합성 문서
+            is_synthetic = file_name.startswith(SYNTHETIC_PREFIX) or file_name.startswith(BOUNDARY_SYNTHETIC_PREFIX)
             samples.append({
                 "path": file_path,
                 "answer": type_id,
-                "synthetic": file_name.startswith(SYNTHETIC_PREFIX),
+                "synthetic": is_synthetic,
                 "boundary": file_name.startswith(BOUNDARY_PREFIX),
             })
     return samples, warnings
