@@ -29,6 +29,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Optional
 
+# [bong][2026-12-21] MD-024 등록부 보존기간 점검 : 행에 보존기간 · 업무 키 칸을 같이 읽어 둠 (비교는 retention_audit.py)
+from src.server.retention_audit import retention_column_aliases, retention_row_fields
+
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
 # 불일치 유형 코드 (DB · 응답 · CSV 에 그대로 남는 값)
@@ -398,7 +401,10 @@ def read_registry(csv_text:str, audit_settings:dict, base_dir:str="") -> tuple:
 
     # 2) 머리글에서 열 찾기 → 필수 열 확인
     header = all_lines[0]
-    column_index = find_columns(header=header, column_aliases=audit_settings.get("COLUMNS") or {})
+    # [bong][2026-12-21] MD-024 : 보존기간 · 업무 키 열 별칭을 합쳐서 찾음 (설정에 없으면 기본 별칭, 필수 열은 그대로)
+    column_aliases = retention_column_aliases(column_aliases=audit_settings.get("COLUMNS") or {})
+    column_index = find_columns(header=header, column_aliases=column_aliases)
+    has_retention_column = "retention" in column_index   # 보존기간 열이 있어야 보존기간 점검을 함
     missing_columns:list = []
     for required_name in REQUIRED_COLUMNS:
         if required_name not in column_index:
@@ -443,6 +449,14 @@ def read_registry(csv_text:str, audit_settings:dict, base_dir:str="") -> tuple:
             "register_items": parsed["register_items"],
             "register_error": parsed["register_error"],
         }
+        # [bong][2026-12-21] MD-024 보존기간 점검 칸 (열이 없으면 retention_column=False → not_checked)
+        row.update(retention_row_fields(
+            has_column=has_retention_column,
+            retention_raw=_cell(line=line, column_index=column_index, name="retention"),
+            business_code=_cell(line=line, column_index=column_index, name="business_code"),
+            dc_id=_cell(line=line, column_index=column_index, name="dc_id"),
+            folder_path=_cell(line=line, column_index=column_index, name="folder"),
+        ))
         rows.append(row)
 
     return rows, ""
@@ -526,7 +540,7 @@ def rows_from_json(json_rows:list, audit_settings:dict, base_dir:str="") -> list
         path_raw = str(json_row.get("path") or "").strip()
         disclosure_raw = str(json_row.get("disclosure") or "").strip()
         parsed = parse_register_value(disclosure_raw=disclosure_raw, items_raw=items_raw, disclosure_map=disclosure_map)
-        rows.append({
+        json_row_dict:dict = {
             "row_no": row_no,
             "path": resolve_row_path(path_text=path_raw, base_dir=base_dir),
             "path_raw": path_raw,
@@ -537,7 +551,17 @@ def rows_from_json(json_rows:list, audit_settings:dict, base_dir:str="") -> list
             "disclosure_norm": parsed["disclosure_norm"],
             "register_items": parsed["register_items"],
             "register_error": parsed["register_error"],
-        })
+        }
+        # [bong][2026-12-21] MD-024 보존기간 점검 칸 (JSON 행에 retention 값이 있으면 점검, 없으면 not_checked)
+        retention_value = json_row.get("retention")
+        json_row_dict.update(retention_row_fields(
+            has_column=retention_value is not None,
+            retention_raw=str(retention_value or ""),
+            business_code=str(json_row.get("business_code") or ""),
+            dc_id=str(json_row.get("dc_id") or ""),
+            folder_path=str(json_row.get("folder_path") or ""),
+        ))
+        rows.append(json_row_dict)
     return rows
 
 

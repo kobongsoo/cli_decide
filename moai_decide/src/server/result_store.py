@@ -1615,6 +1615,25 @@ class ResultStore:
         return rows
 
     #######################################################################################################
+    # [bong][2026-12-21] MD-025 get_model_history — 모델 기록(models_json)별 처음 · 마지막 결과 시각 (모델 카드 갱신 이력, 읽기만)
+    # -out: rows:list = [{models_json, first_seen, last_seen, result_count}]  (성공 결과 중 models_json 이 있는 것, 오류면 [])
+    #######################################################################################################
+    def get_model_history(self) -> list:
+        rows:list = []
+        select_sql = ("SELECT models_json, MIN(created_at) AS first_seen, MAX(created_at) AS last_seen, "
+                      "COUNT(*) AS result_count FROM classify_results "
+                      "WHERE status = 'success' AND models_json IS NOT NULL AND models_json != '' GROUP BY models_json")
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.row_factory = sqlite3.Row
+            for db_row in conn.execute(select_sql).fetchall():
+                rows.append(dict(db_row))
+            conn.close()
+        except Exception as e:
+            print(f"[error]ResultStore.get_model_history=>{e}")
+        return rows
+
+    #######################################################################################################
     # get_lowering_history — 시스템 하나의 하향 · 변경 이력 (리포트 ③ 절, MD-015 US3 FR-007 · SC-004)
     # [bong][2026-12-17] 새로 추가
     # => 대상 문서 : 문서 단위 최신 결과가 그 시스템(· 저장소)에 있는 문서 (기간은 문서 고르기에 쓰지 않음 —

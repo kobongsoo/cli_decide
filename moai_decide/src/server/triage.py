@@ -58,6 +58,8 @@ REASON_AGENCY_CRITERIA_MISMATCH = "agency_criteria_mismatch"
 REASON_AUDIO_TRUNCATED = "audio_truncated"
 # [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧음 — 판정할 대사가 없어 O 로 두되 사람이 확인 (STT 가 놓친 민감 녹음일 수 있음)
 REASON_NO_SPEECH = "no_speech"
+# [bong][2026-12-21] MD-023 : 문서유형 기본 등급 힌트 ≠ 최종 등급 (등급은 바꾸지 않음, DOC_TYPE.HINT_TO_REVIEW 일 때만 — 판정은 src/classifier/doc_type.py)
+REASON_DOC_TYPE_HINT_CONFLICT = "doc_type_hint_conflict"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_AUDIO_TRUNCATED,                                                    # [bong][2026-12-17] MD-017
@@ -67,6 +69,7 @@ REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKI
                           REASON_DETECTOR_RAISE,                                                     # [bong][2026-12-18] MD-021
                           REASON_FEWSHOT_RAISE,                                                      # [bong][2026-12-18] MD-022
                           REASON_AGENCY_CRITERIA_MISMATCH,                                            # [bong][2026-12-17] MD-016
+                          REASON_DOC_TYPE_HINT_CONFLICT,                                              # [bong][2026-12-21] MD-023
                           REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
 
 # 등급 순서 : 클수록 높은 등급 (C > S > O, 기존 경계 규칙과 같음)

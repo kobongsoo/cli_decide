@@ -11,6 +11,8 @@
 #   2) 1차 단층 YAML (시험용) : NAME · QUESTION · NODES[{ID, TITLE, DESCRIPTION}] — 모두 최상위 노드
 #      [bong][2026-12-18] MD-021 : 사용자 정의 탐지기 파일(config/taxonomies/custom.yaml)도 이 형식 + DEFAULT_GRADE · KEYWORDS
 #      (두 칸은 없어도 됨 — 예전 파일은 그대로 읽힘)
+#      [bong][2026-12-21] MD-023 : 노드 PARENT · ACTIVE 칸, 머리 HINT_ONLY · VERSION 칸 → 2단 이상 YAML (문서유형 팩)
+#      (PARENT 가 없으면 지금처럼 모두 최상위 — 예전 단층 · 탐지기 파일은 같은 결과)
 #
 # 폐지 노드 처리 (plan 결정 6, 2026-12-16 MpowerClassify 확인) :
 #   => MpowerClassify 는 노드 '자기' status 만 본다 (axes.py TaxonomyNode.active, doc_rules.py T6).
@@ -92,6 +94,9 @@ class Taxonomy:
         self.nodes = nodes
         self.question = question
         self.root_ids:List[str] = []   # 최상위 dc_id (순서대로)
+        # [bong][2026-12-21] MD-023 YAML 머리 칸 (엠파워 JSON · 예전 YAML 은 기본값 그대로)
+        self.hint_only:bool = False    # True 면 노드 DEFAULT_GRADE 는 '힌트'로만 씀 (등급 상향에 쓰지 않음 — 문서유형 팩)
+        self.version:str = ""          # 분류체계 판 (YAML VERSION 칸, 없으면 '')
         self._link_children()
 
     #------------------------------------------------------------------
@@ -195,9 +200,15 @@ class Taxonomy:
             depth_counts[depth] = depth_counts.get(depth, 0) + 1
             if node.active and not self.choices_under(dc_id):
                 leaf_count += 1
-        return {"name": self.name, "source": self.source, "node_count": len(self.nodes),
-                "active_count": self.active_count, "depth_counts": depth_counts, "leaf_count": leaf_count,
-                "max_choices_per_level": self.max_choices_per_level()}
+        summary = {"name": self.name, "source": self.source, "node_count": len(self.nodes),
+                   "active_count": self.active_count, "depth_counts": depth_counts, "leaf_count": leaf_count,
+                   "max_choices_per_level": self.max_choices_per_level()}
+        # [bong][2026-12-21] MD-023 : 판 · 힌트 전용 표시는 값이 있을 때만 (예전 분류체계의 요약 모양은 그대로)
+        if self.version:
+            summary["version"] = self.version
+        if self.hint_only:
+            summary["hint_only"] = True
+        return summary
 
 
 #------------------------------------------------------------------
@@ -300,6 +311,7 @@ def _check_choice_limit(taxonomy:Taxonomy, max_choices:int) -> str:
 #   QUESTION: 이 문서는 어느 부서 문서인가?     (선택)
 #   NODES:
 #     - {ID: HR, TITLE: 인사, DESCRIPTION: 채용 · 평가 · 급여}
+# [bong][2026-12-21] MD-023 : 파일 읽기만 하고 실제 해석은 load_yaml_data 로 넘김 (문서유형 팩이 고객 확장 파일과 합친 dict 를 바로 넘기려고)
 # -out: taxonomy:Taxonomy|None, error:str
 #------------------------------------------------------------------
 def load_yaml(path:str, name:str="", max_choices:int=DEFAULT_MAX_CHOICES) -> Tuple[Optional[Taxonomy], str]:
@@ -310,19 +322,58 @@ def load_yaml(path:str, name:str="", max_choices:int=DEFAULT_MAX_CHOICES) -> Tup
     except Exception as e:
         return None, f"분류체계 YAML 을 읽지 못했습니다: {e}"
 
+    # 이름을 정하지 않으면 파일 이름(확장자 뺀 것)을 기본 이름으로
+    default_name = os.path.splitext(os.path.basename(path))[0]
+    return load_yaml_data(data=data, name=name, default_name=default_name, max_choices=max_choices)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-21] MD-023 : 읽어 둔 YAML dict 를 분류체계로 만든다. (load_yaml 에서 떼어 냄 + 2단 이상 구조)
+#   NAME: doc_types_public
+#   VERSION: "2026.12-draft"        (선택, 판 표시)
+#   HINT_ONLY: true                 (선택, DEFAULT_GRADE 를 힌트로만 쓰는 분류체계 — 문서유형 팩)
+#   NODES:
+#     - {ID: grp_contract, TITLE: 계약 · 조달, DESCRIPTION: …}
+#     - {ID: bid_evaluation, PARENT: grp_contract, TITLE: 입찰 평가표, DEFAULT_GRADE: S}
+#     - {ID: drawing, PARENT: grp_tech, TITLE: 도면, ACTIVE: false}   ← 보기에서 뺌 (자식이 있으면 자식을 끌어올림)
+#   => PARENT 가 없으면 최상위 (예전 단층 파일은 모두 최상위라 결과가 같음, FR-002)
+#   => 없는 부모 · 순환은 거부 (엠파워 JSON 과 같은 검사 · 같은 _find_cycle)
+#   => 순서는 파일에 적힌 순서 (같은 부모 아래에서 위에 적은 것이 먼저)
+# -in : data:dict = yaml.safe_load 결과
+# -option : name:str = 분류체계 이름 (default='' → data 의 NAME → default_name)
+# -option : default_name:str = NAME 도 없을 때 쓸 이름 (보통 파일 이름)
+# -option : max_choices:int = 한 단계 보기 상한 (default=10, 최상위는 NONE 포함)
+# -out: taxonomy:Taxonomy|None, error:str = '' 이면 성공
+#------------------------------------------------------------------
+def load_yaml_data(data:dict, name:str="", default_name:str="", max_choices:int=DEFAULT_MAX_CHOICES) -> Tuple[Optional[Taxonomy], str]:
+    if not isinstance(data, dict):
+        return None, "분류체계 YAML 맨 위가 사전(키: 값) 형식이 아닙니다."
+
     raw_nodes = data.get("NODES") or []
     if not raw_nodes:
         return None, "NODES 가 없거나 비었습니다."
 
+    # 1) 노드 만들기 (ID 중복 · 확장 칸 검사)
     nodes:Dict[str, TaxonomyNode] = {}
     for index, raw_node in enumerate(raw_nodes):
+        if not isinstance(raw_node, dict):
+            return None, f"{index + 1}번째 노드가 사전(키: 값) 형식이 아닙니다."
         node_id = str(raw_node.get("ID") or "").strip()
         if not node_id:
             return None, f"{index + 1}번째 노드에 ID 가 없습니다."
         if node_id in nodes:
             return None, f"ID 가 중복됩니다: {node_id}"
-        node = TaxonomyNode(dc_id=node_id, parent=None, order=index + 1,
-                            title=str(raw_node.get("TITLE") or node_id), active=True)
+
+        # [bong][2026-12-21] MD-023 PARENT 칸 : 비었으면 최상위 (None)
+        parent_id = str(raw_node.get("PARENT") or "").strip()
+        if not parent_id:
+            parent_id = None
+
+        # [bong][2026-12-21] MD-023 ACTIVE 칸 : 없으면 사용 중 (false 면 보기에서 뺌 — 고객이 유형을 끌 때)
+        is_active = _read_active_flag(raw_node.get("ACTIVE"))
+
+        node = TaxonomyNode(dc_id=node_id, parent=parent_id, order=index + 1,
+                            title=str(raw_node.get("TITLE") or node_id), active=is_active)
         description = str(raw_node.get("DESCRIPTION") or "").strip()
         if description:
             node.description = description
@@ -346,12 +397,48 @@ def load_yaml(path:str, name:str="", max_choices:int=DEFAULT_MAX_CHOICES) -> Tup
 
         nodes[node_id] = node
 
-    taxonomy_name = name or str(data.get("NAME") or os.path.splitext(os.path.basename(path))[0])
+    # 2) [bong][2026-12-21] MD-023 : 없는 부모 · 순환 검사 (엠파워 JSON 로더와 같은 규칙)
+    parents:Dict[str, Optional[str]] = {}
+    for node_id, node in nodes.items():
+        if node.parent is not None and node.parent not in nodes:
+            return None, f"{node_id} 의 부모 {node.parent} 가 없습니다."
+        parents[node_id] = node.parent
+    cycle_id = _find_cycle(parents)
+    if cycle_id:
+        return None, f"부모 관계가 순환합니다: {cycle_id}"
+
+    # 3) 분류체계 만들기 + 머리 칸
+    taxonomy_name = name
+    if not taxonomy_name:
+        taxonomy_name = str(data.get("NAME") or default_name or "taxonomy")
     taxonomy = Taxonomy(name=taxonomy_name, source="yaml", nodes=nodes, question=str(data.get("QUESTION") or ""))
+    taxonomy.hint_only = _read_active_flag(data.get("HINT_ONLY"), default=False)   # [bong][2026-12-21] MD-023
+    taxonomy.version = str(data.get("VERSION") or "").strip()                       # [bong][2026-12-21] MD-023
+
+    # 4) 한 단계 보기 수 상한 (FR-008 — 단계마다 검사하므로 2단 구조도 같은 함수로)
     error = _check_choice_limit(taxonomy=taxonomy, max_choices=max_choices)
     if error:
         return None, error
     return taxonomy, ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-21] MD-023 : YAML 의 참 · 거짓 칸을 bool 로 읽는다.
+#   => YAML 은 true/false 를 bool 로 주지만, 사람이 "false" · "no" · 0 처럼 적어도 받아 준다.
+# -in : raw_value = None | bool | str | int
+# -option : default:bool = 칸이 없을 때 값 (default=True)
+# -out: flag:bool
+#------------------------------------------------------------------
+def _read_active_flag(raw_value, default:bool=True) -> bool:
+    if raw_value is None:
+        return default
+    if isinstance(raw_value, bool):
+        return raw_value
+    value_text = str(raw_value).strip().lower()
+    false_texts = ["false", "no", "off", "0", "n"]   # 거짓으로 볼 글
+    if value_text in false_texts:
+        return False
+    return True
 
 
 #------------------------------------------------------------------

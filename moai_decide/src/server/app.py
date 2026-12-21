@@ -37,6 +37,8 @@
 #   POST /policy/reload                 — 매핑 파일을 다시 읽음 (서버 재시작 없이)
 #   [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력 (결과 processing 에 policy_version · policy_components · models)
 #   GET  /policy/version                — 정책 묶음 지문 · 구성 요소별 지문 · 모델 · 엔진 판
+#   [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (RETENTION.ENABLED, 결과 retention · retention_note, 본체는 src/server/retention_service.py)
+#   GET  /policy/retention              — 보존 규칙 수 · 경고 · 오류 · 지문 (POST /policy/reload 가 규칙 파일도 다시 읽음)
 #   [bong][2026-12-17] MD-016 기관 비공개 세부기준 (AGENCY_CRITERIA.ENABLED) — POST /policy/reload 가 기관 파일도 다시 읽음
 #   GET  /policy/agency-criteria        — 적재된 기관 · 호별 세부항목 수 · 지문 · 오류 (?items=true 면 세부항목 목록까지)
 #   GET  /reclassify/preview            — 재분류 대상 수만 계산 (작업은 만들지 않음)
@@ -192,10 +194,14 @@ from src.server.result_store import REVIEW_UPDATE_OK, REVIEW_UPDATE_CONFLICT
 # [bong][2026-12-16] MD-004 택소노미
 from src.policy.taxonomy_describe import prepare_taxonomy
 from src.classifier.taxonomy_classifier import TaxonomyClassifier
+# [bong][2026-12-21] MD-023 문서유형 판별 (로직은 모두 doc_type 모듈, app 은 한 줄씩만 부름)
+from src.classifier import doc_type as doc_type_module
 # [bong][2026-12-16] MD-005 업무 기본등급
 from src.policy.business_grades import (load_business_grades, resolve_business, decide_final_grade,
                                         business_reason_text, SOURCE_INFERRED, SOURCE_MANUAL)
 from src.label.tag import choose_tag_mode, write_tag, read_tag
+# [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (규칙 적재 · 응답 붙이기 · GET /policy/retention 은 이 모듈에)
+from src.server.retention_service import RetentionService, register_retention_routes
 # [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력
 from src import ENGINE_VERSION
 from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_name, start_call_trace,
@@ -333,6 +339,26 @@ _g_policy_version:Optional[str] = None   # [bong][2026-12-16] MD-006 : 이제 �
 # [bong][2026-12-16] MD-006 : 판정 구성 요소 지문 등록부 · LoRA 어댑터 이름@지문 (시작 때 1회 계산)
 _g_policy_registry = PolicyRegistry()
 _g_lora_label:str = ""
+
+
+#==============================================================
+# [bong][2026-12-21] MD-024 보존기간 · 처리 권고 상태 (서버 시작 · POST /policy/reload 때 load · reload)
+#   => 설정 · 지문 등록부 · 분류체계는 '부를 때' 이 모듈의 전역을 찾음 (시험에서 바꿔 끼워도 따라감)
+#==============================================================
+def _retention_taxonomy_of(name:str):
+    classifier = _g_taxonomy_classifiers.get(name)   # MD-004 에서 읽어 둔 분류기
+    if classifier is None:
+        return None
+    return classifier.taxonomy
+
+
+_g_retention = RetentionService(
+    settings_fn=lambda: _load_settings(),
+    registry_fn=lambda: _g_policy_registry,
+    taxonomy_fn=_retention_taxonomy_of,
+    base_dir=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..")),   # moai_decide
+)
+#==============================================================
 
 
 #------------------------------------------------------------------
@@ -513,6 +539,9 @@ def startup_event():
     # [bong][2026-12-16] MD-005 업무 기본등급 매핑 (택소노미 뒤 : dc_id 조상 상속에 분류체계 트리를 씀)
     _load_business_grades(settings=settings)
 
+    # [bong][2026-12-21] MD-024 보존 규칙 (택소노미 뒤 : dc_id 조상 상속에 분류체계 트리를 씀, 깨진 파일이면 이 기능만 끔)
+    _g_retention.load()
+
     # [bong][2026-12-17] MD-016 기관 비공개 세부기준 (세부 호수 추정기 뒤 : 추정기에 기준을 붙임)
     _load_agency_criteria(settings=settings)
 
@@ -636,11 +665,17 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-16] MD-005 : 업무 기본등급 상속 → final_grade · grade_source (성공 결과만, 트리아지보다 먼저)
     business_used = _apply_business_grade(request=request, response=response)   # [bong][2026-12-16] MD-006 조회 여부
 
+    # [bong][2026-12-21] MD-024 : 보존기간 · 처리 권고 (업무 코드 · dc_id · 폴더가 있을 때만, 등급 · 확률은 건드리지 않음)
+    _g_retention.apply(request=request, response=response)
+
     # [bong][2026-12-18] MD-021 : custom 분류체계로 탐지된 탐지기 표시 (+ APPLY_GRADE 면 기본 등급으로 상향, 업무 상속 뒤 · 트리아지 앞)
     _apply_detector_grade(response=response)
 
     # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급 상향 (FEWSHOT.RAISE_GRADE 일 때만, 탐지기 뒤 · 트리아지 앞)
     _apply_fewshot_grade(response=response)
+
+    # [bong][2026-12-21] MD-023 : 문서유형 등급 힌트 ↔ 최종 등급 비교 · 근거 문장 (등급은 바꾸지 않음, 상향들 뒤 · 트리아지 앞)
+    doc_type_module.apply_hint_to_response(response=response)
 
     # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 응답에도 (성공 · 실패 모두, 없으면 null)
     response.system_id = request.options.system_id
@@ -890,6 +925,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
             rationale=rationale,
             processing=processing,
             taxonomy_result=_run_taxonomy(request=request, text=outcome.get("material_text", "")),   # [bong][2026-12-16] MD-004
+            doc_type=_run_doc_type(request=request, text="", file_kind="cad"),   # [bong][2026-12-21] MD-023 CAD → 도면 고정 (모델 호출 없음)
         ),
         error=None,
         elapsed_ms=elapsed_ms,
@@ -1121,6 +1157,7 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
             rationale=rationale,
             processing=processing,
             taxonomy_result=_run_taxonomy(request=request, text=doc_text),   # [bong][2026-12-16] MD-004 (추출한 글 재사용)
+            doc_type=_run_doc_type(request=request, text=doc_text, file_kind="document"),   # [bong][2026-12-21] MD-023 (같은 글 재사용)
         ),
         error=None,
         elapsed_ms=int((time.time() - start_time) * 1000),   # [bong][2026-12-16] 택소노미 판정 시간까지 포함
@@ -2864,11 +2901,24 @@ def retry_job_callback(job_id:str):
     if _g_callback_sender is None or _g_callback_sender.is_in_flight(job_id):
         raise HTTPException(status_code=409, detail="지금 콜백을 보내는 중입니다. 잠시 뒤 GET /jobs/{job_id} 로 확인하세요.")
 
-    # 2) pending 으로 표시하고 뒤에서 전송
+    #==============================================================
+    # [bong][2026-12-21] 응답을 전송 시작 '전'에 만든다 (시간 경쟁 고침)
+    # => 예전에는 dispatch 뒤에 작업을 다시 읽어서, 뒤의 전송 스레드가 그 사이에 끝나면
+    #    응답이 'pending' 이 아니라 'sent' 로 나갔다 (test_callback_500_three_times_then_retry 가 가끔 실패).
+    # => 이 API 의 응답 뜻은 "다시 보내기를 접수했다(pending)" 이므로, pending 으로 바꾼 직후의 상태를 돌려준다.
+    #    실제 전송 결과는 GET /jobs/{job_id} 로 확인한다.
+    #==============================================================
+    # 2) pending 으로 표시
     job_store.update_callback(job_id=job_id, callback_status="pending")
+
+    # 3) 접수 시점(pending) 상태로 응답을 먼저 만들어 둠
+    accepted_response = _job_to_response(job_store.get_job(job_id))
+
+    # 4) 뒤에서 전송 시작 (응답 내용에는 더 이상 영향 없음)
     _g_callback_sender.dispatch(job_id)
 
-    return _job_to_response(job_store.get_job(job_id))
+    return accepted_response
+    #==============================================================
 
 
 #######################################################################################################
@@ -3296,6 +3346,10 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        detector_raise=response.result.grade_source == SOURCE_DETECTOR,   # [bong][2026-12-18] MD-021
                                        fewshot_raise=response.result.grade_source == SOURCE_FEWSHOT)     # [bong][2026-12-18] MD-022
         review = dict(decided)
+        # [bong][2026-12-21] MD-023 : 문서유형 힌트 충돌 → 검토 사유 doc_type_hint_conflict (DOC_TYPE.HINT_TO_REVIEW, 기본 끔 · 약한 사유만 덮음)
+        review = doc_type_module.review_with_hint_conflict(
+            review=review, doc_type=response.result.doc_type, final_code=final_code,
+            doc_type_settings=doc_type_module.merge_doc_type_settings(_load_settings().get("DOC_TYPE")))
         #==============================================================
         # [bong][2026-12-16] MD-011 : 컨테이너면 하위 항목 검토 · partial · 암호를 함께 봄 (FR-005b, SC-004)
         #==============================================================
@@ -3496,6 +3550,7 @@ def _load_taxonomies(settings:dict):
     _g_policy_registry.unregister("synonyms")
     if not taxonomy_settings.get("ENABLED", False):
         print("*택소노미: 꺼짐 (TAXONOMY.ENABLED=false)")
+        _load_doc_type_pack(settings=settings)   # [bong][2026-12-21] MD-023 : 문서유형 팩은 TAXONOMY.ENABLED 와 별개
         return
 
     # [bong][2026-12-16] MD-006 : 유의어 사전 폴더 지문 (설명 자동 생성에 씀, 폴더가 없으면 등록 안 됨)
@@ -3528,6 +3583,29 @@ def _load_taxonomies(settings:dict):
               f"한 단계 보기 최대 {summary['max_choices_per_level']}개")
         for warning in warnings:
             print(f"[warn]택소노미 '{name}' => {warning}")
+    _load_doc_type_pack(settings=settings)   # [bong][2026-12-21] MD-023 : 문서유형 팩 (DOC_TYPE.ENABLED 일 때만)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-21] MD-023 : 문서유형 팩을 택소노미 분류기 사전에 넣는다 (GET /taxonomies · 다시 읽기 되돌리기 · 정책 지문 공유)
+#------------------------------------------------------------------
+def _load_doc_type_pack(settings:dict) -> str:
+    base_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), ".."))   # moai_decide 폴더
+    return doc_type_module.load_pack_into(settings=settings, classifiers=_g_taxonomy_classifiers,
+                                          errors=_g_taxonomy_errors, warnings=_g_taxonomy_warnings,
+                                          registry=_g_policy_registry, base_dir=base_dir,
+                                          classifier_factory=TaxonomyClassifier)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-21] MD-023 : 분류 요청 하나의 문서유형 (꺼짐이면 None, 실패해도 예외 없음)
+# -in : request:ClassifyRequest · text:str = C/S/O 판정에 쓴 글 · file_kind:str = 'document' | 'cad'
+#------------------------------------------------------------------
+def _run_doc_type(request:ClassifyRequest, text:str, file_kind:str) -> Optional[dict]:
+    file_name = os.path.basename(request.path.split("?")[0])
+    return doc_type_module.run_for_request(settings=_load_settings(), classifiers=_g_taxonomy_classifiers,
+                                           errors=_g_taxonomy_errors, text=text, file_kind=file_kind,
+                                           file_name=file_name)
 
 
 #------------------------------------------------------------------
@@ -3596,6 +3674,12 @@ def _reload_taxonomies(settings:dict) -> str:
     expected_names:list = []
     if (settings.get("TAXONOMY") or {}).get("ENABLED", False):
         expected_names = list(_effective_taxonomy_sets(settings=settings).keys())
+    # [bong][2026-12-21] MD-023 : 켜진 문서유형 팩도 '있어야 할' 분류체계 (고객 확장 파일이 깨지면 이전 팩 유지 · 409)
+    doc_type_settings = doc_type_module.merge_doc_type_settings(settings.get("DOC_TYPE"))
+    doc_type_name = ""
+    if doc_type_settings.get("ENABLED"):
+        doc_type_name = str(doc_type_settings.get("TAXONOMY") or "")
+        expected_names.append(doc_type_name)
     newly_failed:dict = {}
     for name in previous_classifiers:
         still_expected = name in expected_names
@@ -3609,6 +3693,9 @@ def _reload_taxonomies(settings:dict) -> str:
     custom_name = str(merge_detector_settings(settings.get("DETECTORS")).get("TAXONOMY_NAME") or "custom")
     if custom_name in _g_taxonomy_errors and custom_name not in newly_failed:
         newly_failed[custom_name] = _g_taxonomy_errors[custom_name]
+    # [bong][2026-12-21] MD-023 : 문서유형 팩을 처음 켰는데 실패한 경우도 실패로 봄 (탐지기 파일과 같은 이유)
+    if doc_type_name and doc_type_name in _g_taxonomy_errors and doc_type_name not in newly_failed:
+        newly_failed[doc_type_name] = _g_taxonomy_errors[doc_type_name]
 
     if not newly_failed:
         return ""
@@ -3939,6 +4026,9 @@ def reload_business_grades():
     # [bong][2026-12-18] MD-022 : 이미지 유형 예시 폴더도 다시 읽음 (모델은 다시 읽지 않음, 바뀐 사진만 임베딩 · 오류면 이전 색인 유지)
     _reload_fewshot(settings=_load_settings())
 
+    # [bong][2026-12-21] MD-024 : 보존 규칙도 다시 읽음 (택소노미 뒤, 오류면 이전 규칙 유지 → 아래에서 409)
+    retention_reload_error = _g_retention.reload()
+
     _load_business_grades(settings=_load_settings())
     if _g_business_error:
         failed_error = _g_business_error
@@ -3954,12 +4044,16 @@ def reload_business_grades():
     # [bong][2026-12-18] MD-021 : 택소노미 오류면 409 (업무 매핑 · 기관 기준은 새로 읽었고, 분류체계는 이전 것을 그대로 씀)
     if taxonomy_reload_error:
         raise HTTPException(status_code=409, detail=f"택소노미 다시 읽기 실패 (이전 분류체계 유지): {taxonomy_reload_error}")
+    # [bong][2026-12-21] MD-024 : 보존 규칙 오류면 409 (다른 정책은 새로 읽었고, 보존 규칙은 이전 것을 그대로 씀)
+    if retention_reload_error:
+        raise HTTPException(status_code=409, detail=f"보존 규칙 다시 읽기 실패 (이전 규칙 유지): {retention_reload_error}")
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "taxonomies": sorted(_g_taxonomy_classifiers.keys()),   # [bong][2026-12-18] MD-021 : 다시 읽은 분류체계 이름
             "fewshot": _fewshot_status_brief(),                     # [bong][2026-12-18] MD-022 : 예시 유형 색인 상태
             "policy_version": _g_policy_registry.version,
-            "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades")}
+            "business_grades_fingerprint": _g_policy_registry.fingerprints().get("business_grades"),
+            "retention_rules_fingerprint": _g_policy_registry.fingerprints().get("retention_rules")}   # [bong][2026-12-21] MD-024
 
 
 #######################################################################################################
@@ -4654,6 +4748,10 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     used_taxonomy_for_business = business_used and business_key.get("kind") in ("dc_id", "inferred") and bool(business_taxonomy)
     if used_taxonomy_for_business:
         used_names.append(f"taxonomy:{business_taxonomy}")
+    # [bong][2026-12-21] MD-024 : 보존 규칙을 찾아봤으면 retention_rules (+ dc_id 상속에 쓴 분류체계)
+    for retention_name in _g_retention.component_names(response=response):
+        if retention_name not in used_names:
+            used_names.append(retention_name)
     # [bong][2026-12-17] MD-016 : 기관 세부항목 매칭을 실제로 했으면(matched · none) 그 기관 파일 지문
     rationale = result.rationale
     criteria_judged = rationale is not None and rationale.agency and rationale.criteria_status in ("matched", "none")
@@ -4671,6 +4769,11 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     used_fewshot = rationale is not None and bool(rationale.fewshot) and "sim" in rationale.fewshot
     if used_fewshot:
         used_names.append("image_examples")
+    # [bong][2026-12-21] MD-023 : 문서유형을 실제로 판정했으면(ok · unassigned) 팩 · 판정 설정 지문
+    doc_type_value = result.doc_type or {}
+    if doc_type_value.get("status") in ("ok", "unassigned") and doc_type_value.get("taxonomy"):
+        used_names.append(f"taxonomy:{doc_type_value['taxonomy']}")
+        used_names.append("doc_type_settings")
     return used_names
 
 
@@ -4731,6 +4834,9 @@ def _unregistered_policy_files() -> list:
         is_yaml = file_name.endswith(".yaml") or file_name.endswith(".yml")
         if not is_yaml or file_name.startswith("settings"):
             continue
+        # [bong][2026-12-21] MD-025 : 모델 카드 원본(model_card.yaml)은 판정 기준이 아니라 경고에서 뺌
+        if file_name in MODEL_CARD_NOT_POLICY_FILES:
+            continue
         full_path = os.path.abspath(os.path.join(config_dir, file_name))
         if full_path not in registered_paths:
             missing.append(full_path)
@@ -4751,6 +4857,42 @@ def get_policy_version():
         "engine_version": f"moai_decide {ENGINE_VERSION}",
         "unregistered_policy_files": _unregistered_policy_files(),   # 비어 있어야 정상 (있으면 지문에 안 들어간 판정 기준 파일)
     }
+
+
+#==============================================================
+# [bong][2026-12-21] MD-025 모델 카드 (GET /models/card) — 로직은 src/server/model_card.py
+#   => 지문 · 정책 · 엔진 판은 GET /models · GET /policy/version 과 같은 함수에서 가져옴 (FR-002, SC-001)
+#==============================================================
+from src.server.model_card import register_model_card_routes, MODEL_CARD_NOT_POLICY_FILES   # noqa: E402
+
+
+#------------------------------------------------------------------
+# 모델 카드에 넣을 서버 상태 (부를 때마다 지금 값 — 시험에서 바꾼 전역 · 설정도 그대로 따라감)
+# -out: state:dict = {models, current_models, policy, engine_version, adapter_path}
+#------------------------------------------------------------------
+def _model_card_state() -> dict:
+    models_response = models()   # GET /models 와 같은 값 (모델 서버 응답 확인은 기존 시간 상한 사용)
+    model_infos:list = []
+    for model_info in models_response.models:
+        model_infos.append(model_info.model_dump())
+    model_settings = _load_settings().get("MODELS") or {}
+    return {
+        "models": model_infos,
+        "current_models": _current_models(),
+        "policy": _g_policy_registry.snapshot(),
+        "engine_version": f"moai_decide {ENGINE_VERSION}",
+        "adapter_path": str(model_settings.get("LLM_ADAPTER_PATH") or ""),
+    }
+
+
+def _model_card_settings() -> dict:
+    return _load_settings()
+
+
+register_model_card_routes(fastapi_app=app, settings_fn=_model_card_settings, state_fn=_model_card_state,
+                           result_store_fn=get_result_store,
+                           root_dir=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..")))
+#==============================================================
 
 
 #------------------------------------------------------------------
@@ -5193,6 +5335,8 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
                            "primary_reason", "keywords", "review_status", "review_reason", "provisional_grade", "error"]
             for key in reused_keys:
                 child[key] = first_child[key]
+            if "doc_type" in first_child:   # [bong][2026-12-21] MD-023 : 같은 내용이면 문서유형도 재사용
+                child["doc_type"] = first_child["doc_type"]
             child["dedup_of"] = first_child["path_in_container"]
             child_stats["dedup_count"] += 1
             children.append(child)
@@ -5290,6 +5434,9 @@ def _fill_child_from_response(child:dict, child_response:ClassifyResponse):
     child["estimated_item"] = result.rationale.estimated_item or None
     child["primary_reason"] = result.rationale.primary_reason
     child["keywords"] = list(result.rationale.keywords or [])
+    # [bong][2026-12-21] MD-023 : 하위 항목마다 문서유형 (꺼져 있으면 칸을 만들지 않음 — 예전 children 모양 그대로)
+    if result.doc_type is not None:
+        child["doc_type"] = result.doc_type
 
 
 #------------------------------------------------------------------
@@ -6192,5 +6339,8 @@ def _audit_content_sha256(path:str) -> Optional[str]:
 
 register_audit_routes(fastapi_app=app, settings_fn=_audit_settings, classify_fn=_audit_classify,
                       result_store_fn=get_result_store, policy_version_fn=_audit_policy_version,
-                      sha256_fn=_audit_content_sha256)
+                      sha256_fn=_audit_content_sha256,
+                      retention_fn=lambda: _g_retention.table_for_audit())   # [bong][2026-12-21] MD-024 등록부 보존기간 점검
+# [bong][2026-12-21] MD-024 GET /policy/retention (본체는 src/server/retention_service.py)
+register_retention_routes(fastapi_app=app, service=_g_retention)
 #==============================================================

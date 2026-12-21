@@ -406,6 +406,77 @@ class LoaderExtensionTest(unittest.TestCase):
 
 
 #######################################################################################################
+# [bong][2026-12-21] MD-023 T004 : YAML PARENT · ACTIVE · HINT_ONLY (2단 구조) + 단층 파일 회귀
+#######################################################################################################
+class LoaderParentTest(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def write_yaml(self, text:str) -> str:
+        path = os.path.join(self.temp_dir, "tree.yaml")
+        with open(path, "w", encoding="utf-8") as yaml_file:
+            yaml_file.write(text)
+        return path
+
+    def test_two_levels(self):
+        path = self.write_yaml("NAME: 유형\nVERSION: v1\nHINT_ONLY: true\nNODES:\n"
+                               "  - {ID: g1, TITLE: 계약}\n"
+                               "  - {ID: t1, PARENT: g1, TITLE: 계약서, DEFAULT_GRADE: S}\n"
+                               "  - {ID: g2, TITLE: 인사}\n"
+                               "  - {ID: t2, PARENT: g1, TITLE: 견적서}\n"
+                               "  - {ID: t3, PARENT: g2, TITLE: 인사기록}\n"
+                               "  - {ID: t4, PARENT: g2, TITLE: 끈 유형, ACTIVE: false}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertEqual(error, "")
+        self.assertEqual(taxonomy.choices_under(None), ["g1", "g2"])
+        self.assertEqual(taxonomy.choices_under("g1"), ["t1", "t2"])        # 파일에 적은 순서
+        self.assertEqual(taxonomy.choices_under("g2"), ["t3"])              # ACTIVE: false 는 보기에서 빠짐
+        self.assertEqual(taxonomy.path_text("t1"), "계약 > 계약서")
+        self.assertEqual(taxonomy.nodes["t1"].parent, "g1")
+        self.assertTrue(taxonomy.hint_only)
+        self.assertEqual(taxonomy.version, "v1")
+        summary = taxonomy.summary()
+        self.assertEqual(summary["depth_counts"], {1: 2, 2: 4})
+        self.assertTrue(summary["hint_only"])
+
+    def test_missing_parent_and_cycle(self):
+        path = self.write_yaml("NODES:\n  - {ID: t1, PARENT: 없음, TITLE: 가}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertIsNone(taxonomy)
+        self.assertIn("부모 없음 가 없습니다", error)
+        path = self.write_yaml("NODES:\n  - {ID: r, TITLE: 뿌리}\n  - {ID: a, PARENT: b, TITLE: 가}\n  - {ID: b, PARENT: a, TITLE: 나}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertIsNone(taxonomy)
+        self.assertIn("순환", error)
+
+    def test_eleven_children_rejected(self):
+        lines = ["NODES:", "  - {ID: g, TITLE: 묶음}"]
+        for index in range(11):
+            lines.append(f"  - {{ID: t{index}, PARENT: g, TITLE: 유형{index}}}")
+        taxonomy, error = load_yaml(path=self.write_yaml("\n".join(lines) + "\n"))
+        self.assertIsNone(taxonomy)
+        self.assertIn("g 아래 11개", error)
+        # 10개는 통과
+        taxonomy, error = load_yaml(path=self.write_yaml("\n".join(lines[:-1]) + "\n"))
+        self.assertEqual(error, "")
+
+    def test_flat_yaml_same_as_before(self):
+        # PARENT 가 없는 예전 단층 파일 : 모두 최상위, 순서 · 요약 모양 그대로 (version · hint_only 키 없음)
+        path = self.write_yaml("NAME: 부서\nNODES:\n  - {ID: HR, TITLE: 인사, DESCRIPTION: 채용}\n  - {ID: FIN, TITLE: 재무}\n")
+        taxonomy, error = load_yaml(path=path)
+        self.assertEqual(error, "")
+        self.assertEqual([taxonomy.nodes[node_id].parent for node_id in ["HR", "FIN"]], [None, None])
+        self.assertEqual([taxonomy.nodes[node_id].order for node_id in ["HR", "FIN"]], [1, 2])
+        self.assertEqual(sorted(taxonomy.summary().keys()),
+                         ["active_count", "depth_counts", "leaf_count", "max_choices_per_level", "name", "node_count", "source"])
+        self.assertFalse(taxonomy.hint_only)
+
+
+#######################################################################################################
 # 서버 연결 (T011 · T012)
 #######################################################################################################
 class ServerTest(unittest.TestCase):

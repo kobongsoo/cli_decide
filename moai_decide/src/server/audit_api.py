@@ -34,6 +34,8 @@ from src.server.registry_audit import (
     run_audit, judged_from_result, pick_reusable,
 )
 from src.server.schemas import ClassifyRequest
+# [bong][2026-12-21] MD-024 등록부 보존기간 점검 (공개구분 유형은 그대로 두고 retention_* 칸만 덧붙임)
+from src.server.retention_audit import apply_retention_checks, summarize_retention
 from src.server.security import validate_source_path
 
 # 전역 변수들 선언
@@ -63,6 +65,11 @@ class AuditRowIn(BaseModel):
     items:Optional[Union[str, List[str]]] = Field(default=None, description="비공개 호수 ('5,7호' 또는 ['5','7'])")
     register_no:Optional[str] = Field(default=None, description="등록번호 · 문서번호")
     title:Optional[str] = Field(default=None, description="제목")
+    # [bong][2026-12-21] MD-024 보존기간 점검 (retention 이 없으면 그 행은 not_checked)
+    retention:Optional[str] = Field(default=None, description="등록부 보존기간 ('10년' · '10 년' · '10Y' · '준영구' …)")
+    business_code:Optional[str] = Field(default=None, description="업무(단위과제) 코드 → retention_rules.yaml BY_CODE")
+    dc_id:Optional[str] = Field(default=None, description="문서분류 dc_id → BY_DC_ID (조상 상속)")
+    folder_path:Optional[str] = Field(default=None, description="저장 폴더 → BY_FOLDER (가장 긴 접두)")
 
 
 #------------------------------------------------------------------
@@ -163,9 +170,11 @@ def _read_registry_file(registry_path:str, settings:dict, audit_settings:dict) -
 # -in : result_store_fn:Callable[[], ResultStore] = 분류 결과 저장소 (find_by_hash · db_path)
 # -in : policy_version_fn:Callable[[], str] = 지금 정책 묶음 지문
 # -in : sha256_fn:Callable[[str], Optional[str]] = 파일 본문 sha256 (app._content_sha256_of)
+# -option : retention_fn:Callable[[], Optional[RetentionRuleTable]] = 보존 규칙표 ([bong][2026-12-21] MD-024,
+#           None 을 돌려주면 보존기간 점검 안 함 — default=None 이면 늘 점검 안 함)
 #------------------------------------------------------------------
 def register_audit_routes(fastapi_app:FastAPI, settings_fn:Callable, classify_fn:Callable, result_store_fn:Callable,
-                          policy_version_fn:Callable, sha256_fn:Callable):
+                          policy_version_fn:Callable, sha256_fn:Callable, retention_fn:Optional[Callable]=None):
     assert fastapi_app is not None, f'fastapi_app is empty'
 
     #------------------------------------------------------------------
@@ -270,6 +279,16 @@ def register_audit_routes(fastapi_app:FastAPI, settings_fn:Callable, classify_fn
         items, summary = run_audit(rows=rows, audit_settings=audit_settings, judge_fn=judge_path,
                                    path_check_fn=check_path, reuse_fn=reuse_path,
                                    reuse_existing=reuse_existing, parallel=parallel_count)
+
+        #==============================================================
+        # [bong][2026-12-21] MD-024 보존기간 점검 : 공개구분 유형(mismatch_type)은 그대로, retention_* 칸 · 요약만 더함
+        #==============================================================
+        retention_table = None
+        if retention_fn is not None:
+            retention_table = retention_fn()
+        apply_retention_checks(items=items, rows=rows, table=retention_table)
+        summary["retention_summary"] = summarize_retention(items=items)
+        #==============================================================
         elapsed_ms = int((time.time() - start_time) * 1000)
 
         # 7) 저장 (classify_results 는 건드리지 않음 — 점검 테이블만)
@@ -301,6 +320,7 @@ def register_audit_routes(fastapi_app:FastAPI, settings_fn:Callable, classify_fn
         response_body:dict = dict(audit_record)
         response_body["saved"] = saved
         response_body["reused"] = summary["reused"]
+        response_body["retention_summary"] = summary["retention_summary"]   # [bong][2026-12-21] MD-024
         response_body["note"] = REPORT_NOTE
         if request.include_items:
             response_body["items"] = _with_labels(items=items)

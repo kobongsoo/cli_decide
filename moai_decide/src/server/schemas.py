@@ -183,11 +183,16 @@ class ClassifyResult(BaseModel):
     manual_override:Optional[bool] = Field(default=None, description="true 면 같은 문서를 사람이 이미 정해 final_grade 가 그 등급 (US3)")
     # [bong][2026-12-16] MD-004 택소노미 판정 결과 (options.taxonomy 가 있을 때만)
     taxonomy_result:Optional[dict] = Field(default=None, description="{taxonomy, dc_id, path, path_text, prob, levels, second, stopped_at_level, unassigned, rationale, …}")
+    # [bong][2026-12-21] MD-023 문서유형 판별 (DOC_TYPE.ENABLED 일 때만, 꺼지면 null — 등급 · 확률은 바꾸지 않음)
+    doc_type:Optional[dict] = Field(default=None, description="{taxonomy, id, name, group_id, group, path_text, prob, second:[{id, name, prob}], status(ok|unassigned|skipped|error), source(vlm|cad_fixed), reliability(reference|production), grade_hint, hint_conflict, rationale, vlm_calls, elapsed_sec, error}")
     # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade = max(업무 기본등급, 내용 판정), code · probs 는 내용 판정 그대로)
     grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향)")
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
+    # [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (RETENTION.ENABLED 일 때만, 꺼져 있으면 둘 다 null — 등급 · 확률과 무관)
+    retention:Optional[dict] = Field(default=None, description="보존기간 · 처리 권고 {period, disposition(이관|폐기|재검토, 권고만), source: code|dc_id|folder, matched, name, inherited} — 업무 코드 · dc_id · 폴더가 주어졌을 때만 (AI 추정 업무는 안 씀)")
+    retention_note:Optional[str] = Field(default=None, description="retention 이 null 인 이유 ('업무 정보가 없어 보존기간을 정하지 않음' · '보존 규칙 없음' …)")
     #==============================================================
     # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (컨테이너 결과만, 그 밖에는 모두 null)
     #   => code 는 하위 최고 등급, probs 는 하위 확률의 noisy-OR 를 세 등급(합 1)으로 바꾼 값, confidence 는 결정 항목의 값
@@ -258,6 +263,34 @@ class ModelsResponse(BaseModel):
     # [bong][2026-12-16] MD-008 : DWG 변환기 상태 {backend, fallback, tool_path, available, gpl, error}
     cad_dwg_converter:Optional[dict] = Field(default=None, description="CAD DWG 변환기 상태")
     timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] MD-025 GET /models/card 응답 (JSON) — 만드는 곳은 src/server/model_card.py build_card()
+#   => 필수 절 : models · policy_version · engine_version · evaluations · training_data · data_handling · generated_at
+#----------------------------------------------------------------------
+class ModelCardResponse(BaseModel):
+    """GET /models/card 응답"""
+    card_format:int = Field(description="카드 형식 판")
+    title:str = Field(default="", description="카드 제목 (model_card.yaml CARD_TITLE)")
+    notice:str = Field(default="", description="자동 생성 안내")
+    generated_at:str = Field(description="생성 시각 (서버 지역 시간대 ISO)")
+    server_name:str = Field(default="", description="서버 이름 (MODEL_CARD.SERVER_NAME, 비면 컴퓨터 이름)")
+    engine_version:str = Field(description="판정 엔진 판 'moai_decide <판>'")
+    policy_version:Optional[str] = Field(default=None, description="정책 묶음 지문 (GET /policy/version 과 같음)")
+    policy_loaded_at:Optional[str] = Field(default=None, description="정책 지문 계산 시각")
+    policy_components:list = Field(default_factory=list, description="정책 구성 요소 [{name, sha256, loaded_at}]")
+    models_fingerprint:dict = Field(default_factory=dict, description="모델 지문 (GET /policy/version 의 models 와 같음)")
+    models:list = Field(default_factory=list, description="모델 개요 [{role, name, fingerprint, backend, loaded, status, base_url, evaluation_note}]")
+    intended_use:str = Field(default="", description="용도")
+    training_data:list = Field(default_factory=list, description="학습 데이터 출처 [{model, source, customer_data, note, legal_review}]")
+    training_data_legal_review:str = Field(default="", description="'법무 검토 전' | '법무 검토 완료'")
+    evaluations:list = Field(default_factory=list, description="평가 수치 [{name, value, kind, kind_label, report_file, quote, verified, warnings}]")
+    limitations:list = Field(default_factory=list, description="한계")
+    data_handling:dict = Field(default_factory=dict, description="데이터 처리 고지 {statement, statement_auto, outbound, …}")
+    history:list = Field(default_factory=list, description="갱신 이력 [{role, value, first_seen, last_seen, result_count, current}]")
+    warnings:list = Field(default_factory=list, description="경고 (외부 주소 · 근거 없는 수치 · 낡은 보고서 등)")
+    elapsed_ms:int = Field(default=0, description="카드 생성 시간(ms)")
 
 
 #----------------------------------------------------------------------

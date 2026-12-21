@@ -28,6 +28,10 @@ from typing import Optional, Tuple
 
 import yaml  # pip install PyYAML
 
+# [bong][2026-12-21] MD-024 찾기 공용 함수 (보존기간 규칙과 같은 키 · 같은 상속 규칙을 쓰려고 떼어 냄, 동작 동일)
+#   => normalize_folder 는 예전처럼 이 모듈에서도 import 할 수 있게 그대로 내보낸다
+from src.policy.rule_lookup import normalize_folder, sort_folder_rules, lookup_dc_id_rule, lookup_folder_rule
+
 # 전역 변수들 선언
 #----------------------------------------------------------------------
 GRADE_RANK = {"O": 0, "S": 1, "C": 2}       # 클수록 높은 등급 (기존 경계 규칙과 같음)
@@ -59,7 +63,7 @@ class BusinessGradeTable:
     def __init__(self, by_code:dict, by_dc_id:dict, by_folder:list, taxonomy=None, path:str=""):
         self.by_code = by_code
         self.by_dc_id = by_dc_id
-        self.by_folder = sorted(by_folder, key=lambda rule: -len(rule["prefix"]))   # 가장 긴 접두가 먼저 걸리게
+        self.by_folder = sort_folder_rules(by_folder)   # 가장 긴 접두가 먼저 걸리게 ([bong][2026-12-21] MD-024 공용 함수)
         self.taxonomy = taxonomy
         self.path = path
 
@@ -72,45 +76,28 @@ class BusinessGradeTable:
     # -out: found:dict|None = {"grade", "name", "matched": 매핑에서 찾은 dc_id, "inherited": 조상에서 왔는지}
     #------------------------------------------------------------------
     def lookup_dc_id(self, dc_id:str) -> Optional[dict]:
-        if not dc_id:
+        # [bong][2026-12-21] MD-024 : 찾기 본체는 rule_lookup.lookup_dc_id_rule (보존기간과 공용), 돌려주는 모양은 그대로
+        found = lookup_dc_id_rule(by_dc_id=self.by_dc_id, taxonomy=self.taxonomy, dc_id=dc_id)
+        if found is None:
             return None
-
-        # 분류체계를 모르면(또는 체계에 없는 dc_id 면) 정확히 같은 키만
-        candidate_ids:list = [dc_id]
-        if self.taxonomy is not None and dc_id in self.taxonomy.nodes:
-            candidate_ids = list(reversed(self.taxonomy.path_ids(dc_id)))   # [자기, 부모, …, 최상위]
-
-        for candidate_id in candidate_ids:
-            if candidate_id in self.by_dc_id:
-                rule = self.by_dc_id[candidate_id]
-                return {"grade": rule["grade"], "name": rule.get("name", ""), "matched": candidate_id,
-                        "inherited": candidate_id != dc_id}
-        return None
+        rule = found["rule"]
+        return {"grade": rule["grade"], "name": rule.get("name", ""), "matched": found["matched"],
+                "inherited": found["inherited"]}
 
     #------------------------------------------------------------------
     # 폴더 경로로 기본등급 찾기 : 가장 긴 접두 규칙 (US1 시나리오 4)
     #   => 윈도우 경로 '\' 는 '/' 로 바꿔 비교, 접두 끝의 '*' 는 무시 ('/인사/*' == '/인사/')
     #------------------------------------------------------------------
     def lookup_folder(self, folder_path:str) -> Optional[dict]:
-        if not folder_path:
+        # [bong][2026-12-21] MD-024 : 찾기 본체는 rule_lookup.lookup_folder_rule (보존기간과 공용)
+        found = lookup_folder_rule(sorted_folder_rules=self.by_folder, folder_path=folder_path)
+        if found is None:
             return None
-        normalized_path = normalize_folder(folder_path)
-        for rule in self.by_folder:
-            if normalized_path.startswith(rule["prefix"]):
-                return {"grade": rule["grade"], "name": rule.get("name", ""), "matched": rule["prefix"]}
-        return None
+        rule = found["rule"]
+        return {"grade": rule["grade"], "name": rule.get("name", ""), "matched": found["matched"]}
 
 
-#------------------------------------------------------------------
-# 폴더 경로 정리 : '\' → '/', 끝에 '/' 붙임 ('/인사' 와 '/인사/평가' 를 같은 규칙으로 잡기 위해)
-#------------------------------------------------------------------
-def normalize_folder(folder_path:str) -> str:
-    normalized_path = str(folder_path).replace("\\", "/").strip()
-    if normalized_path.endswith("*"):
-        normalized_path = normalized_path[:-1]
-    if not normalized_path.endswith("/"):
-        normalized_path += "/"
-    return normalized_path
+# [bong][2026-12-21] MD-024 : normalize_folder 는 src/policy/rule_lookup.py 로 옮김 (위 import 로 이 모듈에서도 그대로 쓸 수 있음)
 
 
 #------------------------------------------------------------------

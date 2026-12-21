@@ -24,6 +24,11 @@ from src.server.registry_audit import (
     MISMATCH_TYPES, MISMATCH_LABELS, TYPE_MATCH,
     ITEM_COMPARE_MATCH, ITEM_COMPARE_MISMATCH, ITEM_COMPARE_UNRELIABLE, ITEM_COMPARE_NONE,
 )
+# [bong][2026-12-21] MD-024 보존기간 점검 열 · 집계 (보존기간을 점검한 행이 있을 때만 리포트에 넣음 → 없으면 예전 모양 그대로)
+from src.server.retention_audit import (
+    RETENTION_CHECKS, RETENTION_CHECK_LABELS, RETENTION_REPORT_NOTE, CHECK_MATCH, CHECK_NOT_CHECKED,
+    has_retention_checks, retention_check_label, summarize_retention,
+)
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -37,6 +42,9 @@ CSV_HEADER:list = [
     "판정등급", "판정확률", "추정호수", "추정호수확률", "호수비교", "불일치유형", "불일치유형코드",
     "재사용", "검토상태", "분류결과ID", "근거",
 ]
+
+# [bong][2026-12-21] MD-024 보존기간 점검 열 (보존기간을 점검한 점검일 때만 CSV 끝에 붙임)
+RETENTION_CSV_HEADER:list = ["등록부_보존기간", "규칙_보존기간(권고)", "보존기간점검", "보존기간점검코드", "보존기간_설명"]
 
 # 호수 비교 코드 → 이름
 ITEM_COMPARE_LABELS:dict = {
@@ -69,7 +77,13 @@ def build_csv(audit:dict) -> str:
 
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(CSV_HEADER)
+
+    # [bong][2026-12-21] MD-024 : 보존기간을 점검한 행이 있으면 보존기간 열을 끝에 붙임
+    include_retention = has_retention_checks(items=audit.get("items") or [])
+    header_row:list = list(CSV_HEADER)
+    if include_retention:
+        header_row.extend(RETENTION_CSV_HEADER)
+    writer.writerow(header_row)
 
     for item in audit.get("items") or []:
         mismatch_type = item.get("mismatch_type", "")
@@ -95,6 +109,16 @@ def build_csv(audit:dict) -> str:
             item.get("request_id") or "",
             item.get("reason") or "",
         ]
+        # [bong][2026-12-21] MD-024 보존기간 칸
+        if include_retention:
+            retention_check = item.get("retention_check") or ""
+            row_values.extend([
+                item.get("retention_register") or "",
+                item.get("retention_expected") or "",
+                retention_check_label(retention_check),
+                retention_check,
+                item.get("retention_note") or "",
+            ])
         writer.writerow(row_values)
 
     return output.getvalue()
@@ -239,6 +263,10 @@ def build_html(audit:dict) -> str:
     parts.append(f"<p>호수 일치율(등급 일치 · 추정 성공 행): {_esc(rate_text)} — 일치 {item_compare.get('match', 0)}, "
                  f"불일치 {item_compare.get('mismatch', 0)}, 참고 불가 {item_compare.get('unreliable', 0)}</p>")
 
+    # [bong][2026-12-21] MD-024 보존기간 점검 표 (점검한 행이 있을 때만, 항목에서 직접 셈)
+    if has_retention_checks(items=items):
+        parts.append(_retention_html(items=items))
+
     # 6) 유형별 행 목록 (일치는 맨 끝)
     for mismatch_type in MISMATCH_TYPES:
         type_items:list = []
@@ -267,4 +295,46 @@ def build_html(audit:dict) -> str:
         parts.append("</table>")
 
     parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-21] MD-024 보존기간 점검 HTML 조각 : 점검 결과별 건수 + 일치 아닌 행 목록 ('권고' 안내)
+# -in : items:list = 점검 항목 (retention_* 칸 포함)
+# -out: html_part:str
+#------------------------------------------------------------------
+def _retention_html(items:list) -> str:
+    parts:list = []
+    retention_summary = summarize_retention(items=items)
+    retention_counts = retention_summary["counts"]
+
+    # 1) 결과별 건수 (불일치가 맨 위)
+    parts.append("<h2>보존기간 점검 (권고)</h2>")
+    parts.append(f"<p class=\"note\">{_esc(RETENTION_REPORT_NOTE)}</p>")
+    parts.append("<table id=\"retention-counts\"><tr><th>점검 결과</th><th>코드</th><th>건수</th></tr>")
+    for check_value in RETENTION_CHECKS:
+        is_problem = check_value not in (CHECK_MATCH, CHECK_NOT_CHECKED) and retention_counts[check_value] > 0
+        row_class = " class=\"risk\"" if is_problem else ""
+        parts.append(f"<tr{row_class}><td>{_esc(RETENTION_CHECK_LABELS[check_value])}</td><td>{_esc(check_value)}</td>"
+                     f"<td class=\"num\" data-retention=\"{_esc(check_value)}\">{retention_counts[check_value]}</td></tr>")
+    parts.append("</table>")
+
+    # 2) 일치 · 점검 안 함이 아닌 행 목록
+    problem_items:list = []
+    for item in items:
+        check_value = item.get("retention_check") or CHECK_NOT_CHECKED
+        if check_value not in (CHECK_MATCH, CHECK_NOT_CHECKED):
+            problem_items.append(item)
+    if problem_items:
+        parts.append("<table><tr><th>행</th><th>등록번호</th><th>제목</th><th>등록부 보존기간</th>"
+                     "<th>규칙 보존기간(권고)</th><th>점검</th><th>설명</th></tr>")
+        for item in problem_items:
+            parts.append(
+                f"<tr><td class=\"num\">{_esc(item.get('row_no'))}</td><td>{_esc(item.get('register_no'))}</td>"
+                f"<td>{_esc(item.get('title'))}</td><td>{_esc(item.get('retention_register'))}</td>"
+                f"<td>{_esc(item.get('retention_expected'))}</td>"
+                f"<td>{_esc(retention_check_label(item.get('retention_check')))}</td>"
+                f"<td>{_esc(item.get('retention_note'))}</td></tr>"
+            )
+        parts.append("</table>")
     return "\n".join(parts)

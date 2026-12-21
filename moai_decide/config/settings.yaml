@@ -355,6 +355,28 @@ DETECTORS:
   APPLY_GRADE: false                  # true 면 탐지된 탐지기의 기본 등급으로 최종 등급을 올림(상향만, review_reason detector_raise). false = 표시만
 
 #----------------------------------------------------------------------
+# [bong][2026-12-21] MD-023 공공 · 방산 문서유형 판별 (src/classifier/doc_type.py, 응답 result.doc_type)
+#   => 문서 분류마다 문서유형 팩(2단 : 상위 묶음 → 유형)으로 택소노미 분류기를 한 번 더 돌린다 (섞기 끔 → VLM 2회 더)
+#   => 등급 · 확률 · 최종 등급은 바꾸지 않는다. 유형의 기본 등급은 doc_type.grade_hint · hint_conflict · 근거 문장에만 쓴다
+#   => CAD 는 모델 없이 CAD_TYPE_ID('도면'). 이미지 · 동영상 · 음성은 판정하지 않음 (doc_type = null)
+#   => TAXONOMY.ENABLED 와 별개 (팩은 TAXONOMY.SETS 에 적지 않아도 GET /taxonomies 에 보이고 정책 지문 'taxonomy:<TAXONOMY>' 로 들어감)
+#   => 바꾼 뒤 POST /policy/reload 로 다시 읽음 (고객 확장 파일이 깨지면 이전 팩 유지 · 409)
+#----------------------------------------------------------------------
+DOC_TYPE:
+  ENABLED: false                      # 기본 꺼짐. true 면 문서 · CAD 응답에 doc_type (꺼짐이면 doc_type = null, 등급 결과는 같음)
+  FILE: "config/taxonomies/doc_types_public.yaml"   # 문서유형 팩 (상대 경로는 moai_decide 기준)
+  EXTENSION_FILE: ""                  # 고객 확장 파일 (같은 형식 — 같은 ID 는 칸 덮어쓰기, ACTIVE: false 면 끄기, 새 ID 는 더하기)
+  TAXONOMY: "doc_types_public"        # 분류체계 이름 (GET /taxonomies/{이름} · 정책 지문 이름)
+  PERMUTATIONS_BY_LEVEL: [1, 1]       # 단계별 보기 순서 섞기 횟수 — 섞기 끔 (택소노미 PoC : 섞기 이득 없음)
+  MIN_PROB: 0.35                      # 묶음 1위 확률이 이보다 낮으면 unassigned (1 · 2위 후보만) — 측정 뒤 조정
+  STOP_PROB: 0.5                      # 유형 1위 확률이 이보다 낮으면 묶음까지만 (status unassigned, group 만 채움)
+  SECOND_MIN_PROB: 0.1                # 2위 후보로 보일 최소 확률 (최종 확률 기준)
+  MIN_TEXT_CHARS: 50                  # 글이 이보다 적으면 판정하지 않음 (status skipped, 스캔 이미지 PDF 등)
+  RELIABILITY: "reference"            # reference(참고용) | production(운영용) — 상위 묶음 적중 90% · 유형 top-1 80% 를 넘고 사용자가 확인한 뒤에만 production
+  HINT_TO_REVIEW: false               # true 면 힌트 충돌을 트리아지 검토 사유(doc_type_hint_conflict)로 (TRIAGE.ENABLED 필요, 약한 사유만 덮음)
+  CAD_TYPE_ID: "drawing"              # CAD 파일에 붙일 유형 ID (팩에 이 노드가 있으면 이름 · 묶음 · 힌트를 씀)
+
+#----------------------------------------------------------------------
 # [bong][2026-12-16] MD-005 업무 기본등급 상속과 내용 기반 상향 (N2SF 참조가이드 대응)
 #   => 최종 등급 = max(업무 기본등급, 내용 판정). 업무 정보는 요청 options.business_code · dc_id · folder_path 로 받음
 #   => 매핑은 기관마다 다르므로 기본은 꺼 둠. 매핑을 채운 뒤 ENABLED: true + 서버 재시작
@@ -365,6 +387,19 @@ BUSINESS_GRADE:
   TAXONOMY: ""                        # dc_id 하위 분류 상속 · AI 추정에 쓸 분류체계 (TAXONOMY.SETS 의 이름, 예 "empower")
   INFER: false                        # true 면 업무 정보가 없는 문서를 택소노미 판정(MD-004)으로 업무 추정해 상속
   INFER_MIN_PROB: 0.8                 # AI 추정 확률이 이 이상일 때만 상속 (아래면 business_inferred_candidate 로만 남김)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (분류 결과 retention, 등록부 점검 retention_check)
+#   => 업무 코드 · dc_id · 폴더를 업무 기본등급(MD-005)과 같은 순서(BY_CODE > BY_DC_ID > BY_FOLDER)로 찾아 보존기간을 알려 줌
+#   => AI 추정 업무로는 내지 않음(설정으로도 못 켬). 처리(이관 · 폐기 · 재검토)는 권고일 뿐, 파일을 지우거나 옮기지 않음
+#   => 등급 · 확률은 바뀌지 않음. 규칙을 채운 뒤 ENABLED: true + 서버 재시작 (규칙만 바꾸면 POST /policy/reload)
+#----------------------------------------------------------------------
+RETENTION:
+  ENABLED: false                         # true 면 /classify 결과에 retention · retention_note 를 채우고 등록부 점검에 보존기간 칸을 더함
+  FILE: "config/retention_rules.yaml"    # 보존 규칙 파일 (상대 경로는 moai_decide 기준)
+  TAXONOMY: ""                           # dc_id 하위 분류 상속에 쓸 분류체계 (비면 BUSINESS_GRADE.TAXONOMY)
+  ALLOWED_PERIODS: ["1년", "3년", "5년", "10년", "30년", "준영구", "영구"]   # 이 밖의 보존기간 줄은 무시하고 경고 (공공기록물법 시행령 제26조)
+  DISPOSITIONS: ["이관", "폐기", "재검토"]   # 처리 권고 값 (이 밖이면 그 줄 무시)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-16] MD-006 재분류 배치 (POST /reclassify → 비동기 작업 큐, ASYNC.ENABLED 필요)
@@ -475,6 +510,11 @@ AUDIT:
     items: ["비공개호수", "호수", "비공개사유", "items"]
     register_no: ["등록번호", "문서번호", "register_no"]
     title: ["제목", "title"]
+    # [bong][2026-12-21] MD-024 보존기간 점검 (보존기간 열이 있고 RETENTION.ENABLED 면 행마다 retention_check, 없으면 not_checked)
+    retention: ["보존기간", "보존연한", "retention"]
+    business_code: ["단위과제코드", "업무코드", "business_code"]   # 행의 업무 키 → retention_rules.yaml BY_CODE
+    dc_id: ["분류코드", "문서분류", "dc_id"]                       # → BY_DC_ID (조상 상속)
+    folder: ["폴더", "폴더경로", "저장폴더", "folder_path", "folder"]   # → BY_FOLDER (가장 긴 접두)
   DISCLOSURE_MAP:               # 공개구분 표기 → 정규 값 (공백을 뺀 뒤 맞춤, 괄호 안 숫자는 호수로 따로 읽음)
     "공개": "public"
     "부분공개": "partial"
@@ -491,3 +531,18 @@ AUDIT:
   MIN_GRADE_PROB: 0.0           # 판정 확률이 이 미만이면 근거에 '(판정 확률 낮음, 참고)' 만 덧붙임 (유형은 그대로)
   REASON_MAX_CHARS: 200         # 리포트 · 응답에 넣을 판정 근거 요약 최대 글자 수
   ITEMS_LIMIT: 1000             # GET /audit/{audit_id} 가 기본으로 돌려줄 최대 항목 수
+
+#----------------------------------------------------------------------
+# [bong][2026-12-21] MD-025 AI 모델 카드 · 데이터 처리 고지 (GET /models/card, src/server/model_card.py)
+#   => 지금 적재된 모델 · 지문(/policy/version 과 같은 값) · 정책 지문 · 엔진 판 + FILE 의 평가 수치 · 학습 데이터 · 고지 문구
+#      + 이 설정 파일의 바깥으로 나가는 주소 점검(이 컴퓨터 · 사설망 · 공인망)을 한 장으로 낸다 (format=json | html | md)
+#   => 공인 주소가 하나라도 있으면 '외부 전송 없음' 문구를 자동으로 쓰지 않고 경고한다
+#   => 설명서 : doc/모델카드_사용설명서_20261221.md
+#----------------------------------------------------------------------
+MODEL_CARD:
+  ENABLED: true                       # false 면 GET /models/card 가 503
+  FILE: "config/model_card.yaml"      # 사람이 관리하는 카드 원본 (상대 경로는 moai_decide 기준)
+  DOC_DIR: "../doc"                   # 평가 보고서 폴더 (상대 경로는 moai_decide 기준). YAML 의 report 는 이 폴더 안 파일 이름만
+  FORMATS: ["json", "html", "md"]     # 허용 출력 형식 (목록 밖 format 은 400)
+  SERVER_NAME: ""                     # 카드에 적을 서버 이름 (빈 값이면 컴퓨터 이름)
+  PRIVATE_HOST_SUFFIXES: []           # 사설망으로 볼 기관 내부 도메인 꼬리 (예: [".corp.example.kr"]). 점 없는 이름 · .local 등은 이미 사설망

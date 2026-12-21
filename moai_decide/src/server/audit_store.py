@@ -73,6 +73,16 @@ ITEM_COLUMNS:list = [
     "row_no", "input_path", "register_no", "title", "disclosure_raw", "disclosure_norm", "register_items",
     "expected_grade", "request_id", "judged_grade", "judged_prob", "estimated_item", "estimated_prob",
     "mismatch_type", "item_compare", "reused", "judge_elapsed_ms", "review_status", "reason",
+    # [bong][2026-12-21] MD-024 보존기간 점검 칸 (공개구분 유형 mismatch_type 과 따로)
+    "retention_register", "retention_expected", "retention_check", "retention_note",
+]
+
+# [bong][2026-12-21] MD-024 : 예전 DB 의 audit_items 에 없으면 붙일 칸 (ALTER TABLE ADD COLUMN — 기존 행은 NULL)
+RETENTION_ITEM_COLUMNS:list = [
+    ("retention_register", "TEXT"),   # 등록부 보존기간 (원문)
+    ("retention_expected", "TEXT"),   # 규칙 보존기간 (정규 값)
+    ("retention_check", "TEXT"),      # match | mismatch | no_rule | register_empty | not_checked
+    ("retention_note", "TEXT"),       # 설명
 ]
 
 
@@ -105,6 +115,16 @@ class AuditStore:
         conn.execute(CREATE_AUDITS_SQL)
         conn.execute(CREATE_AUDIT_ITEMS_SQL)
         conn.execute(CREATE_AUDIT_ITEMS_INDEX_SQL)
+
+        # [bong][2026-12-21] MD-024 : 보존기간 칸이 없는 예전 테이블이면 칸만 붙임 (칸 이름 · 형식은 위 상수 — 사용자 입력 아님)
+        existing_columns:list = []
+        for column_info in conn.execute("PRAGMA table_info(audit_items)").fetchall():
+            existing_columns.append(column_info[1])   # (cid, name, type, …) 중 이름
+        for column_name, column_type in RETENTION_ITEM_COLUMNS:
+            if column_name not in existing_columns:
+                conn.execute(f"ALTER TABLE audit_items ADD COLUMN {column_name} {column_type}")
+                print(f"*AuditStore=>칸 추가: audit_items.{column_name}")
+
         conn.commit()
         conn.close()
 
