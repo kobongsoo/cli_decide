@@ -153,6 +153,18 @@ SECURITY:
   BLOCK_PRIVATE_URLS: true       # true 면 내부망·localhost URL 을 막음 (서버가 사내 주소를 대신 요청하는 SSRF 방지)
   INCLUDE_EXCERPT: true          # true 면 응답 근거에 추출 글·대사 앞 200자를 담음 (운영에서는 false 권장)
 
+# ── 최소 웹 화면 (/ui) ───────────────────────────────────
+# [bong][2026-12-24] MD-037 새로 추가 (src/server/web_ui.py · src/web/)
+#   => 켜고 서버를 다시 시작하면 http://127.0.0.1:9100/ui 에서 파일 · 주소를 판정하고 애매한 문서를 검토한다
+#   => SECURITY.API_KEY 가 비어 있으면 서버와 같은 컴퓨터에서만 열린다. 로그인은 없다 (적은 이름을 그대로 믿음)
+WEB_UI:
+  ENABLED: false                 # true 여야 /ui 가 열림 (false 면 404)
+  URL_INPUT: true                # 주소(URL) 입력 칸. 인터넷이 막힌 기관은 false
+  TMP_DIR: "data/ui_uploads"     # 받은 파일을 잠시 두는 폴더 (판정이 끝나면 지움). SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함
+  MAX_FILE_MB: 50                # 문서 · 이미지 · CAD 최대 크기
+  MAX_MEDIA_MB: 500              # 음성 · 동영상 최대 크기 (유튜브는 LIMITS.MAX_DOWNLOAD_MB)
+  MAX_WAITING: 20                # 한꺼번에 받아 두는 최대 건수 (넘으면 잠시 뒤에 하라고 알림)
+
 # ── LLM 분류 서버 점검 ───────────────────────────────────
 # [bong][2026-12-09] 새로 추가 (src/classifier/llm_selfcheck.py 참고)
 #   => 8082 에 C/S/O LoRA 어댑터가 실제로 붙었는지, 정답이 분명한 문장 3개로 확인한다.

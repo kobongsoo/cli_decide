@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<!-- MD-037 최소 웹 화면 (판정 · 검토). 여는 법 : 서버를 켜고 http://127.0.0.1:9100/ui — 인터넷에서 받는 것이 없다 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>moai_decide</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/style.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+  <strong>moai_decide</strong>
+  <div role="tablist" aria-label="화면 고르기">
+    <button role="tab" id="tab-judge" aria-selected="true" aria-controls="panel-judge">판정</button>
+    <button role="tab" id="tab-review" aria-selected="false" aria-controls="panel-review" tabindex="-1">검토 <span id="need-count"></span></button>
+  </div>
+  <label class="who">이름 <input id="who" maxlength="40" autocomplete="off"></label>
+</div></header>
+<main>
+  <noscript><p class="card err">이 화면은 자바스크립트가 켜져 있어야 합니다.</p></noscript>
+  <p id="page-error" class="card err" role="alert" hidden></p>
+
+  <!-- API 키가 있는 서버에서만 보임 -->
+  <form id="key-form" class="card" hidden>
+    <h2>접속 키</h2>
+    <p class="mute">관리자에게 받은 키를 넣으세요. 이 창을 닫으면 잊습니다.</p>
+    <label>키 <input id="key" type="password" autocomplete="off"></label> <button class="main">들어가기</button>
+    <p class="err" id="key-error" role="alert"></p>
+  </form>
+
+  <div id="app" hidden>
+    <section id="panel-judge" role="tabpanel" aria-labelledby="tab-judge">
+      <div class="drop" id="drop">
+        <p><strong>파일을 여기에 놓으세요</strong></p>
+        <button class="main" id="pick">파일 고르기</button>
+        <input type="file" id="file" hidden>
+        <p class="mute"><span id="limits"></span>, 한 번에 1개<br>올린 파일은 판정이 끝나면 지웁니다</p>
+        <form id="url-form" novalidate hidden>
+          <label for="url">또는 주소(URL)</label>
+          <input id="url" type="url" placeholder="https://…" aria-describedby="url-help" autocomplete="off">
+          <button>판정</button>
+        </form>
+        <p class="mute" id="url-help" hidden>파일로 바로 가는 주소나 유튜브 주소</p>
+        <p class="err" id="judge-error" role="alert"></p>
+      </div>
+      <div id="busy" class="card" hidden>
+        <p role="status" id="busy-status"></p>
+        <p class="mute" id="busy-time"></p>
+        <p class="mute" id="busy-note"></p>
+      </div>
+      <div id="result" class="card" tabindex="-1" hidden>
+        <div id="result-body"></div>
+        <button class="main" id="go-review">검토하기</button>
+        <button id="again">다른 파일 판정</button>
+      </div>
+    </section>
+
+    <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
+      <button id="filter-need" aria-pressed="true"></button>
+      <button id="filter-wait" aria-pressed="false"></button>
+      <p id="review-status" role="status" class="mute"></p>
+      <div class="list" id="list"></div>
+      <p><button id="more" hidden>더 보기</button></p>
+      <div id="detail" class="card" tabindex="-1" hidden></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

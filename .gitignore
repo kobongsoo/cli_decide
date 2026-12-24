@@ -9,3 +9,6 @@ moai_decide/tests/samples/videos/
 # [bong][2026-12-18] MD-022 이미지 임베딩 모델 가중치(반입본) · 예시 임베딩 캐시 — 저장소에 넣지 않음
 moai_decide/models/
 moai_decide/data/image_examples_cache.json
+
+# [bong][2026-12-24] MD-037 웹 화면이 받은 파일 (판정 뒤 지우지만 도중에 남을 수 있음) — 저장소에 넣지 않음
+moai_decide/data/ui_uploads/

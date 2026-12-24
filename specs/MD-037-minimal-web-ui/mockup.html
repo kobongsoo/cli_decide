@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- MD-037 최소 웹 화면 시안. 서버와 연결되지 않으며 파일 이름 · 확률은 모두 지어낸 값이다. 여는 법 : 브라우저로 이 파일을 연다 -->
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>moai_decide 화면 시안</title>
+<style>
+:root{--ink:#1c2430;--mute:#5b6675;--line:#d5dbe3;--bg:#f4f6f8;--main:#1f4e8c;--C:#a3221b;--S:#8a5200;--O:#1d6b3c}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:16px/1.55 "Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:var(--ink);background:var(--bg)}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.bar{max-width:820px;margin:auto;padding:10px 20px;display:flex;gap:8px 20px;align-items:center;flex-wrap:wrap}
+main{max-width:820px;margin:auto;padding:24px 20px}
+button,input{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:#fff;border-radius:6px;padding:8px 16px;color:var(--ink)}
+button.main{background:var(--main);border-color:var(--main);color:#fff}
+:focus-visible{outline:3px solid #7fb0ee;outline-offset:2px}
+[role=tab]{border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 6px}[role=tab][aria-selected=true]{border-color:var(--main);font-weight:700}
+.who{margin-left:auto;color:var(--mute);font-size:14px}.who input{width:92px;padding:4px 8px;border:1px solid var(--line);border-radius:6px}
+.drop{border:2px dashed #9aa8b8;border-radius:10px;background:#fff;padding:36px 20px;text-align:center}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px;margin-top:16px}
+.grade{display:inline-block;min-width:78px;text-align:center;color:#fff;font-weight:700;border-radius:6px;padding:3px 10px;white-space:nowrap}
+.C{background:var(--C)}.S{background:var(--S)}.O{background:var(--O)}
+.mute{color:var(--mute);font-size:14px}.warn{border-left:4px solid var(--S);padding-left:12px;margin:14px 0}.err{color:var(--C)}
+.prob{display:grid;grid-template-columns:64px 1fr 44px;gap:10px;align-items:center;margin:4px 0}.prob i{display:block;height:10px;border-radius:3px}
+.row{display:grid;grid-template-columns:90px 1fr 1fr 96px;gap:12px;width:100%;text-align:left;align-items:center;border-radius:0;border-width:0 0 1px;padding:12px}
+.row[aria-pressed=true]{background:#e8f0fa}.list{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:12px}
+#yt{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}#url{flex:1 1 220px;max-width:380px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:6px}
+fieldset{border:0;padding:0;margin:14px 0}fieldset label{display:inline-block;margin-right:20px}textarea{font:inherit;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px}
+.note{background:#e9edf2;text-align:center;font-size:13px;padding:4px}h2{font-size:19px;margin:0 0 4px;overflow-wrap:anywhere}
+@media(max-width:600px){.row{grid-template-columns:90px 1fr}.row span:nth-child(n+3){grid-column:2}.who{margin-left:0}}
+</style></head><body>
+<div class="note">시안입니다. 실제로 판정하지 않으며 자료는 지어낸 것입니다.</div>
+<header><div class="bar"><strong>moai_decide</strong><div role="tablist"><button role="tab" id="t1" aria-selected="true">판정</button> <button role="tab" id="t2" aria-selected="false">검토 <span id="n"></span></button></div>
+<label class="who">이름 <input id="who" value="김담당"></label></div></header>
+<main>
+<section id="p1"><div class="drop" id="drop"><p><strong>파일을 여기에 놓으세요</strong></p><button class="main" id="pick">파일 고르기</button><p class="mute">문서 · 이미지 · CAD는 50MB, 음성 · 동영상은 500MB까지, 한 번에 1개<br>올린 파일은 판정이 끝나면 지웁니다</p>
+<form id="yt"><label for="url">또는 주소(URL)</label><input id="url" placeholder="https://…" aria-describedby="urlHelp" autocomplete="off"><button>판정</button></form><p class="mute" id="urlHelp">파일로 바로 가는 주소나 유튜브 주소</p><p class="err" id="urlMsg" role="alert"></p></div>
+<div id="busy" class="card" role="status" hidden></div>
+<div id="res" class="card" hidden><div id="resBody"></div><button class="main" id="go">검토하기</button> <button id="again">다른 파일 판정</button></div></section>
+<section id="p2" hidden><button id="f1"></button> <button id="f2"></button><div class="list" id="list"></div><div id="detail" class="card" hidden></div></section>
+</main>
+<script>
+// 지어낸 자료 : state need = 검토 필요, wait = 하향 승인 대기
+const NAMES = {C: "C 기밀", S: "S 민감", O: "O 공개"}, ORDER = "OSC";
+const docs = [
+  {f: "견적서.hwpx", g: "S", p: [15, 80, 5], why: "C일 가능성이 있음", d: "제7호: 업체별 단가가 있어 영업비밀에 해당할 수 있음", t: "12-24 13:02", state: "need"},
+  {f: "행사 안내문.pdf", g: "O", p: [2, 26, 72], why: "S일 가능성이 있음", d: "비공개 사유를 찾지 못했지만 담당자 연락처가 있음", t: "12-24 11:40", state: "need"},
+  {f: "주간보고.docx", g: "S", p: [3, 61, 36], why: "O로 내려 달라는 요청", d: "요청자 박대리: 이미 공개된 내용임", t: "12-23 17:15", state: "wait", by: "박대리", to: "O"},
+  {f: "유튜브 영상 (youtu.be)", g: "O", p: [1, 3, 96], why: "", d: "비공개 사유를 찾지 못함. 말소리는 앞 20분까지만 들었습니다.", t: "", state: "auto"}];
+const $ = id => document.getElementById(id);
+let filter = "need", picked = null;
+const badge = g => `<span class="grade ${g}">${NAMES[g]}</span>`;
+const body = d => `<h2>${d.f}</h2><p>${badge(d.g)} &nbsp;AI 확신 ${Math.max(...d.p)}%${d.kind ? ` · 종류: ${d.kind}` : ""}</p>${d.why ? `<p class="warn"><strong>검토 필요:</strong> ${d.why}</p>` : "<p>검토가 필요하지 않습니다.</p>"}<p>${d.d}</p>` +
+  ["C", "S", "O"].map((g, i) => `<div class="prob"><span>${NAMES[g]}</span><i class="${g}" style="width:${d.p[i]}%"></i><span>${d.p[i]}%</span></div>`).join("");
+function tab(n) { [1, 2].forEach(i => { $("p" + i).hidden = i !== n; $("t" + i).setAttribute("aria-selected", i === n); }); draw(); }
+function draw() {
+  const count = s => docs.filter(d => d.state === s).length;
+  $("n").textContent = count("need"); $("f1").textContent = "검토 필요 " + count("need"); $("f2").textContent = "승인 대기 " + count("wait");
+  $("f1").setAttribute("aria-pressed", filter === "need"); $("f2").setAttribute("aria-pressed", filter === "wait");
+  $("f1").style.fontWeight = filter === "need" ? 700 : 400; $("f2").style.fontWeight = filter === "wait" ? 700 : 400;
+  const rows = docs.filter(d => d.state === filter);
+  $("list").innerHTML = rows.map(d => `<button class="row" aria-pressed="${d === picked}" data-i="${docs.indexOf(d)}">${badge(d.g)}<span>${d.f}</span><span class="mute">${d.why}</span><span class="mute">${d.t}</span></button>`).join("") || '<p class="mute" style="padding:12px">검토할 문서가 없습니다.</p>';
+  $("list").querySelectorAll("button").forEach(b => b.onclick = () => { picked = docs[b.dataset.i]; draw(); });
+  $("detail").hidden = !picked || picked.state !== filter; if ($("detail").hidden) return;
+  const up = g => ORDER.indexOf(g) > ORDER.indexOf(picked.g);
+  $("detail").innerHTML = body(picked) + (filter === "wait"
+    ? `<p><strong>${NAMES[picked.g]} → ${NAMES[picked.to]}</strong></p><button class="main" id="ok">승인</button> <button id="no">반려</button><p class="err" id="msg" role="alert"></p>`
+    : `<fieldset><legend><strong>최종 등급</strong></legend>${["C", "S", "O"].map(g => `<label><input type="radio" name="g" value="${g}" ${g === picked.g ? "checked" : ""}> ${NAMES[g]}${g === picked.g ? " 그대로" : up(g) ? "로 올림" : "로 내림"}</label>`).join("")}</fieldset><label>사유 (내릴 때는 꼭 적습니다)<textarea id="why" rows="2"></textarea></label><p class="err" id="msg" role="alert"></p><button class="main" id="save">저장</button>`);
+  const done = () => { picked = null; draw(); };
+  if (filter === "wait") {
+    $("ok").onclick = () => { if ($("who").value.trim() === picked.by) return $("msg").textContent = "내려 달라고 요청한 사람은 승인할 수 없습니다. 다른 담당자가 승인해 주세요."; picked.state = "done"; done(); };
+    $("no").onclick = () => { picked.state = "done"; done(); };
+  } else $("save").onclick = () => {
+    const g = document.querySelector("[name=g]:checked").value, down = g !== picked.g && !up(g);
+    if (!$("who").value.trim()) { $("msg").textContent = "위쪽에 이름을 먼저 적어 주세요."; return $("who").focus(); }
+    if (down && !$("why").value.trim()) { $("msg").textContent = "등급을 내리려면 사유를 적어 주세요."; return $("why").focus(); }
+    if (down) Object.assign(picked, {state: "wait", to: g, by: $("who").value.trim(), why: g + "로 내려 달라는 요청"}); else picked.state = "done"; done(); };
+}
+function run(d, video) {
+  $("drop").hidden = true; $("busy").hidden = false; let sec = 0;
+  const show = () => $("busy").innerHTML = `<strong>${d.f}</strong> 판정하는 중 · ${sec}초 지남` + (video ? '<p class="mute">음성과 동영상은 몇 분 걸릴 수 있습니다.<br>창을 닫아도 판정은 계속되고, 검토가 필요하면 검토 탭에 나옵니다.</p>' : ""); show();
+  const timer = setInterval(() => { sec++; show(); }, 1000);
+  setTimeout(() => { clearInterval(timer); $("busy").hidden = true; $("resBody").innerHTML = body(d); $("go").hidden = d.state !== "need"; $("res").hidden = false; }, video ? 3200 : 900); }
+// 시안용 주소 검사 : 실제로는 서버가 파일을 받아 보고 정한다. -out: 오류 글 또는 {자료, 오래 걸리는지}
+const KINDS = {문서: "pdf|docx?|hwpx?|xlsx?|pptx?|txt", 이미지: "jpe?g|png|webp|gif", CAD: "dxf|dwg|step|stp|iges|igs|stl", 음성: "mp3|wav|m4a|flac|ogg|aac", 동영상: "mp4|mov|webm|mkv|avi"};
+function readUrl(text) {
+  let u; try { u = new URL(text.trim()); } catch { return "주소를 https:// 부터 넣어 주세요."; }
+  if (!/^https?:$/.test(u.protocol)) return "http 또는 https 주소만 넣을 수 있습니다.";
+  const h = u.hostname;
+  if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[)/.test(h)) return "사내 주소는 받을 수 없습니다. 파일로 올려 주세요.";
+  const tube = ["youtube.com", "www.youtube.com", "m.youtube.com"].includes(h);
+  if (tube || h === "youtu.be") {
+    const id = tube ? u.searchParams.get("v") || (u.pathname.match(/^\/shorts\/([^/]+)/) || [])[1] : u.pathname.slice(1);
+    return /^[\w-]{11}$/.test(id || "") ? {name: "youtu.be/" + id, kind: "동영상", slow: true} : "유튜브 영상 하나의 주소를 넣어 주세요."; }
+  const name = u.pathname.split("/").pop(), kind = Object.keys(KINDS).find(k => new RegExp("\\.(" + KINDS[k] + ")$", "i").test(name));
+  return kind ? {name: h + " / " + name, kind, slow: kind === "음성" || kind === "동영상"} : "파일로 바로 가는 주소가 아닙니다. 파일을 내려받아 올려 주세요."; }
+$("yt").onsubmit = e => { e.preventDefault(); const r = readUrl($("url").value), bad = typeof r === "string"; $("urlMsg").textContent = bad ? r : "";
+  if (bad) return $("url").focus(); const d = {...docs[3], f: r.name, kind: r.kind}; if (r.kind !== "동영상") d.d = "비공개 사유를 찾지 못함."; run(d, r.slow); };
+$("t1").onclick = () => tab(1); $("t2").onclick = () => tab(2); $("pick").onclick = () => run(docs[0], false);
+$("drop").ondragover = e => e.preventDefault(); $("drop").ondrop = e => { e.preventDefault(); run(docs[0], false); };
+$("go").onclick = () => { filter = "need"; picked = docs[0]; tab(2); }; $("again").onclick = () => { $("res").hidden = true; $("drop").hidden = false; };
+$("f1").onclick = () => { filter = "need"; draw(); }; $("f2").onclick = () => { filter = "wait"; draw(); }; draw();
+</script></body></html>

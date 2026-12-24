@@ -176,6 +176,7 @@ from src.classifier.backends import load_profile
 from src.server.result_store import get_result_store
 # [bong][2026-12-09] 보안 검사 (입력 경로 제한 · API 키)
 from src.server.security import validate_source_path, is_api_key_valid
+from src.server.web_ui import WebUiService, register_web_ui_routes, OPEN_PATHS as WEB_UI_OPEN_PATHS   # [bong][2026-12-24] MD-037
 # [bong][2026-12-16] MD-001 비동기 분류 : 작업 큐 · 콜백 · 콜백 주소 검사
 from src.server.security import is_callback_url_allowed
 from src.server.job_queue import JobStore, JobWorker, compute_source_hash
@@ -264,6 +265,9 @@ SETTINGS_PATH = os.path.join(os.path.dirname(__file__), "../../config/settings.y
 def _verify_api_key(request:Request):
     if request.url.path == "/health":
         return   # 상태 확인은 키 없이 허용
+    # [bong][2026-12-24] MD-037 : 웹 화면 틀(HTML · JS · CSS · 종류 목록)은 키 없이 열림 — 화면에서 키를 넣어야 자료가 보임
+    if request.url.path in WEB_UI_OPEN_PATHS:
+        return
 
     given_key = request.headers.get("X-API-Key", "")
     if not is_api_key_valid(given_key=given_key, settings=_load_settings()):
@@ -281,6 +285,7 @@ def _verify_api_key(request:Request):
 async def _lifespan(fastapi_app:FastAPI):
     startup_event()       # 설정 · 정책 · 분류기 준비
     start_async_jobs()    # [bong][2026-12-16] 비동기 분류 작업 큐 · 워커 시작 (ASYNC.ENABLED 일 때만)
+    _g_web_ui.start()     # [bong][2026-12-24] MD-037 웹 화면 (WEB_UI.ENABLED 일 때만, 남은 임시 파일 정리)
     yield
     stop_async_jobs()     # [bong][2026-12-16] 워커 종료 (처리 중 작업은 다음 시작 때 복구)
     close_all_parsers()   # 열어 둔 문서 파서(DocParser) 닫기
@@ -6343,4 +6348,9 @@ register_audit_routes(fastapi_app=app, settings_fn=_audit_settings, classify_fn=
                       retention_fn=lambda: _g_retention.table_for_audit())   # [bong][2026-12-21] MD-024 등록부 보존기간 점검
 # [bong][2026-12-21] MD-024 GET /policy/retention (본체는 src/server/retention_service.py)
 register_retention_routes(fastapi_app=app, service=_g_retention)
+
+# [bong][2026-12-24] MD-037 /ui 최소 웹 화면 (본체는 src/server/web_ui.py) — 판정은 /classify 와 같은 _classify_and_save
+_g_web_ui = WebUiService(settings_fn=lambda: _load_settings(), classify_fn=lambda request: _classify_and_save(request=request),
+                         result_store_fn=lambda: get_result_store())
+register_web_ui_routes(fastapi_app=app, service=_g_web_ui)
 #==============================================================
