@@ -344,6 +344,17 @@ class OutboundTest(unittest.TestCase):
         for secret_part in ["admin", "secret", "key=abc", "/t"]:
             self.assertNotIn(secret_part, dumped)
 
+    # [bong][2026-12-23] MD-029 : 'env:이름' 주소는 환경변수의 실제 값으로 점검, 없으면 건너뜀
+    def test_env_address(self):
+        settings = {"MCP": {"MOAI_URL": "env:MOAI_TEST_CARD_URL"}}
+        os.environ.pop("MOAI_TEST_CARD_URL", None)
+        self.assertEqual(scan_outbound(settings=settings), [])
+        os.environ["MOAI_TEST_CARD_URL"] = "http://8.8.8.8:9100"
+        try:
+            self.assertEqual(scan_outbound(settings=settings)[0]["scope"], "public")
+        finally:
+            os.environ.pop("MOAI_TEST_CARD_URL", None)
+
     def test_scan_rules(self):   # 키 이름 고정 없이 *_URL · '://' 값 · *_HOSTS 목록, 숫자 · 불 값은 무시
         settings = {"A": {"STT_URL": "stt.local:9000", "NOTE": "see http://8.8.8.8/x 참고", "BLOCK_PRIVATE_URLS": True,
                           "URL_HEAD_TIMEOUT_SEC": 3, "NESTED": [{"EMBED_URL": "http://[::1]:7000"}]},

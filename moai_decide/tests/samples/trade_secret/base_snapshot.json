@@ -1,0 +1,334 @@
+{
+ "critical": {
+  "document": {
+   "error": null,
+   "repository": null,
+   "result": {
+    "business_default": null,
+    "business_inferred_candidate": null,
+    "business_key": null,
+    "children": null,
+    "code": "C",
+    "confidence": 0.9629,
+    "container": null,
+    "doc_type": null,
+    "final_grade": "C",
+    "fingerprint": null,
+    "grade_source": null,
+    "label": "critical",
+    "manual_override": false,
+    "partial": null,
+    "probs": {
+     "critical": 0.9629,
+     "open": 0.0185,
+     "secure": 0.0185
+    },
+    "probs_combined": null,
+    "processing": {
+     "audio": null,
+     "audio_transcribed": false,
+     "cad": null,
+     "embedding_matched_docs": 0,
+     "extracted_text_length": 36,
+     "frames_analyzed": 0,
+     "pages_processed": 0,
+     "video": null
+    },
+    "provisional_grade": null,
+    "rationale": {
+     "agency": "",
+     "criteria_default_grade": "",
+     "criteria_id": "",
+     "criteria_name": "",
+     "criteria_prob": null,
+     "criteria_status": "",
+     "detail": "법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보 (확률: critical: 96.3%, secure: 1.8%, open: 1.8%)",
+     "estimated_item": "",
+     "estimated_items": [],
+     "fewshot": {},
+     "keywords": [
+      "비밀"
+     ],
+     "policy_item": "1~4",
+     "primary_reason": "critical 등급 — 제9조 1~4호 범위 (세부 호수는 판정하지 않음)"
+    },
+    "retention": null,
+    "retention_note": null,
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "taxonomy_result": null
+   },
+   "source_type": "document",
+   "status": "success",
+   "system_id": null
+  },
+  "messages": [
+   {
+    "content": "You are a strict classifier. Read the question, the options and the input, then answer with exactly one option letter (for example: A). Do not explain.",
+    "role": "system"
+   },
+   {
+    "content": "Question: 공공기관 정보공개 규정에 따르면 이 문서의 보안 등급은 무엇인가?\n\nOptions:\nA. Critical: 법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보\nB. Secure: 감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보\nC. Open: 위 비공개 사유에 해당하지 않아 공개해도 되는 정보 (공표 목적 문서, 비공개 필요성이 사라진 정보 포함)\n\nInput:\nA 부대 배치 계획과 비밀 좌표를 적은 가상의 내부 보고서입니다.\n\nAnswer with one letter (A/B/C):",
+    "role": "user"
+   }
+  ],
+  "text": {
+   "cached": false,
+   "error": null,
+   "result": {
+    "code": "C",
+    "confidence": 0.9629,
+    "detail": "법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보 (확률: critical: 96.3%, secure: 1.8%, open: 1.8%)",
+    "judged_chars": 36,
+    "keywords": [
+     "비밀"
+    ],
+    "label": "critical",
+    "policy_item": "1~4",
+    "primary_reason": "critical 등급 — 제9조 1~4호 범위 (세부 호수는 판정하지 않음)",
+    "probs": {
+     "critical": 0.9629,
+     "open": 0.0185,
+     "secure": 0.0185
+    },
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "spans": [
+     {
+      "end": 14,
+      "in_judged_part": true,
+      "keyword": "비밀",
+      "start": 12
+     }
+    ],
+    "text_length": 36,
+    "truncated": false
+   },
+   "status": "success"
+  }
+ },
+ "open": {
+  "document": {
+   "error": null,
+   "repository": null,
+   "result": {
+    "business_default": null,
+    "business_inferred_candidate": null,
+    "business_key": null,
+    "children": null,
+    "code": "O",
+    "confidence": 0.9629,
+    "container": null,
+    "doc_type": null,
+    "final_grade": "O",
+    "fingerprint": null,
+    "grade_source": null,
+    "label": "open",
+    "manual_override": false,
+    "partial": null,
+    "probs": {
+     "critical": 0.0185,
+     "open": 0.9629,
+     "secure": 0.0185
+    },
+    "probs_combined": null,
+    "processing": {
+     "audio": null,
+     "audio_transcribed": false,
+     "cad": null,
+     "embedding_matched_docs": 0,
+     "extracted_text_length": 39,
+     "frames_analyzed": 0,
+     "pages_processed": 0,
+     "video": null
+    },
+    "provisional_grade": null,
+    "rationale": {
+     "agency": "",
+     "criteria_default_grade": "",
+     "criteria_id": "",
+     "criteria_name": "",
+     "criteria_prob": null,
+     "criteria_status": "",
+     "detail": "위 비공개 사유에 해당하지 않아 공개해도 되는 정보 (확률: critical: 1.8%, secure: 1.8%, open: 96.3%)",
+     "estimated_item": "",
+     "estimated_items": [],
+     "fewshot": {},
+     "keywords": [
+      "보도자료"
+     ],
+     "policy_item": "O",
+     "primary_reason": "open 등급 — 제9조 비공개 사유(1~8호)에 해당하지 않음"
+    },
+    "retention": null,
+    "retention_note": null,
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "taxonomy_result": null
+   },
+   "source_type": "document",
+   "status": "success",
+   "system_id": null
+  },
+  "messages": [
+   {
+    "content": "You are a strict classifier. Read the question, the options and the input, then answer with exactly one option letter (for example: A). Do not explain.",
+    "role": "system"
+   },
+   {
+    "content": "Question: 공공기관 정보공개 규정에 따르면 이 문서의 보안 등급은 무엇인가?\n\nOptions:\nA. Critical: 법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보\nB. Secure: 감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보\nC. Open: 위 비공개 사유에 해당하지 않아 공개해도 되는 정보 (공표 목적 문서, 비공개 필요성이 사라진 정보 포함)\n\nInput:\nC 공원 개장을 알리는 가상의 보도자료입니다. 누구나 볼 수 있습니다.\n\nAnswer with one letter (A/B/C):",
+    "role": "user"
+   }
+  ],
+  "text": {
+   "cached": false,
+   "error": null,
+   "result": {
+    "code": "O",
+    "confidence": 0.9629,
+    "detail": "위 비공개 사유에 해당하지 않아 공개해도 되는 정보 (확률: critical: 1.8%, secure: 1.8%, open: 96.3%)",
+    "judged_chars": 39,
+    "keywords": [
+     "보도자료"
+    ],
+    "label": "open",
+    "policy_item": "O",
+    "primary_reason": "open 등급 — 제9조 비공개 사유(1~8호)에 해당하지 않음",
+    "probs": {
+     "critical": 0.0185,
+     "open": 0.9629,
+     "secure": 0.0185
+    },
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "spans": [
+     {
+      "end": 21,
+      "in_judged_part": true,
+      "keyword": "보도자료",
+      "start": 17
+     }
+    ],
+    "text_length": 39,
+    "truncated": false
+   },
+   "status": "success"
+  }
+ },
+ "secure": {
+  "document": {
+   "error": null,
+   "repository": null,
+   "result": {
+    "business_default": null,
+    "business_inferred_candidate": null,
+    "business_key": null,
+    "children": null,
+    "code": "S",
+    "confidence": 0.9629,
+    "container": null,
+    "doc_type": null,
+    "final_grade": "S",
+    "fingerprint": null,
+    "grade_source": null,
+    "label": "secure",
+    "manual_override": false,
+    "partial": null,
+    "probs": {
+     "critical": 0.0185,
+     "open": 0.0185,
+     "secure": 0.9629
+    },
+    "probs_combined": null,
+    "processing": {
+     "audio": null,
+     "audio_transcribed": false,
+     "cad": null,
+     "embedding_matched_docs": 0,
+     "extracted_text_length": 40,
+     "frames_analyzed": 0,
+     "pages_processed": 0,
+     "video": null
+    },
+    "provisional_grade": null,
+    "rationale": {
+     "agency": "",
+     "criteria_default_grade": "",
+     "criteria_id": "",
+     "criteria_name": "",
+     "criteria_prob": null,
+     "criteria_status": "",
+     "detail": "감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보 (확률: critical: 1.8%, secure: 96.3%, open: 1.8%)",
+     "estimated_item": "",
+     "estimated_items": [],
+     "fewshot": {},
+     "keywords": [
+      "입찰",
+      "인사"
+     ],
+     "policy_item": "5~8",
+     "primary_reason": "secure 등급 — 제9조 5~8호 범위 (세부 호수는 판정하지 않음)"
+    },
+    "retention": null,
+    "retention_note": null,
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "taxonomy_result": null
+   },
+   "source_type": "document",
+   "status": "success",
+   "system_id": null
+  },
+  "messages": [
+   {
+    "content": "You are a strict classifier. Read the question, the options and the input, then answer with exactly one option letter (for example: A). Do not explain.",
+    "role": "system"
+   },
+   {
+    "content": "Question: 공공기관 정보공개 규정에 따르면 이 문서의 보안 등급은 무엇인가?\n\nOptions:\nA. Critical: 법령상 비밀, 국가안보·국방·외교, 국민의 생명·신체·재산 보호, 진행 중인 재판·수사에 관한 정보\nB. Secure: 감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보\nC. Open: 위 비공개 사유에 해당하지 않아 공개해도 되는 정보 (공표 목적 문서, 비공개 필요성이 사라진 정보 포함)\n\nInput:\nB 용역 입찰 평가와 인사 자료, 거래처 원가를 적은 가상의 문서입니다.\n\nAnswer with one letter (A/B/C):",
+    "role": "user"
+   }
+  ],
+  "text": {
+   "cached": false,
+   "error": null,
+   "result": {
+    "code": "S",
+    "confidence": 0.9629,
+    "detail": "감사·입찰계약·기술개발·인사관리·의사결정 과정, 개인정보, 법인 영업비밀, 부동산 투기 우려 정보 (확률: critical: 1.8%, secure: 96.3%, open: 1.8%)",
+    "judged_chars": 40,
+    "keywords": [
+     "입찰",
+     "인사"
+    ],
+    "label": "secure",
+    "policy_item": "5~8",
+    "primary_reason": "secure 등급 — 제9조 5~8호 범위 (세부 호수는 판정하지 않음)",
+    "probs": {
+     "critical": 0.0185,
+     "open": 0.0185,
+     "secure": 0.9629
+    },
+    "review_reason": null,
+    "review_status": "auto_confirmed",
+    "spans": [
+     {
+      "end": 7,
+      "in_judged_part": true,
+      "keyword": "입찰",
+      "start": 5
+     },
+     {
+      "end": 14,
+      "in_judged_part": true,
+      "keyword": "인사",
+      "start": 12
+     }
+    ],
+    "text_length": 40,
+    "truncated": false
+   },
+   "status": "success"
+  }
+ }
+}

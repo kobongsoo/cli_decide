@@ -356,7 +356,7 @@ def _parse_item(entry, number:str):
 
 #------------------------------------------------------------------
 # 폴더의 기관 세부기준 파일을 모두 읽는다. (깨진 파일은 그 기관만 빼고 나머지는 적재)
-#   => 폴더 바로 아래의 *.yaml · *.yml 만 (하위 폴더 · 심볼릭 링크 · '.' 으로 시작하는 파일은 무시)
+#   => 폴더 바로 아래의 *.yaml · *.yml 만 (하위 폴더 · 심볼릭 링크 · '.' 으로 시작하는 파일 · *.draft.yaml 은 무시)
 # -in : folder:str = 'config/agency_criteria'
 # -option : max_choices:int = '해당 없음' 포함 보기 상한 (default=10)
 # -out: agencies:dict = {'seoul': AgencyCriteria, …}, errors:dict = {'broken.yaml': '오류 설명', …}
@@ -372,6 +372,9 @@ def load_agency_dir(folder:str, max_choices:int=DEFAULT_MAX_CHOICES):
         # 1) 대상 파일만 고르기
         is_yaml = file_name.endswith(".yaml") or file_name.endswith(".yml")
         if not is_yaml or file_name.startswith("."):
+            continue
+        # [bong][2026-12-23] MD-030 : 자동 초안({기관}.draft.yaml)은 담당자가 승인하기 전이라 읽지 않음 (오류로도 세지 않음)
+        if file_name.endswith(".draft.yaml") or file_name.endswith(".draft.yml"):
             continue
         full_path = os.path.join(folder, file_name)
         if os.path.islink(full_path) or not os.path.isfile(full_path):

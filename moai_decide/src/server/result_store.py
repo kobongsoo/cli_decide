@@ -22,6 +22,7 @@
 #----------------------------------------------------------------------
 
 import os
+import re   # [bong][2026-12-24] MD-028 프로파일 이름 검사
 import sqlite3
 import json
 from datetime import datetime
@@ -314,13 +315,20 @@ REVIEW_REASON_ORDER_SQL = (
     "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
     "WHEN 'inferred_business_raise' THEN 4 WHEN 'detector_raise' THEN 4 "   # [bong][2026-12-16] MD-005 · [bong][2026-12-18] MD-021 탐지기 상향
     "WHEN 'fewshot_raise' THEN 4 "             # [bong][2026-12-18] MD-022 이미지 유형 예시 상향
-    "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 WHEN 'sample_audit' THEN 7 ELSE 8 END"
+    "WHEN 'fingerprint_raise' THEN 4 "         # [bong][2026-12-22] MD-027 원본 지문 일치 상향
+    "WHEN 'doc_chunks_truncated' THEN 5 "      # [bong][2026-12-22] MD-026 긴 문서를 상한까지만 봄
+    "WHEN 'low_confidence' THEN 5 WHEN 'low_margin' THEN 6 "
+    "WHEN 'cluster_propagated' THEN 7 "        # [bong][2026-12-22] MD-013 군집 전파 표본 점검
+    "WHEN 'sample_audit' THEN 7 ELSE 8 END"
 )
 
 # 검토 상태가 바뀌는 사이 다른 요청이 먼저 바꿨을 때 (update_review 가 돌려주는 값)
 REVIEW_UPDATE_OK = 0
 REVIEW_UPDATE_CONFLICT = 1009
 REVIEW_UPDATE_ERROR = 1010
+
+# [bong][2026-12-22] MD-013 : update_review 의 plan 에 들어 있으면 함께 바꾸는 칸 (군집 전파 · 되돌리기만 씀, 기존 검토는 넣지 않음)
+REVIEW_EXTRA_COLUMNS = ["review_reason", "provisional_grade", "grade_source", "reviewer", "reviewed_at"]
 
 
 #######################################################################################################
@@ -877,6 +885,17 @@ class ResultStore:
             conn = sqlite3.connect(self.db_path, timeout=10)
             conn.execute("BEGIN IMMEDIATE")   # 쓰기 잠금을 먼저 잡아 두 검토가 엇갈리지 않게
 
+            #==============================================================
+            # [bong][2026-12-22] MD-013 : 군집 전파는 '사람이 정하지 않았고 등급이 계산할 때 그대로'일 때만 반영
+            #   => 쓰기 잠금 안에서 확인하므로, 계산과 반영 사이에 들어온 사람 결정을 덮어쓰지 않는다
+            #==============================================================
+            if plan.get("guard_not_manual"):
+                guard_row = conn.execute("SELECT COALESCE(manual_override, 0), COALESCE(final_grade, code) "
+                                         "FROM classify_results WHERE request_id = ?", (request_id,)).fetchone()
+                if guard_row is None or guard_row[0] != 0 or guard_row[1] != from_grade:
+                    conn.rollback()
+                    return -1, REVIEW_UPDATE_CONFLICT
+
             # 1) 지금 상태가 읽었을 때와 같을 때만 바꿈 (IS : NULL 끼리도 같다고 봄)
             if set_reviewer:
                 update_sql = ("UPDATE classify_results SET review_status = ?, final_grade = ?, pending_grade = ?, "
@@ -893,6 +912,12 @@ class ResultStore:
             if cursor.rowcount != 1:
                 conn.rollback()
                 return -1, REVIEW_UPDATE_CONFLICT
+
+            # [bong][2026-12-22] MD-013 : 전파 사유 · 등급 출처 등 (칸 이름은 위 상수라 f-string 으로 넣어도 안전)
+            for column_name in REVIEW_EXTRA_COLUMNS:
+                if column_name in plan:
+                    conn.execute(f"UPDATE classify_results SET {column_name} = ? WHERE request_id = ?",
+                                 (plan[column_name], request_id))
 
             # 2) 이력
             history_cursor = conn.execute(
@@ -1040,8 +1065,16 @@ class ResultStore:
             # 3) 검토로 보낸 비율 (표본 · 사람 확정 유지 제외, 이미 검토한 것도 포함 — 트리아지 당시 기준)
             routed_count = conn.execute(
                 "SELECT COUNT(*) FROM classify_results WHERE status = 'success' AND review_status IS NOT NULL "
-                "AND review_reason IS NOT NULL AND review_reason NOT IN ('sample_audit', 'manual_override_kept')"
+                "AND review_reason IS NOT NULL AND review_reason NOT IN ('sample_audit', 'manual_override_kept', "
+                "'cluster_propagated')"   # [bong][2026-12-22] MD-013 : 전파는 트리아지가 보낸 것이 아님
             ).fetchone()[0]
+
+            # [bong][2026-12-22] MD-013 : 군집 전파로 반영된 결과의 상태별 건수 (needs_review = 표본 점검 대기)
+            cluster_by_status:dict = {}
+            for status_value, count in conn.execute(
+                    "SELECT review_status, COUNT(*) FROM classify_results "
+                    "WHERE review_reason = 'cluster_propagated' GROUP BY review_status").fetchall():
+                cluster_by_status[status_value] = count
             review_rate = 0.0
             if triaged_total:
                 review_rate = routed_count / triaged_total
@@ -1049,6 +1082,11 @@ class ResultStore:
             # 4) 표본 점검 결과 : 판정(code)과 사람이 정한 최종 등급(final_grade) 비교
             sample_total = conn.execute(
                 "SELECT COUNT(*) FROM classify_results WHERE review_reason = 'sample_audit'").fetchone()[0]
+            # [bong][2026-12-24] MD-034 : 공표 원문 제안이 붙은 결과 (사람이 전에 정한 등급 · 군집 전파로 정해진 것은 이 제안을 보고 정한 게 아니라 뺌)
+            public_rows = conn.execute(
+                "SELECT review_status, final_grade, processing_json FROM classify_results "
+                "WHERE status = 'success' AND processing_json LIKE '%\"public_match\"%' "
+                "AND COALESCE(review_reason, '') NOT IN ('manual_override_kept', 'cluster_propagated')").fetchall()
             sample_rows = conn.execute(
                 "SELECT code, final_grade FROM classify_results "
                 "WHERE review_reason = 'sample_audit' AND review_status = 'reviewed' AND manual_override = 1"
@@ -1081,6 +1119,8 @@ class ResultStore:
                 "pending_by_reason": pending_by_reason,
                 "pending_approval": by_status.get("pending_approval", 0),
                 "review_rate_excluding_sample": round(review_rate, 4),
+                "cluster_propagated": {"total": sum(cluster_by_status.values()), "by_status": cluster_by_status},   # [bong][2026-12-22] MD-013
+                "public_match": count_public_suggestions(public_rows),   # [bong][2026-12-24] MD-034
                 "sample_audit": {
                     "total": sample_total,
                     "reviewed": len(sample_rows),
@@ -1456,12 +1496,14 @@ class ResultStore:
     #    2) 바깥 : 그 최신 결과에 붙은 태그(시스템 · 저장소)로 거름 — 같은 문서는 최신 결과의 태그 하나만 (사용자 결정 1)
     # => SQL 에 들어가는 것은 상수 조각과 ? 자리표시자뿐, 값은 모두 scope_values 로 바인딩
     # -option : system_id · unassigned_only · repository · since · until · exclude_source_types (get_system_group_counts 와 같음)
+    # -option : include_removed:bool = True 면 공유폴더에서 지워진 파일도 넣음 (하향 이력용, default=False)
+    #           [bong][2026-12-23] MD-031 : 지워진 파일은 기록은 남기고 집계에서만 뺌 (사용자 결정 3)
     # -out: scope_where_sql:str = "id IN (SELECT MAX(id) …) AND system_id = ?"
     # -out: scope_values:tuple = 바인딩 값 (안쪽 → 바깥 순서)
     #######################################################################################################
     def _system_scope_where(self, system_id:Optional[str] = None, unassigned_only:bool = False,
                             repository:Optional[str] = None, since:str = "", until:str = "",
-                            exclude_source_types:Optional[list] = None):
+                            exclude_source_types:Optional[list] = None, include_removed:bool = False):
         #==============================================================
         # 1) 안쪽 조건 (최신 결과를 고르기 전에 거름) : 기간 · 입력 유형
         #==============================================================
@@ -1499,6 +1541,17 @@ class ResultStore:
             outer_parts.append("repository = ?")
             outer_values.append(repository)
 
+        #==============================================================
+        # [bong][2026-12-23] MD-031 : 공유폴더에서 지워진 파일의 결과 빼기
+        #   => 옮긴 파일 · 사본처럼 지금 있는 다른 파일이 이 문서의 판정에 기대고 있으면(source_doc_id) 남긴다.
+        #   => 스캔을 한 번도 켜지 않은 DB 에는 scan_snapshots 가 없으므로 조건을 붙이지 않는다 (예전과 같음).
+        #==============================================================
+        if not include_removed and self._has_scan_table():
+            outer_parts.append(
+                "NOT EXISTS (SELECT 1 FROM scan_snapshots gone WHERE gone.doc_id = classify_results.doc_id "
+                "AND gone.removed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM scan_snapshots live "
+                "WHERE live.source_doc_id = gone.doc_id AND live.removed_at IS NULL))")
+
         # 3) 합치기
         scope_where_sql = (f"id IN (SELECT MAX(id) FROM classify_results {inner_where_sql} "
                            f"GROUP BY COALESCE(doc_id, 'path:' || input_path))")
@@ -1506,6 +1559,18 @@ class ResultStore:
             scope_where_sql = scope_where_sql + " AND " + outer_part
         scope_values = tuple(inner_values) + tuple(outer_values)
         return scope_where_sql, scope_values
+
+    #######################################################################################################
+    # _has_scan_table — 공유폴더 스캔 기록 테이블이 있는지 (MD-031, src/server/repo_scanner.py 가 만듦)
+    # [bong][2026-12-23] 새로 추가
+    #######################################################################################################
+    def _has_scan_table(self) -> bool:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scan_snapshots'").fetchone()
+        finally:
+            conn.close()
+        return row is not None
 
     #######################################################################################################
     # get_grade_samples — 시스템 하나의 등급별 근거 표본 (리포트 ② 절, MD-015 US3 FR-006)
@@ -1659,7 +1724,8 @@ class ResultStore:
         #==============================================================
         scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, unassigned_only=unassigned_only,
                                                                  repository=repository,
-                                                                 exclude_source_types=exclude_source_types)
+                                                                 exclude_source_types=exclude_source_types,
+                                                                 include_removed=True)   # [bong][2026-12-23] MD-031 이력은 지워진 파일도 남김
         members_sql = (f"SELECT {DOC_KEY_SQL} AS doc_key FROM classify_results WHERE {scope_where_sql}")
 
         # 2) 이력 시각 조건
@@ -2345,6 +2411,30 @@ def diff_names(old_map:dict, new_map:dict) -> list:
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-24] MD-034 : 공표 원문 제안을 담당자가 얼마나 받아들였는지 센다. (GET /triage/stats 의 public_match)
+# -in : rows:list = [(review_status, final_grade, processing_json), …]
+# -out: counts:dict = {suggested: 제안 수, accepted: O 로 바꿈, kept: S 그대로 확정, raised: C 로 올림,
+#                      pending: 아직 안 봄 · 승인 대기, accept_rate: accepted / 사람이 정한 수 (정한 것이 없으면 None)}
+#------------------------------------------------------------------
+def count_public_suggestions(rows:list) -> dict:
+    counts:dict = {"suggested": 0, "accepted": 0, "kept": 0, "raised": 0, "pending": 0, "accept_rate": None}
+    name_of_grade = {"O": "accepted", "S": "kept", "C": "raised"}
+    for review_status, final_grade, processing_json in rows:
+        public_match = json.loads(processing_json).get("public_match") or {}
+        if not public_match.get("suggested_grade"):
+            continue   # 겹쳤지만 제안하지 않은 결과
+        counts["suggested"] += 1
+        if review_status == "reviewed" and final_grade in name_of_grade:
+            counts[name_of_grade[final_grade]] += 1
+        else:
+            counts["pending"] += 1
+    decided_count = counts["accepted"] + counts["kept"] + counts["raised"]
+    if decided_count:
+        counts["accept_rate"] = round(counts["accepted"] / decided_count, 4)
+    return counts
+
+
+#------------------------------------------------------------------
 # [bong][2026-12-16] MD-011 : 컨테이너 JSON 컬럼 → children · partial · probs_combined · container 키 (컨테이너가 아니면 키를 만들지 않음)
 #------------------------------------------------------------------
 def _decode_container_column(result_dict:dict):
@@ -2390,6 +2480,16 @@ _g_result_store:Optional[ResultStore] = None
 # get_result_store — 전역 ResultStore 인스턴스 반환
 # -out: ResultStore = 전역 ResultStore 인스턴스. 없으면 생성해서 반환.
 #------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 정책 프로파일로 켠 서버는 결과 DB 파일을 따로 씀 (공공 기준 결과 · 사람 확정 등급과 섞이지 않게)
+#   => 서버 시작 때 한 번, 저장소를 처음 쓰기 전에 부른다
+# -in : profile:str = 'trade_secret' → data/moai_decide_results_trade_secret.db
+def use_profile_db(profile:str):
+    global _g_result_store
+    assert re.fullmatch(r"[a-z0-9_]+", profile), f'profile is wrong: {profile}'
+    _g_result_store = ResultStore(db_path=DEFAULT_DB_PATH.replace(".db", f"_{profile}.db"))
+    print(f"*ResultStore=>정책 프로파일 결과 DB: {_g_result_store.db_path}")
+
+
 def get_result_store() -> ResultStore:
     """전역 ResultStore 인스턴스를 반환한다. 없으면 생성해서 반환."""
     global _g_result_store

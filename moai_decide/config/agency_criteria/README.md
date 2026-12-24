@@ -40,6 +40,20 @@ ITEMS:
 `detail` 에 "서울특별시 세부기준 6-03 '징계 · 범죄 기록' (확률 72%, 참고용)" 같은 문장이 붙습니다.
 세부기준을 쓴 결과의 `processing.policy_components` 에는 `agency_criteria:seoul` 지문이 들어갑니다.
 
+## 규정 문서에서 초안 만들기 (MD-030)
+
+기관이 준 세부기준 문서(pdf · hwp · hwpx · docx · txt)로 초안을 만들 수 있습니다. 자세한 것은 `doc/규정초안생성_사용설명서_20261223.md`.
+
+```bash
+.venv/bin/python tools/criteria_draft.py --agency busan --name "부산광역시" --source <문서> --source-version 2026-03-01
+# data/criteria_draft/busan_review.csv 를 엑셀로 검토 · 수정한 뒤
+.venv/bin/python tools/criteria_draft.py --approve busan
+```
+
+- 초안은 `busan.draft.yaml` 입니다. **서버는 `*.draft.yaml` 을 읽지 않습니다.** 승인해야 `busan.yaml` 이 생깁니다.
+- 초안에는 `SOURCE_SPAN`(원문 위치 · 인용) · `CONFIDENCE`(확신도) 칸이 더 붙습니다. 서버는 이 칸을 쓰지 않습니다.
+- 초안 · 검토표에는 기관 원문 글이 들어 있어 git 에 올라가지 않습니다(`.gitignore`). 승인본을 올릴지는 기관과 정합니다.
+
 ## 저작권 · 공개 저장소
 
 원문 PDF 는 이 폴더에 넣지 않습니다. `seoul.yaml` 은 원문 항목을 호별로 묶어 요약한 것이며 출처를 머리에 적었습니다.

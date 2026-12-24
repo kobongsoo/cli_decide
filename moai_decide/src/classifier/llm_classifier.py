@@ -45,6 +45,8 @@ from src.policy.policy_loader import CsoPolicy
 from src.policy.policy_loader import build_policy_reason
 # [bong][2026-12-09] 등급 설명 문장 공통 함수 (L3)
 from src.policy.policy_loader import build_grade_detail
+# [bong][2026-12-24] MD-028 정책 프로파일(영업비밀 등)의 근거 문장 · 낱말
+from src.policy.policy_loader import active_profile
 # [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 (mlx | vllm) — 모델 목록 · 라벨 토큰 번호 대조
 from src.classifier.backends import (
     TOKENS_MISMATCH,
@@ -546,6 +548,9 @@ class LlmClassifier:
         #   => 확인된 정보인 호수 '범위'(1~4 / 5~8 / O)만 적고, 세부 호수는 판정하지 않았음을 밝힌다.
         #==============================================================
         policy_item, primary_reason = build_policy_reason(grade=primary_grade)
+        profile_policy = active_profile(self.policy)   # [bong][2026-12-24] MD-028 : 정책 프로파일이면 그 문장
+        if profile_policy is not None:
+            policy_item, primary_reason = profile_policy.reason_of(grade=primary_grade)
 
         # 근거 텍스트 생성
         rationale = {
@@ -564,6 +569,9 @@ class LlmClassifier:
 
         [bong][2026-12-09] 공통 함수 build_grade_detail() 로 위임 (L3)
         """
+        profile_policy = active_profile(self.policy)   # [bong][2026-12-24] MD-028
+        if profile_policy is not None:
+            return profile_policy.detail_of(grade=grade, probs=probs)
         return build_grade_detail(grade=grade, probs=probs)
 
     def _extract_keywords(self, text:str) -> List[str]:
@@ -575,6 +583,9 @@ class LlmClassifier:
         # 기본 키워드 목록 (cso_policy.yaml의 조문 내용에서 추출)
         # [bong][2026-12-17] MD-014 : 모듈 상수 KEYWORD_LIST 로 옮김 (목록 · 순서 그대로)
         keyword_list = KEYWORD_LIST
+        profile_policy = active_profile(self.policy)   # [bong][2026-12-24] MD-028 : 정책 프로파일의 근거 낱말
+        if profile_policy is not None:
+            keyword_list = profile_policy.keywords
 
         found = []
         text_lower = text.lower()

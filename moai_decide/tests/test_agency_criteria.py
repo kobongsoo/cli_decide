@@ -604,5 +604,24 @@ class AgencyServerFlowTest(unittest.TestCase):
         self.assertEqual(row, ("needs_review", "agency_criteria_mismatch", "S"))
 
 
+#######################################################################################################
+# [bong][2026-12-23] MD-030 : 승인 전 초안(*.draft.yaml)은 읽지 않음
+#######################################################################################################
+class DraftFileSkipTest(unittest.TestCase):
+
+    def test_draft_is_skipped_without_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "testcity.yaml"), "w", encoding="utf-8") as approved_file:
+                approved_file.write(SMALL_AGENCY_YAML)
+            before = load_agency_dir(folder=folder)
+            for name in ("busan.draft.yaml", "testcity.draft.yaml", "busan-2.draft.yml"):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as draft_file:
+                    draft_file.write("깨진: [초안")
+            agencies, errors = load_agency_dir(folder=folder)
+        self.assertEqual(list(agencies), ["testcity"])
+        self.assertEqual(errors, {})
+        self.assertEqual(agencies["testcity"].fingerprint, before[0]["testcity"].fingerprint)
+
+
 if __name__ == "__main__":
     unittest.main()

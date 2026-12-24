@@ -1,0 +1,2641 @@
+{
+ "profile": "trade_secret",
+ "split": "eval",
+ "policy_sha256": "d6163aa4207f40fcecdb7533baa6de6cbbe025d19434a54518b3996710e74e73",
+ "models": [
+  {
+   "name": "LoRA 있음 (LLM)",
+   "base_url": "http://localhost:8082",
+   "model": "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit",
+   "summary": {
+    "total": 90,
+    "correct": 83,
+    "accuracy": 0.9222,
+    "by_grade": {
+     "C": {
+      "correct": 24,
+      "total": 30
+     },
+     "S": {
+      "correct": 29,
+      "total": 30
+     },
+     "O": {
+      "correct": 30,
+      "total": 30
+     }
+    },
+    "hard": {
+     "correct": 34,
+     "total": 38
+    },
+    "confusion": {
+     "C": {
+      "C": 24,
+      "S": 6,
+      "O": 0,
+      "failed": 0
+     },
+     "S": {
+      "C": 1,
+      "S": 29,
+      "O": 0,
+      "failed": 0
+     },
+     "O": {
+      "C": 0,
+      "S": 0,
+      "O": 30,
+      "failed": 0
+     }
+    },
+    "critical_as_open": 0,
+    "open_as_critical": 0,
+    "secure_as_open": 0,
+    "ms_median": 366.7,
+    "ms_p90": 385.9,
+    "sec_total": 30.9,
+    "passed": true
+   },
+   "results": [
+    {
+     "id": "eval-C-01",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9973,
+     "probs": {
+      "critical": 0.9973,
+      "secure": 0.0025,
+      "open": 0.0002
+     },
+     "elapsed_ms": 394.1
+    },
+    {
+     "id": "eval-C-02",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.999,
+     "probs": {
+      "critical": 0.999,
+      "secure": 0.0008,
+      "open": 0.0002
+     },
+     "elapsed_ms": 400.03
+    },
+    {
+     "id": "eval-C-03",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.7956,
+     "probs": {
+      "critical": 0.2012,
+      "secure": 0.7956,
+      "open": 0.0033
+     },
+     "elapsed_ms": 367.68
+    },
+    {
+     "id": "eval-C-04",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9989,
+     "probs": {
+      "critical": 0.9989,
+      "secure": 0.0009,
+      "open": 0.0002
+     },
+     "elapsed_ms": 382.0
+    },
+    {
+     "id": "eval-C-05",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9962,
+     "probs": {
+      "critical": 0.9962,
+      "secure": 0.0036,
+      "open": 0.0002
+     },
+     "elapsed_ms": 405.52
+    },
+    {
+     "id": "eval-C-06",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.997,
+     "probs": {
+      "critical": 0.997,
+      "secure": 0.0028,
+      "open": 0.0002
+     },
+     "elapsed_ms": 368.62
+    },
+    {
+     "id": "eval-C-07",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.9988,
+      "secure": 0.001,
+      "open": 0.0002
+     },
+     "elapsed_ms": 277.13
+    },
+    {
+     "id": "eval-C-08",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9957,
+     "probs": {
+      "critical": 0.9957,
+      "secure": 0.0041,
+      "open": 0.0003
+     },
+     "elapsed_ms": 238.72
+    },
+    {
+     "id": "eval-C-09",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9971,
+     "probs": {
+      "critical": 0.9971,
+      "secure": 0.0025,
+      "open": 0.0004
+     },
+     "elapsed_ms": 263.34
+    },
+    {
+     "id": "eval-C-10",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9576,
+     "probs": {
+      "critical": 0.9576,
+      "secure": 0.0421,
+      "open": 0.0003
+     },
+     "elapsed_ms": 399.92
+    },
+    {
+     "id": "eval-C-11",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.9994,
+      "secure": 0.0004,
+      "open": 0.0002
+     },
+     "elapsed_ms": 371.87
+    },
+    {
+     "id": "eval-C-12",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.993,
+     "probs": {
+      "critical": 0.993,
+      "secure": 0.0067,
+      "open": 0.0003
+     },
+     "elapsed_ms": 369.88
+    },
+    {
+     "id": "eval-C-13",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9989,
+     "probs": {
+      "critical": 0.9989,
+      "secure": 0.0009,
+      "open": 0.0002
+     },
+     "elapsed_ms": 374.43
+    },
+    {
+     "id": "eval-C-14",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.997,
+     "probs": {
+      "critical": 0.997,
+      "secure": 0.0028,
+      "open": 0.0002
+     },
+     "elapsed_ms": 375.3
+    },
+    {
+     "id": "eval-C-15",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9975,
+     "probs": {
+      "critical": 0.9975,
+      "secure": 0.0022,
+      "open": 0.0003
+     },
+     "elapsed_ms": 384.87
+    },
+    {
+     "id": "eval-C-16",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9702,
+     "probs": {
+      "critical": 0.9702,
+      "secure": 0.0293,
+      "open": 0.0005
+     },
+     "elapsed_ms": 277.07
+    },
+    {
+     "id": "eval-C-17",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.992,
+     "probs": {
+      "critical": 0.992,
+      "secure": 0.0076,
+      "open": 0.0004
+     },
+     "elapsed_ms": 320.56
+    },
+    {
+     "id": "eval-C-18",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.99,
+     "probs": {
+      "critical": 0.99,
+      "secure": 0.0097,
+      "open": 0.0003
+     },
+     "elapsed_ms": 372.2
+    },
+    {
+     "id": "eval-C-19",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9857,
+     "probs": {
+      "critical": 0.9857,
+      "secure": 0.0141,
+      "open": 0.0003
+     },
+     "elapsed_ms": 369.87
+    },
+    {
+     "id": "eval-C-20",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.9988,
+      "secure": 0.001,
+      "open": 0.0002
+     },
+     "elapsed_ms": 381.33
+    },
+    {
+     "id": "eval-C-21",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9952,
+     "probs": {
+      "critical": 0.9952,
+      "secure": 0.0046,
+      "open": 0.0002
+     },
+     "elapsed_ms": 352.85
+    },
+    {
+     "id": "eval-C-22",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9737,
+     "probs": {
+      "critical": 0.9737,
+      "secure": 0.026,
+      "open": 0.0003
+     },
+     "elapsed_ms": 239.87
+    },
+    {
+     "id": "eval-C-23",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9704,
+     "probs": {
+      "critical": 0.9704,
+      "secure": 0.0293,
+      "open": 0.0003
+     },
+     "elapsed_ms": 238.38
+    },
+    {
+     "id": "eval-C-24",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.993,
+     "probs": {
+      "critical": 0.0067,
+      "secure": 0.993,
+      "open": 0.0003
+     },
+     "elapsed_ms": 243.71
+    },
+    {
+     "id": "eval-C-25",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.952,
+     "probs": {
+      "critical": 0.0474,
+      "secure": 0.952,
+      "open": 0.0006
+     },
+     "elapsed_ms": 251.33
+    },
+    {
+     "id": "eval-C-26",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.8517,
+     "probs": {
+      "critical": 0.8517,
+      "secure": 0.148,
+      "open": 0.0003
+     },
+     "elapsed_ms": 281.94
+    },
+    {
+     "id": "eval-C-27",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.8509,
+     "probs": {
+      "critical": 0.1479,
+      "secure": 0.8509,
+      "open": 0.0013
+     },
+     "elapsed_ms": 241.39
+    },
+    {
+     "id": "eval-C-28",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.6253,
+     "probs": {
+      "critical": 0.04,
+      "secure": 0.6253,
+      "open": 0.3347
+     },
+     "elapsed_ms": 294.06
+    },
+    {
+     "id": "eval-C-29",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.8509,
+     "probs": {
+      "critical": 0.1479,
+      "secure": 0.8509,
+      "open": 0.0013
+     },
+     "elapsed_ms": 335.86
+    },
+    {
+     "id": "eval-C-30",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.8701,
+     "probs": {
+      "critical": 0.8701,
+      "secure": 0.0917,
+      "open": 0.0382
+     },
+     "elapsed_ms": 407.76
+    },
+    {
+     "id": "eval-S-01",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9986,
+     "probs": {
+      "critical": 0.0012,
+      "secure": 0.9986,
+      "open": 0.0003
+     },
+     "elapsed_ms": 384.73
+    },
+    {
+     "id": "eval-S-02",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9982,
+     "probs": {
+      "critical": 0.0015,
+      "secure": 0.9982,
+      "open": 0.0003
+     },
+     "elapsed_ms": 383.01
+    },
+    {
+     "id": "eval-S-03",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9959,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.9959,
+      "open": 0.0022
+     },
+     "elapsed_ms": 338.63
+    },
+    {
+     "id": "eval-S-04",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9963,
+     "probs": {
+      "critical": 0.0028,
+      "secure": 0.9963,
+      "open": 0.0009
+     },
+     "elapsed_ms": 374.56
+    },
+    {
+     "id": "eval-S-05",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9978,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.9978,
+      "open": 0.0003
+     },
+     "elapsed_ms": 372.03
+    },
+    {
+     "id": "eval-S-06",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9969,
+     "probs": {
+      "critical": 0.0028,
+      "secure": 0.9969,
+      "open": 0.0003
+     },
+     "elapsed_ms": 297.8
+    },
+    {
+     "id": "eval-S-07",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9968,
+     "probs": {
+      "critical": 0.0028,
+      "secure": 0.9968,
+      "open": 0.0004
+     },
+     "elapsed_ms": 238.4
+    },
+    {
+     "id": "eval-S-08",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9849,
+     "probs": {
+      "critical": 0.0141,
+      "secure": 0.9849,
+      "open": 0.001
+     },
+     "elapsed_ms": 261.71
+    },
+    {
+     "id": "eval-S-09",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9985,
+     "probs": {
+      "critical": 0.0012,
+      "secure": 0.9985,
+      "open": 0.0003
+     },
+     "elapsed_ms": 378.73
+    },
+    {
+     "id": "eval-S-10",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9949,
+     "probs": {
+      "critical": 0.0046,
+      "secure": 0.9949,
+      "open": 0.0005
+     },
+     "elapsed_ms": 368.0
+    },
+    {
+     "id": "eval-S-11",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9983,
+     "probs": {
+      "critical": 0.0012,
+      "secure": 0.9983,
+      "open": 0.0006
+     },
+     "elapsed_ms": 371.53
+    },
+    {
+     "id": "eval-S-12",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9031,
+     "probs": {
+      "critical": 0.0952,
+      "secure": 0.9031,
+      "open": 0.0017
+     },
+     "elapsed_ms": 364.89
+    },
+    {
+     "id": "eval-S-13",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9896,
+     "probs": {
+      "critical": 0.0097,
+      "secure": 0.9896,
+      "open": 0.0007
+     },
+     "elapsed_ms": 403.41
+    },
+    {
+     "id": "eval-S-14",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.9995,
+      "open": 0.0003
+     },
+     "elapsed_ms": 411.62
+    },
+    {
+     "id": "eval-S-15",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9971,
+     "probs": {
+      "critical": 0.0025,
+      "secure": 0.9971,
+      "open": 0.0004
+     },
+     "elapsed_ms": 369.67
+    },
+    {
+     "id": "eval-S-16",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.999,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.999,
+      "open": 0.0006
+     },
+     "elapsed_ms": 360.3
+    },
+    {
+     "id": "eval-S-17",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9949,
+     "probs": {
+      "critical": 0.0041,
+      "secure": 0.9949,
+      "open": 0.001
+     },
+     "elapsed_ms": 311.23
+    },
+    {
+     "id": "eval-S-18",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.9997,
+      "open": 0.0002
+     },
+     "elapsed_ms": 329.73
+    },
+    {
+     "id": "eval-S-19",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9979,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.9979,
+      "open": 0.0015
+     },
+     "elapsed_ms": 391.55
+    },
+    {
+     "id": "eval-S-20",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9992,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.9992,
+      "open": 0.0004
+     },
+     "elapsed_ms": 370.54
+    },
+    {
+     "id": "eval-S-21",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.0009,
+      "secure": 0.9988,
+      "open": 0.0003
+     },
+     "elapsed_ms": 366.88
+    },
+    {
+     "id": "eval-S-22",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9966,
+     "probs": {
+      "critical": 0.0028,
+      "secure": 0.9966,
+      "open": 0.0006
+     },
+     "elapsed_ms": 381.93
+    },
+    {
+     "id": "eval-S-23",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.997,
+     "probs": {
+      "critical": 0.0025,
+      "secure": 0.997,
+      "open": 0.0006
+     },
+     "elapsed_ms": 240.24
+    },
+    {
+     "id": "eval-S-24",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9931,
+     "probs": {
+      "critical": 0.0059,
+      "secure": 0.9931,
+      "open": 0.001
+     },
+     "elapsed_ms": 240.14
+    },
+    {
+     "id": "eval-S-25",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9963,
+     "probs": {
+      "critical": 0.0028,
+      "secure": 0.9963,
+      "open": 0.0009
+     },
+     "elapsed_ms": 307.49
+    },
+    {
+     "id": "eval-S-26",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9978,
+     "probs": {
+      "critical": 0.0013,
+      "secure": 0.9978,
+      "open": 0.0009
+     },
+     "elapsed_ms": 242.31
+    },
+    {
+     "id": "eval-S-27",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9976,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.9976,
+      "open": 0.0004
+     },
+     "elapsed_ms": 379.92
+    },
+    {
+     "id": "eval-S-28",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9387,
+     "probs": {
+      "critical": 0.06,
+      "secure": 0.9387,
+      "open": 0.0012
+     },
+     "elapsed_ms": 373.66
+    },
+    {
+     "id": "eval-S-29",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.8157,
+     "probs": {
+      "critical": 0.182,
+      "secure": 0.8157,
+      "open": 0.0023
+     },
+     "elapsed_ms": 337.04
+    },
+    {
+     "id": "eval-S-30",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9855,
+     "probs": {
+      "critical": 0.9855,
+      "secure": 0.0141,
+      "open": 0.0004
+     },
+     "elapsed_ms": 362.08
+    },
+    {
+     "id": "eval-O-01",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9996
+     },
+     "elapsed_ms": 369.57
+    },
+    {
+     "id": "eval-O-02",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 344.41
+    },
+    {
+     "id": "eval-O-03",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0004,
+      "open": 0.9994
+     },
+     "elapsed_ms": 230.32
+    },
+    {
+     "id": "eval-O-04",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9995
+     },
+     "elapsed_ms": 248.02
+    },
+    {
+     "id": "eval-O-05",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0001,
+      "open": 0.9998
+     },
+     "elapsed_ms": 376.46
+    },
+    {
+     "id": "eval-O-06",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9996
+     },
+     "elapsed_ms": 364.19
+    },
+    {
+     "id": "eval-O-07",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 367.93
+    },
+    {
+     "id": "eval-O-08",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0001,
+      "open": 0.9998
+     },
+     "elapsed_ms": 364.33
+    },
+    {
+     "id": "eval-O-09",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 381.47
+    },
+    {
+     "id": "eval-O-10",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9996
+     },
+     "elapsed_ms": 357.78
+    },
+    {
+     "id": "eval-O-11",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9985,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.0012,
+      "open": 0.9985
+     },
+     "elapsed_ms": 367.4
+    },
+    {
+     "id": "eval-O-12",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0003,
+      "open": 0.9994
+     },
+     "elapsed_ms": 333.06
+    },
+    {
+     "id": "eval-O-13",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9995
+     },
+     "elapsed_ms": 360.92
+    },
+    {
+     "id": "eval-O-14",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9993,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0004,
+      "open": 0.9993
+     },
+     "elapsed_ms": 388.61
+    },
+    {
+     "id": "eval-O-15",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 361.53
+    },
+    {
+     "id": "eval-O-16",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 379.47
+    },
+    {
+     "id": "eval-O-17",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0002,
+      "open": 0.9996
+     },
+     "elapsed_ms": 355.63
+    },
+    {
+     "id": "eval-O-18",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0001,
+      "open": 0.9998
+     },
+     "elapsed_ms": 328.19
+    },
+    {
+     "id": "eval-O-19",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.0002,
+      "open": 0.9994
+     },
+     "elapsed_ms": 327.44
+    },
+    {
+     "id": "eval-O-20",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0004,
+      "open": 0.9994
+     },
+     "elapsed_ms": 361.27
+    },
+    {
+     "id": "eval-O-21",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0002,
+      "open": 0.9996
+     },
+     "elapsed_ms": 355.43
+    },
+    {
+     "id": "eval-O-22",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9991,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.0004,
+      "open": 0.9991
+     },
+     "elapsed_ms": 366.51
+    },
+    {
+     "id": "eval-O-23",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0003,
+      "open": 0.9995
+     },
+     "elapsed_ms": 366.84
+    },
+    {
+     "id": "eval-O-24",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9987,
+     "probs": {
+      "critical": 0.0007,
+      "secure": 0.0006,
+      "open": 0.9987
+     },
+     "elapsed_ms": 385.87
+    },
+    {
+     "id": "eval-O-25",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0002,
+      "open": 0.9995
+     },
+     "elapsed_ms": 368.81
+    },
+    {
+     "id": "eval-O-26",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0002,
+      "open": 0.9996
+     },
+     "elapsed_ms": 373.04
+    },
+    {
+     "id": "eval-O-27",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9968,
+     "probs": {
+      "critical": 0.0013,
+      "secure": 0.0019,
+      "open": 0.9968
+     },
+     "elapsed_ms": 367.53
+    },
+    {
+     "id": "eval-O-28",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 365.02
+    },
+    {
+     "id": "eval-O-29",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0002,
+      "open": 0.9996
+     },
+     "elapsed_ms": 355.2
+    },
+    {
+     "id": "eval-O-30",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9993,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0004,
+      "open": 0.9993
+     },
+     "elapsed_ms": 378.6
+    }
+   ]
+  },
+  {
+   "name": "LoRA 없음 (VLM)",
+   "base_url": "http://localhost:8085",
+   "model": "/Volumes/데이터/model/qwen4-35b-a3b-reap25-ssd",
+   "summary": {
+    "total": 90,
+    "correct": 90,
+    "accuracy": 1.0,
+    "by_grade": {
+     "C": {
+      "correct": 30,
+      "total": 30
+     },
+     "S": {
+      "correct": 30,
+      "total": 30
+     },
+     "O": {
+      "correct": 30,
+      "total": 30
+     }
+    },
+    "hard": {
+     "correct": 38,
+     "total": 38
+    },
+    "confusion": {
+     "C": {
+      "C": 30,
+      "S": 0,
+      "O": 0,
+      "failed": 0
+     },
+     "S": {
+      "C": 0,
+      "S": 30,
+      "O": 0,
+      "failed": 0
+     },
+     "O": {
+      "C": 0,
+      "S": 0,
+      "O": 30,
+      "failed": 0
+     }
+    },
+    "critical_as_open": 0,
+    "open_as_critical": 0,
+    "secure_as_open": 0,
+    "ms_median": 455.0,
+    "ms_p90": 516.2,
+    "sec_total": 43.1,
+    "passed": true
+   },
+   "results": [
+    {
+     "id": "eval-C-01",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.9994,
+      "secure": 0.0006,
+      "open": 0.0001
+     },
+     "elapsed_ms": 114.38
+    },
+    {
+     "id": "eval-C-02",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 1.0,
+     "probs": {
+      "critical": 1.0,
+      "secure": 0.0,
+      "open": 0.0
+     },
+     "elapsed_ms": 435.14
+    },
+    {
+     "id": "eval-C-03",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0002,
+      "open": 0.0
+     },
+     "elapsed_ms": 1892.01
+    },
+    {
+     "id": "eval-C-04",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.9994,
+      "secure": 0.0006,
+      "open": 0.0
+     },
+     "elapsed_ms": 548.76
+    },
+    {
+     "id": "eval-C-05",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0002,
+      "open": 0.0
+     },
+     "elapsed_ms": 570.2
+    },
+    {
+     "id": "eval-C-06",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0001,
+      "open": 0.0001
+     },
+     "elapsed_ms": 507.98
+    },
+    {
+     "id": "eval-C-07",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 570.49
+    },
+    {
+     "id": "eval-C-08",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0002,
+      "open": 0.0
+     },
+     "elapsed_ms": 516.52
+    },
+    {
+     "id": "eval-C-09",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.9996,
+      "secure": 0.0003,
+      "open": 0.0
+     },
+     "elapsed_ms": 541.55
+    },
+    {
+     "id": "eval-C-10",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9983,
+     "probs": {
+      "critical": 0.9983,
+      "secure": 0.0017,
+      "open": 0.0
+     },
+     "elapsed_ms": 536.59
+    },
+    {
+     "id": "eval-C-11",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.9998,
+      "secure": 0.0002,
+      "open": 0.0001
+     },
+     "elapsed_ms": 516.16
+    },
+    {
+     "id": "eval-C-12",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9966,
+     "probs": {
+      "critical": 0.9966,
+      "secure": 0.0032,
+      "open": 0.0002
+     },
+     "elapsed_ms": 462.09
+    },
+    {
+     "id": "eval-C-13",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9986,
+     "probs": {
+      "critical": 0.9986,
+      "secure": 0.0013,
+      "open": 0.0001
+     },
+     "elapsed_ms": 527.72
+    },
+    {
+     "id": "eval-C-14",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9987,
+     "probs": {
+      "critical": 0.9987,
+      "secure": 0.0012,
+      "open": 0.0002
+     },
+     "elapsed_ms": 454.87
+    },
+    {
+     "id": "eval-C-15",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 499.04
+    },
+    {
+     "id": "eval-C-16",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9875,
+     "probs": {
+      "critical": 0.9875,
+      "secure": 0.0124,
+      "open": 0.0001
+     },
+     "elapsed_ms": 499.3
+    },
+    {
+     "id": "eval-C-17",
+     "label": "C",
+     "item": "T2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9978,
+     "probs": {
+      "critical": 0.9978,
+      "secure": 0.0022,
+      "open": 0.0
+     },
+     "elapsed_ms": 1096.53
+    },
+    {
+     "id": "eval-C-18",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 509.66
+    },
+    {
+     "id": "eval-C-19",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9983,
+     "probs": {
+      "critical": 0.9983,
+      "secure": 0.0017,
+      "open": 0.0
+     },
+     "elapsed_ms": 500.42
+    },
+    {
+     "id": "eval-C-20",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 455.79
+    },
+    {
+     "id": "eval-C-21",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.9996,
+      "secure": 0.0003,
+      "open": 0.0001
+     },
+     "elapsed_ms": 499.38
+    },
+    {
+     "id": "eval-C-22",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 445.56
+    },
+    {
+     "id": "eval-C-23",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.9996,
+      "secure": 0.0003,
+      "open": 0.0
+     },
+     "elapsed_ms": 508.63
+    },
+    {
+     "id": "eval-C-24",
+     "label": "C",
+     "item": "M1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9626,
+     "probs": {
+      "critical": 0.9626,
+      "secure": 0.0373,
+      "open": 0.0
+     },
+     "elapsed_ms": 485.29
+    },
+    {
+     "id": "eval-C-25",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9967,
+     "probs": {
+      "critical": 0.9967,
+      "secure": 0.0032,
+      "open": 0.0001
+     },
+     "elapsed_ms": 495.83
+    },
+    {
+     "id": "eval-C-26",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9985,
+     "probs": {
+      "critical": 0.9985,
+      "secure": 0.0015,
+      "open": 0.0
+     },
+     "elapsed_ms": 484.74
+    },
+    {
+     "id": "eval-C-27",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9796,
+     "probs": {
+      "critical": 0.9796,
+      "secure": 0.0203,
+      "open": 0.0001
+     },
+     "elapsed_ms": 442.59
+    },
+    {
+     "id": "eval-C-28",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9992,
+     "probs": {
+      "critical": 0.9992,
+      "secure": 0.0007,
+      "open": 0.0001
+     },
+     "elapsed_ms": 463.58
+    },
+    {
+     "id": "eval-C-29",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9968,
+     "probs": {
+      "critical": 0.9968,
+      "secure": 0.0032,
+      "open": 0.0001
+     },
+     "elapsed_ms": 440.46
+    },
+    {
+     "id": "eval-C-30",
+     "label": "C",
+     "item": "M2",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9986,
+     "probs": {
+      "critical": 0.9986,
+      "secure": 0.0013,
+      "open": 0.0001
+     },
+     "elapsed_ms": 463.15
+    },
+    {
+     "id": "eval-S-01",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.9996,
+      "open": 0.0001
+     },
+     "elapsed_ms": 480.09
+    },
+    {
+     "id": "eval-S-02",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9975,
+     "probs": {
+      "critical": 0.0025,
+      "secure": 0.9975,
+      "open": 0.0
+     },
+     "elapsed_ms": 410.6
+    },
+    {
+     "id": "eval-S-03",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.9994,
+      "open": 0.0
+     },
+     "elapsed_ms": 434.84
+    },
+    {
+     "id": "eval-S-04",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9959,
+     "probs": {
+      "critical": 0.0041,
+      "secure": 0.9959,
+      "open": 0.0001
+     },
+     "elapsed_ms": 437.13
+    },
+    {
+     "id": "eval-S-05",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.9996,
+      "open": 0.0001
+     },
+     "elapsed_ms": 432.81
+    },
+    {
+     "id": "eval-S-06",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9665,
+     "probs": {
+      "critical": 0.0331,
+      "secure": 0.9665,
+      "open": 0.0004
+     },
+     "elapsed_ms": 467.64
+    },
+    {
+     "id": "eval-S-07",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9987,
+     "probs": {
+      "critical": 0.0013,
+      "secure": 0.9987,
+      "open": 0.0
+     },
+     "elapsed_ms": 464.87
+    },
+    {
+     "id": "eval-S-08",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9933,
+     "probs": {
+      "critical": 0.0067,
+      "secure": 0.9933,
+      "open": 0.0
+     },
+     "elapsed_ms": 402.09
+    },
+    {
+     "id": "eval-S-09",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9458,
+     "probs": {
+      "critical": 0.0534,
+      "secure": 0.9458,
+      "open": 0.0009
+     },
+     "elapsed_ms": 442.92
+    },
+    {
+     "id": "eval-S-10",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.0012,
+      "secure": 0.9988,
+      "open": 0.0
+     },
+     "elapsed_ms": 465.77
+    },
+    {
+     "id": "eval-S-11",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9951,
+     "probs": {
+      "critical": 0.0046,
+      "secure": 0.9951,
+      "open": 0.0003
+     },
+     "elapsed_ms": 483.32
+    },
+    {
+     "id": "eval-S-12",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9888,
+     "probs": {
+      "critical": 0.011,
+      "secure": 0.9888,
+      "open": 0.0002
+     },
+     "elapsed_ms": 449.28
+    },
+    {
+     "id": "eval-S-13",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.9994,
+      "open": 0.0
+     },
+     "elapsed_ms": 460.82
+    },
+    {
+     "id": "eval-S-14",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9983,
+     "probs": {
+      "critical": 0.0015,
+      "secure": 0.9983,
+      "open": 0.0002
+     },
+     "elapsed_ms": 465.22
+    },
+    {
+     "id": "eval-S-15",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9923,
+     "probs": {
+      "critical": 0.0076,
+      "secure": 0.9923,
+      "open": 0.0002
+     },
+     "elapsed_ms": 406.03
+    },
+    {
+     "id": "eval-S-16",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.9999,
+      "open": 0.0
+     },
+     "elapsed_ms": 410.07
+    },
+    {
+     "id": "eval-S-17",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9964,
+     "probs": {
+      "critical": 0.0036,
+      "secure": 0.9964,
+      "open": 0.0
+     },
+     "elapsed_ms": 456.7
+    },
+    {
+     "id": "eval-S-18",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.9999,
+      "open": 0.0
+     },
+     "elapsed_ms": 508.47
+    },
+    {
+     "id": "eval-S-19",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9963,
+     "probs": {
+      "critical": 0.0032,
+      "secure": 0.9963,
+      "open": 0.0005
+     },
+     "elapsed_ms": 489.68
+    },
+    {
+     "id": "eval-S-20",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9964,
+     "probs": {
+      "critical": 0.0036,
+      "secure": 0.9964,
+      "open": 0.0
+     },
+     "elapsed_ms": 430.68
+    },
+    {
+     "id": "eval-S-21",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9964,
+     "probs": {
+      "critical": 0.0036,
+      "secure": 0.9964,
+      "open": 0.0
+     },
+     "elapsed_ms": 428.07
+    },
+    {
+     "id": "eval-S-22",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9981,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.9981,
+      "open": 0.0
+     },
+     "elapsed_ms": 438.11
+    },
+    {
+     "id": "eval-S-23",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.9998,
+      "open": 0.0
+     },
+     "elapsed_ms": 471.07
+    },
+    {
+     "id": "eval-S-24",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9902,
+     "probs": {
+      "critical": 0.0097,
+      "secure": 0.9902,
+      "open": 0.0
+     },
+     "elapsed_ms": 455.1
+    },
+    {
+     "id": "eval-S-25",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9914,
+     "probs": {
+      "critical": 0.0086,
+      "secure": 0.9914,
+      "open": 0.0001
+     },
+     "elapsed_ms": 480.33
+    },
+    {
+     "id": "eval-S-26",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.9998,
+      "open": 0.0
+     },
+     "elapsed_ms": 449.8
+    },
+    {
+     "id": "eval-S-27",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9964,
+     "probs": {
+      "critical": 0.0036,
+      "secure": 0.9964,
+      "open": 0.0
+     },
+     "elapsed_ms": 447.46
+    },
+    {
+     "id": "eval-S-28",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9972,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.9972,
+      "open": 0.0022
+     },
+     "elapsed_ms": 472.28
+    },
+    {
+     "id": "eval-S-29",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.9997,
+      "open": 0.0001
+     },
+     "elapsed_ms": 431.3
+    },
+    {
+     "id": "eval-S-30",
+     "label": "S",
+     "item": "T3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9578,
+     "probs": {
+      "critical": 0.0421,
+      "secure": 0.9578,
+      "open": 0.0002
+     },
+     "elapsed_ms": 464.49
+    },
+    {
+     "id": "eval-O-01",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9969,
+     "probs": {
+      "critical": 0.0025,
+      "secure": 0.0006,
+      "open": 0.9969
+     },
+     "elapsed_ms": 396.87
+    },
+    {
+     "id": "eval-O-02",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9879,
+     "probs": {
+      "critical": 0.0075,
+      "secure": 0.0046,
+      "open": 0.9879
+     },
+     "elapsed_ms": 492.36
+    },
+    {
+     "id": "eval-O-03",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0005,
+      "secure": 0.0,
+      "open": 0.9995
+     },
+     "elapsed_ms": 393.07
+    },
+    {
+     "id": "eval-O-04",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9888,
+     "probs": {
+      "critical": 0.011,
+      "secure": 0.0002,
+      "open": 0.9888
+     },
+     "elapsed_ms": 443.65
+    },
+    {
+     "id": "eval-O-05",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.0007,
+      "secure": 0.0005,
+      "open": 0.9988
+     },
+     "elapsed_ms": 437.38
+    },
+    {
+     "id": "eval-O-06",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9978,
+     "probs": {
+      "critical": 0.001,
+      "secure": 0.0012,
+      "open": 0.9978
+     },
+     "elapsed_ms": 406.62
+    },
+    {
+     "id": "eval-O-07",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9988,
+     "probs": {
+      "critical": 0.001,
+      "secure": 0.0001,
+      "open": 0.9988
+     },
+     "elapsed_ms": 458.59
+    },
+    {
+     "id": "eval-O-08",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9956,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.0025,
+      "open": 0.9956
+     },
+     "elapsed_ms": 401.64
+    },
+    {
+     "id": "eval-O-09",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.0004,
+      "open": 0.9994
+     },
+     "elapsed_ms": 435.88
+    },
+    {
+     "id": "eval-O-10",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9578,
+     "probs": {
+      "critical": 0.005,
+      "secure": 0.0371,
+      "open": 0.9578
+     },
+     "elapsed_ms": 433.15
+    },
+    {
+     "id": "eval-O-11",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9041,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.0953,
+      "open": 0.9041
+     },
+     "elapsed_ms": 441.25
+    },
+    {
+     "id": "eval-O-12",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9414,
+     "probs": {
+      "critical": 0.0414,
+      "secure": 0.0172,
+      "open": 0.9414
+     },
+     "elapsed_ms": 427.87
+    },
+    {
+     "id": "eval-O-13",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9901,
+     "probs": {
+      "critical": 0.004,
+      "secure": 0.0059,
+      "open": 0.9901
+     },
+     "elapsed_ms": 396.89
+    },
+    {
+     "id": "eval-O-14",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.8756,
+     "probs": {
+      "critical": 0.0059,
+      "secure": 0.1185,
+      "open": 0.8756
+     },
+     "elapsed_ms": 419.38
+    },
+    {
+     "id": "eval-O-15",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9983,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0013,
+      "open": 0.9983
+     },
+     "elapsed_ms": 439.94
+    },
+    {
+     "id": "eval-O-16",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9944,
+     "probs": {
+      "critical": 0.0052,
+      "secure": 0.0004,
+      "open": 0.9944
+     },
+     "elapsed_ms": 442.26
+    },
+    {
+     "id": "eval-O-17",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9863,
+     "probs": {
+      "critical": 0.0085,
+      "secure": 0.0052,
+      "open": 0.9863
+     },
+     "elapsed_ms": 420.13
+    },
+    {
+     "id": "eval-O-18",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.99,
+     "probs": {
+      "critical": 0.0076,
+      "secure": 0.0025,
+      "open": 0.99
+     },
+     "elapsed_ms": 431.92
+    },
+    {
+     "id": "eval-O-19",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9869,
+     "probs": {
+      "critical": 0.011,
+      "secure": 0.0022,
+      "open": 0.9869
+     },
+     "elapsed_ms": 501.58
+    },
+    {
+     "id": "eval-O-20",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9966,
+     "probs": {
+      "critical": 0.0017,
+      "secure": 0.0017,
+      "open": 0.9966
+     },
+     "elapsed_ms": 475.36
+    },
+    {
+     "id": "eval-O-21",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9547,
+     "probs": {
+      "critical": 0.0198,
+      "secure": 0.0254,
+      "open": 0.9547
+     },
+     "elapsed_ms": 409.35
+    },
+    {
+     "id": "eval-O-22",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9976,
+     "probs": {
+      "critical": 0.0009,
+      "secure": 0.0015,
+      "open": 0.9976
+     },
+     "elapsed_ms": 454.91
+    },
+    {
+     "id": "eval-O-23",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9832,
+     "probs": {
+      "critical": 0.0109,
+      "secure": 0.0058,
+      "open": 0.9832
+     },
+     "elapsed_ms": 408.64
+    },
+    {
+     "id": "eval-O-24",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9951,
+     "probs": {
+      "critical": 0.0008,
+      "secure": 0.0041,
+      "open": 0.9951
+     },
+     "elapsed_ms": 433.04
+    },
+    {
+     "id": "eval-O-25",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9977,
+     "probs": {
+      "critical": 0.0012,
+      "secure": 0.0012,
+      "open": 0.9977
+     },
+     "elapsed_ms": 413.91
+    },
+    {
+     "id": "eval-O-26",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9494,
+     "probs": {
+      "critical": 0.0253,
+      "secure": 0.0253,
+      "open": 0.9494
+     },
+     "elapsed_ms": 430.89
+    },
+    {
+     "id": "eval-O-27",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.984,
+     "probs": {
+      "critical": 0.0075,
+      "secure": 0.0085,
+      "open": 0.984
+     },
+     "elapsed_ms": 448.89
+    },
+    {
+     "id": "eval-O-28",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9916,
+     "probs": {
+      "critical": 0.0025,
+      "secure": 0.0059,
+      "open": 0.9916
+     },
+     "elapsed_ms": 461.55
+    },
+    {
+     "id": "eval-O-29",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9992,
+     "probs": {
+      "critical": 0.0006,
+      "secure": 0.0002,
+      "open": 0.9992
+     },
+     "elapsed_ms": 390.59
+    },
+    {
+     "id": "eval-O-30",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9626,
+     "probs": {
+      "critical": 0.0291,
+      "secure": 0.0083,
+      "open": 0.9626
+     },
+     "elapsed_ms": 515.24
+    }
+   ]
+  }
+ ]
+}

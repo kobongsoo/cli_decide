@@ -405,6 +405,12 @@ def scan_outbound(settings:dict) -> list:
 
     # 2) 후보마다 호스트 뽑고 구분
     for dotted_key, raw_value in found:
+        # [bong][2026-12-23] MD-029 : 'env:이름' 값(MCP.MOAI_URL 등)은 환경변수의 실제 주소로 점검, 없으면 건너뜀
+        if raw_value.strip().startswith("env:"):
+            env_name = raw_value.strip()[len("env:"):]
+            raw_value = os.environ.get(env_name, "")
+            if not raw_value.strip():
+                continue
         # 글 안에 주소가 섞여 있으면('… http://x … 참고') 주소만 골라냄 (여러 개면 모두)
         address_texts:list = []
         if "://" in raw_value:

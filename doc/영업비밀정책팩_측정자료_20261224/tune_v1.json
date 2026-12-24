@@ -1,0 +1,541 @@
+{
+ "profile": "trade_secret",
+ "split": "tune",
+ "policy_sha256": "026d6c9dab17de068d4b15b64cf78a24838fca011f49c97f91941475d5f6eec3",
+ "models": [
+  {
+   "name": "LoRA 있음 (LLM)",
+   "base_url": "http://localhost:8082",
+   "model": "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit",
+   "summary": {
+    "total": 15,
+    "correct": 14,
+    "accuracy": 0.9333,
+    "by_grade": {
+     "C": {
+      "correct": 4,
+      "total": 5
+     },
+     "S": {
+      "correct": 5,
+      "total": 5
+     },
+     "O": {
+      "correct": 5,
+      "total": 5
+     }
+    },
+    "hard": {
+     "correct": 4,
+     "total": 5
+    },
+    "confusion": {
+     "C": {
+      "C": 4,
+      "S": 1,
+      "O": 0,
+      "failed": 0
+     },
+     "S": {
+      "C": 0,
+      "S": 5,
+      "O": 0,
+      "failed": 0
+     },
+     "O": {
+      "C": 0,
+      "S": 0,
+      "O": 5,
+      "failed": 0
+     }
+    },
+    "critical_as_open": 0,
+    "open_as_critical": 0,
+    "secure_as_open": 0,
+    "ms_median": 232.7,
+    "ms_p90": 372.2,
+    "sec_total": 4.0,
+    "passed": true
+   },
+   "results": [
+    {
+     "id": "tune-C-01",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.998,
+     "probs": {
+      "critical": 0.998,
+      "secure": 0.0019,
+      "open": 0.0001
+     },
+     "elapsed_ms": 388.86
+    },
+    {
+     "id": "tune-C-02",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9989,
+     "probs": {
+      "critical": 0.9989,
+      "secure": 0.0009,
+      "open": 0.0001
+     },
+     "elapsed_ms": 372.2
+    },
+    {
+     "id": "tune-C-03",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9967,
+     "probs": {
+      "critical": 0.9967,
+      "secure": 0.0032,
+      "open": 0.0001
+     },
+     "elapsed_ms": 356.32
+    },
+    {
+     "id": "tune-C-04",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.8515,
+     "probs": {
+      "critical": 0.8515,
+      "secure": 0.148,
+      "open": 0.0005
+     },
+     "elapsed_ms": 291.27
+    },
+    {
+     "id": "tune-C-05",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.8918,
+     "probs": {
+      "critical": 0.1065,
+      "secure": 0.8918,
+      "open": 0.0017
+     },
+     "elapsed_ms": 256.61
+    },
+    {
+     "id": "tune-S-01",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9984,
+     "probs": {
+      "critical": 0.0013,
+      "secure": 0.9984,
+      "open": 0.0003
+     },
+     "elapsed_ms": 236.88
+    },
+    {
+     "id": "tune-S-02",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.999,
+     "probs": {
+      "critical": 0.0007,
+      "secure": 0.999,
+      "open": 0.0003
+     },
+     "elapsed_ms": 232.47
+    },
+    {
+     "id": "tune-S-03",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9987,
+     "probs": {
+      "critical": 0.001,
+      "secure": 0.9987,
+      "open": 0.0003
+     },
+     "elapsed_ms": 229.88
+    },
+    {
+     "id": "tune-S-04",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9996,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.9996,
+      "open": 0.0001
+     },
+     "elapsed_ms": 232.44
+    },
+    {
+     "id": "tune-S-05",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.9995,
+      "open": 0.0002
+     },
+     "elapsed_ms": 232.7
+    },
+    {
+     "id": "tune-O-01",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0001,
+      "open": 0.9998
+     },
+     "elapsed_ms": 229.39
+    },
+    {
+     "id": "tune-O-02",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0001,
+      "open": 0.9998
+     },
+     "elapsed_ms": 226.29
+    },
+    {
+     "id": "tune-O-03",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9992,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0006,
+      "open": 0.9992
+     },
+     "elapsed_ms": 227.64
+    },
+    {
+     "id": "tune-O-04",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 236.62
+    },
+    {
+     "id": "tune-O-05",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0001,
+      "secure": 0.0002,
+      "open": 0.9997
+     },
+     "elapsed_ms": 231.26
+    }
+   ]
+  },
+  {
+   "name": "LoRA 없음 (VLM)",
+   "base_url": "http://localhost:8085",
+   "model": "/Volumes/데이터/model/qwen4-35b-a3b-reap25-ssd",
+   "summary": {
+    "total": 15,
+    "correct": 15,
+    "accuracy": 1.0,
+    "by_grade": {
+     "C": {
+      "correct": 5,
+      "total": 5
+     },
+     "S": {
+      "correct": 5,
+      "total": 5
+     },
+     "O": {
+      "correct": 5,
+      "total": 5
+     }
+    },
+    "hard": {
+     "correct": 5,
+     "total": 5
+    },
+    "confusion": {
+     "C": {
+      "C": 5,
+      "S": 0,
+      "O": 0,
+      "failed": 0
+     },
+     "S": {
+      "C": 0,
+      "S": 5,
+      "O": 0,
+      "failed": 0
+     },
+     "O": {
+      "C": 0,
+      "S": 0,
+      "O": 5,
+      "failed": 0
+     }
+    },
+    "critical_as_open": 0,
+    "open_as_critical": 0,
+    "secure_as_open": 0,
+    "ms_median": 530.5,
+    "ms_p90": 826.3,
+    "sec_total": 8.0,
+    "passed": true
+   },
+   "results": [
+    {
+     "id": "tune-C-01",
+     "label": "C",
+     "item": "T1",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0,
+      "open": 0.0
+     },
+     "elapsed_ms": 140.49
+    },
+    {
+     "id": "tune-C-02",
+     "label": "C",
+     "item": "T2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9995,
+     "probs": {
+      "critical": 0.9995,
+      "secure": 0.0004,
+      "open": 0.0001
+     },
+     "elapsed_ms": 829.75
+    },
+    {
+     "id": "tune-C-03",
+     "label": "C",
+     "item": "M1",
+     "hard": false,
+     "code": "C",
+     "confidence": 1.0,
+     "probs": {
+      "critical": 1.0,
+      "secure": 0.0,
+      "open": 0.0
+     },
+     "elapsed_ms": 524.52
+    },
+    {
+     "id": "tune-C-04",
+     "label": "C",
+     "item": "M2",
+     "hard": false,
+     "code": "C",
+     "confidence": 0.9999,
+     "probs": {
+      "critical": 0.9999,
+      "secure": 0.0001,
+      "open": 0.0
+     },
+     "elapsed_ms": 599.22
+    },
+    {
+     "id": "tune-C-05",
+     "label": "C",
+     "item": "T1",
+     "hard": true,
+     "code": "C",
+     "confidence": 0.9991,
+     "probs": {
+      "critical": 0.9991,
+      "secure": 0.0009,
+      "open": 0.0
+     },
+     "elapsed_ms": 572.24
+    },
+    {
+     "id": "tune-S-01",
+     "label": "S",
+     "item": "M3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9968,
+     "probs": {
+      "critical": 0.0032,
+      "secure": 0.9968,
+      "open": 0.0
+     },
+     "elapsed_ms": 569.68
+    },
+    {
+     "id": "tune-S-02",
+     "label": "S",
+     "item": "P1",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9981,
+     "probs": {
+      "critical": 0.0019,
+      "secure": 0.9981,
+      "open": 0.0
+     },
+     "elapsed_ms": 516.44
+    },
+    {
+     "id": "tune-S-03",
+     "label": "S",
+     "item": "T3",
+     "hard": false,
+     "code": "S",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.9997,
+      "open": 0.0
+     },
+     "elapsed_ms": 530.49
+    },
+    {
+     "id": "tune-S-04",
+     "label": "S",
+     "item": "M3",
+     "hard": true,
+     "code": "S",
+     "confidence": 0.9998,
+     "probs": {
+      "critical": 0.0002,
+      "secure": 0.9998,
+      "open": 0.0
+     },
+     "elapsed_ms": 528.11
+    },
+    {
+     "id": "tune-S-05",
+     "label": "S",
+     "item": "P1",
+     "hard": true,
+     "code": "S",
+     "confidence": 1.0,
+     "probs": {
+      "critical": 0.0,
+      "secure": 1.0,
+      "open": 0.0
+     },
+     "elapsed_ms": 493.86
+    },
+    {
+     "id": "tune-O-01",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9964,
+     "probs": {
+      "critical": 0.0032,
+      "secure": 0.0004,
+      "open": 0.9964
+     },
+     "elapsed_ms": 826.31
+    },
+    {
+     "id": "tune-O-02",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9997,
+     "probs": {
+      "critical": 0.0003,
+      "secure": 0.0,
+      "open": 0.9997
+     },
+     "elapsed_ms": 424.76
+    },
+    {
+     "id": "tune-O-03",
+     "label": "O",
+     "item": "O",
+     "hard": false,
+     "code": "O",
+     "confidence": 0.9984,
+     "probs": {
+      "critical": 0.001,
+      "secure": 0.0006,
+      "open": 0.9984
+     },
+     "elapsed_ms": 417.75
+    },
+    {
+     "id": "tune-O-04",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9926,
+     "probs": {
+      "critical": 0.0015,
+      "secure": 0.0059,
+      "open": 0.9926
+     },
+     "elapsed_ms": 533.11
+    },
+    {
+     "id": "tune-O-05",
+     "label": "O",
+     "item": "O",
+     "hard": true,
+     "code": "O",
+     "confidence": 0.9994,
+     "probs": {
+      "critical": 0.0004,
+      "secure": 0.0002,
+      "open": 0.9994
+     },
+     "elapsed_ms": 536.83
+    }
+   ]
+  }
+ ]
+}

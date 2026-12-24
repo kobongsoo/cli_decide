@@ -24,7 +24,9 @@
 #----------------------------------------------------------------------
 
 from src.server.container_merge import combine_noisy_or, combined_to_probs
-from src.server.triage import GRADE_RANK, CODE_TO_LABEL
+from src.server.triage import CODE_TO_LABEL
+# [bong][2026-12-22] MD-026 : 결정 구간 고르기를 문서 구간 판정과 함께 쓰려고 공용 모듈로 옮김 (동작 같음)
+from src.classifier.chunk_common import pick_deciding_chunk
 
 # 전역 변수들 선언
 # ──────────────────────────────────────────────────────────────────────
@@ -259,33 +261,6 @@ def check_no_speech(extract_result:dict, min_speech_ratio:float, min_chars:int):
     if speech_ratio < min_speech_ratio:
         return True, f"말하는 비율 {speech_ratio:.2f} < {min_speech_ratio:.2f}"
     return False, ""
-
-
-#------------------------------------------------------------------
-# 결정 구간을 고른다. => 등급이 가장 높은 구간, 같으면 그 등급 확률이 큰 구간, 그래도 같으면 앞 구간
-# -in : chunk_results:list = [{'code','label','probs',...}, ...]
-# -out: deciding_index:int = 결정 구간 번호 (0부터)
-#------------------------------------------------------------------
-def pick_deciding_chunk(chunk_results:list) -> int:
-    assert chunk_results, f'chunk_results is empty'
-
-    deciding_index = 0
-    for index in range(1, len(chunk_results)):
-        candidate = chunk_results[index]
-        best = chunk_results[deciding_index]
-        candidate_rank = GRADE_RANK.get(candidate["code"], -1)
-        best_rank = GRADE_RANK.get(best["code"], -1)
-
-        #-------------------------------------------------------------------
-        if candidate_rank > best_rank:
-            deciding_index = index
-        #-------------------------------------------------------------------
-        elif candidate_rank == best_rank:
-            candidate_prob = float(candidate["probs"].get(candidate["label"], 0.0))
-            best_prob = float(best["probs"].get(best["label"], 0.0))
-            if candidate_prob > best_prob:
-                deciding_index = index
-    return deciding_index
 
 
 #------------------------------------------------------------------

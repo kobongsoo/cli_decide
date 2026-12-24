@@ -63,6 +63,18 @@
 | brotli | 1.2.1 | MIT | py7zr 의존 |
 | psutil | 7.2.2 | BSD-3-Clause | py7zr 의존 |
 | texttable | 1.7.5 | MIT | py7zr 의존 |
+| **— 에이전트 등급 가드 MCP 어댑터 (MD-029, 2026-12-23 추가) —** | | | GPL · LGPL 없음 |
+| mcp · mcp-types | 2.4.0 | MIT | 공식 MCP Python SDK. `src/server/mcp_server.py` 만 씀 (판정 서버는 import 하지 않음) |
+| httpx2 · httpcore2 | 2.18.1 | BSD-3-Clause | mcp 의존 (어댑터의 HTTP 클라이언트) |
+| sse-starlette | 4.0.1 | BSD-3-Clause | mcp 의존 |
+| python-multipart | 0.0.37 | Apache-2.0 | mcp 의존 |
+| pyjwt | 2.15.1 | MIT | mcp 의존 |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | mcp 의존 |
+| cffi | 2.1.1 | MIT-0 | cryptography 의존 |
+| pycparser | 3.12 | BSD-3-Clause | cffi 의존 |
+| jsonschema · jsonschema-specifications | 4.26.0 · 2025.9.1 | MIT | mcp 의존 |
+| referencing · rpds-py · attrs | 0.37.0 · 2026.9.1 · 26.1.0 | MIT | jsonschema 의존 |
+| truststore | 0.10.5 | MIT | mcp 의존 |
 
 > **MD-011 에서 뺀 것**: `extract-msg` 0.58.3 은 **GPL** 이라 서버 의존에서 뺐다(2026-12-16, `requirements.txt`). .msg 는 자체 모듈 `src/loader/msg_reader.py`(olefile 위, Microsoft 공개 사양 [MS-OXMSG] · [MS-OXPROPS] 만 보고 작성, extract-msg 소스는 보지 않음)로 읽는다.
 > 이 개발 기기의 user site 에는 extract-msg 가 아직 설치돼 있고, 그것이 끌고 온 **`RTFDE`(LGPLv3) → `oletools`(BSD) → `pcodedmp`(GPLv3)** 도 남아 있다. 서버 코드는 이들을 import 하지 않으며 `tnefparse` 도 RTFDE 를 쓰지 않는다(tnefparse 의 선택 의존은 compressed-rtf 뿐). **고객 배포판은 `requirements.txt` 로 새 환경에 설치하므로 이 넷(extract-msg · RTFDE · oletools · pcodedmp)은 들어가지 않는다.** 배포판을 만든 뒤 7절 명령으로 GPL 이 0개인지 다시 확인한다.

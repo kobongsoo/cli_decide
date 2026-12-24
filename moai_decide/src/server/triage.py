@@ -44,6 +44,8 @@ REASON_INFERRED_RAISE = "inferred_business_raise"
 REASON_DETECTOR_RAISE = "detector_raise"
 # [bong][2026-12-18] MD-022 : 이미지 유형 예시(few-shot) 기본 등급 때문에 최종 등급이 내용 판정보다 올라감 (FEWSHOT.RAISE_GRADE, 과잉 분류 확인용)
 REASON_FEWSHOT_RAISE = "fewshot_raise"
+# [bong][2026-12-22] MD-027 : 등록한 기밀 원본과 많이 겹쳐 최종 등급이 내용 판정보다 올라감 (모든 상향을 사람이 확인)
+REASON_FINGERPRINT_RAISE = "fingerprint_raise"
 # [bong][2026-12-16] MD-008 : DWG 저해상도 미리보기로 판정 — 표식을 놓치기 쉬움 (과소 분류 위험)
 REASON_LOW_RES_PREVIEW = "low_resolution_preview"
 # [bong][2026-12-16] MD-010 : CAD 표시(대외비 · ITAR 등)가 가리키는 등급이 최종 등급보다 높음 — 표시만으로 올리지 않은 결과 (과소 분류 위험)
@@ -60,6 +62,12 @@ REASON_AUDIO_TRUNCATED = "audio_truncated"
 REASON_NO_SPEECH = "no_speech"
 # [bong][2026-12-21] MD-023 : 문서유형 기본 등급 힌트 ≠ 최종 등급 (등급은 바꾸지 않음, DOC_TYPE.HINT_TO_REVIEW 일 때만 — 판정은 src/classifier/doc_type.py)
 REASON_DOC_TYPE_HINT_CONFLICT = "doc_type_hint_conflict"
+# [bong][2026-12-22] MD-026 : 긴 문서를 구간 · 쪽 상한까지만 봄 — 뒤쪽 글을 못 본 채 낮은 등급이 나온 결과
+REASON_DOC_CHUNKS_TRUNCATED = "doc_chunks_truncated"
+# [bong][2026-12-22] MD-013 : 군집 대표 확정 등급을 전파받음 (needs_review 이면 군집 표본 점검 대상 — 판정은 src/server/cluster.py)
+REASON_CLUSTER_PROPAGATED = "cluster_propagated"
+# [bong][2026-12-24] MD-034 : 이미 공표한 원문과 많이 겹치는 S — O 로 낮출 만한지 사람이 확인 (과잉 분류 쪽이라 위험 사유들보다 뒤)
+REASON_PUBLIC_MATCH = "public_match"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_AUDIO_TRUNCATED,                                                    # [bong][2026-12-17] MD-017
@@ -67,10 +75,15 @@ REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKI
                           REASON_NO_SPEECH,                                                          # [bong][2026-12-17] MD-017
                           REASON_INFERRED_RAISE,
                           REASON_DETECTOR_RAISE,                                                     # [bong][2026-12-18] MD-021
+                          REASON_FINGERPRINT_RAISE,                                                  # [bong][2026-12-22] MD-027
                           REASON_FEWSHOT_RAISE,                                                      # [bong][2026-12-18] MD-022
                           REASON_AGENCY_CRITERIA_MISMATCH,                                            # [bong][2026-12-17] MD-016
                           REASON_DOC_TYPE_HINT_CONFLICT,                                              # [bong][2026-12-21] MD-023
-                          REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN, REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
+                          REASON_DOC_CHUNKS_TRUNCATED,                                                # [bong][2026-12-22] MD-026
+                          REASON_PUBLIC_MATCH,                                                        # [bong][2026-12-24] MD-034
+                          REASON_LOW_CONFIDENCE, REASON_LOW_MARGIN,
+                          REASON_CLUSTER_PROPAGATED,                                                  # [bong][2026-12-22] MD-013
+                          REASON_SAMPLE_AUDIT, REASON_OVERRIDE_KEPT]
 
 # 등급 순서 : 클수록 높은 등급 (C > S > O, 기존 경계 규칙과 같음)
 GRADE_RANK = {"O": 0, "S": 1, "C": 2}
@@ -96,6 +109,7 @@ DEFAULT_TRIAGE_SETTINGS = {
     "REVIEW_INFERRED_RAISE": True,   # [bong][2026-12-16] MD-005 : AI 추정 업무로 올라간 결과를 검토 목록에
     "REVIEW_DETECTOR_RAISE": True,   # [bong][2026-12-18] MD-021 : 탐지기 기본 등급으로 올라간 결과를 검토 목록에 (detector_raise)
     "REVIEW_FEWSHOT_RAISE": True,    # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급으로 올라간 결과를 검토 목록에 (fewshot_raise)
+    "REVIEW_FINGERPRINT_RAISE": True,   # [bong][2026-12-22] MD-027 : 원본 지문 일치로 올라간 결과를 검토 목록에 (fingerprint_raise)
     "REVIEW_MARKING_NOT_SUPPORTED": True,   # [bong][2026-12-16] MD-010 : CAD 표시 등급 > 최종 등급이면 검토 목록에
     "REVIEW_NO_SPEECH": True,               # [bong][2026-12-17] MD-017 : 말소리 없음 음성(O)을 검토 목록에
     "REVIEW_AUDIO_TRUNCATED": True,         # [bong][2026-12-17] MD-017 : STT 상한으로 잘린 음성을 검토 목록에
@@ -213,6 +227,8 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
 #   4a'. [bong][2026-12-17] MD-017 음성 말소리 없음      → needs_review / no_speech (저해상도 다음)
 #   4c. [bong][2026-12-17] MD-016 기관 세부항목 기본 등급 ≠ 최종 등급 → needs_review / agency_criteria_mismatch (등급 불변)
+#   4d. [bong][2026-12-22] MD-026 긴 문서를 구간 · 쪽 상한까지만 봄 (C 아님) → needs_review / doc_chunks_truncated
+#   4e. [bong][2026-12-24] MD-034 공표 원문과 겹쳐 O 를 제안한 S → needs_review / public_match (등급 불변)
 #   5. 판정이 LOW_CONFIDENCE_SKIP_GRADES 밖이고
 #      최고 확률 < AUTO_CONFIRM_THRESHOLD            → needs_review / low_confidence
 #      1·2위 차 < MIN_MARGIN                         → needs_review / low_margin
@@ -229,7 +245,14 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
                          low_resolution:bool=False, marking_grade:Optional[str]=None,
                          criteria_grade:Optional[str]=None,
                          audio_truncated:bool=False, no_speech:bool=False, detector_raise:bool=False,
-                         fewshot_raise:bool=False) -> dict:
+                         fewshot_raise:bool=False, doc_chunks_truncated:bool=False,
+                         fingerprint_raise:bool=False, public_suggested:bool=False) -> dict:
+    # [bong][2026-12-24] MD-034 : public_suggested 인자 — 공표 원문과 겹쳐 O 를 제안했는지 (끄려면 TRIAGE.REVIEW_PUBLIC_MATCH: false)
+    #   => 기본값 표에는 넣지 않음 (MD-026 과 같은 이유 : 넣으면 기능을 안 켜도 triage 지문이 바뀜)
+    # [bong][2026-12-22] MD-026 : doc_chunks_truncated 인자 — 긴 문서를 상한까지만 보고 판정했는지 (구간 판정이 꺼져 있으면 늘 False)
+    #   => 뒤쪽에 더 높은 등급이 있을 수 있으므로 검토로. 이미 C 면 더 높은 등급이 없어 보내지 않음
+    #   => 끄려면 TRIAGE.REVIEW_DOC_CHUNKS_TRUNCATED: false (기본값 표에는 넣지 않음 — 넣으면 기능을 안 켜도 triage 지문이 바뀜)
+    # [bong][2026-12-22] MD-027 : fingerprint_raise 인자 — 등록한 원본 지문과 일치해 최종 등급이 올라갔는지 (TRIAGE.REVIEW_FINGERPRINT_RAISE, 기본 켬)
     # [bong][2026-12-18] MD-022 : fewshot_raise 인자 — 이미지 유형 예시 기본 등급으로 최종 등급이 올라갔는지
     #   => 탐지기 상향(규칙 4b')과 같은 자리 · 같은 뜻 : 과잉 분류일 수 있으니 사람이 확인 (TRIAGE.REVIEW_FEWSHOT_RAISE, 기본 켬)
     # [bong][2026-12-18] MD-021 : detector_raise 인자 — 사용자 정의 탐지기 기본 등급으로 최종 등급이 올라갔는지
@@ -304,10 +327,22 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     if fewshot_raise and raised_by_business and settings.get("REVIEW_FEWSHOT_RAISE", True):
         return _needs_review(reason=REASON_FEWSHOT_RAISE, provisional_grade=provisional_grade)
 
+    # [bong][2026-12-22] MD-027 규칙 4b''' : 원본 지문 일치로 올라감 → 사람이 확인 (양식만 같은 문서일 수 있음)
+    if fingerprint_raise and raised_by_business and settings.get("REVIEW_FINGERPRINT_RAISE", True):
+        return _needs_review(reason=REASON_FINGERPRINT_RAISE, provisional_grade=provisional_grade)
+
     # [bong][2026-12-17] MD-016 규칙 4c : 기관 세부항목 기본 등급 ≠ 최종 등급 → 검토 (등급 불변)
     criteria_differs = criteria_grade in GRADE_RANK and criteria_grade != final_code
     if criteria_differs and settings.get("REVIEW_AGENCY_CRITERIA_MISMATCH", True):
         return _needs_review(reason=REASON_AGENCY_CRITERIA_MISMATCH, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-22] MD-026 규칙 4d : 긴 문서를 상한까지만 봄 (C 가 아니면) → 확률이 높아도 자동 확정하지 않음
+    if doc_chunks_truncated and final_code != "C" and settings.get("REVIEW_DOC_CHUNKS_TRUNCATED", True):
+        return _needs_review(reason=REASON_DOC_CHUNKS_TRUNCATED, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-24] MD-034 규칙 4e : 공표 원문과 겹쳐 O 를 제안한 S → 확신이 높아도 사람이 확인
+    if public_suggested and final_code == "S" and settings.get("REVIEW_PUBLIC_MATCH", True):
+        return _needs_review(reason=REASON_PUBLIC_MATCH, provisional_grade=provisional_grade)
 
     # 규칙 5 : 확신 · 여유 (C 처럼 면제된 등급은 건너뜀 — 틀려도 과잉 분류 쪽)
     skip_grades = settings.get("LOW_CONFIDENCE_SKIP_GRADES") or []

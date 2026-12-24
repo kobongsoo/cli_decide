@@ -66,11 +66,16 @@ _EXCLUDE_BLOCK_TYPES = {
 #     "char_count": 추출된 글자 수,
 #     "truncated": True면 max_chars로 잘림
 #   }
+# [bong][2026-12-22] MD-026 · MD-027 공통 : keep_spans 추가
+# -option : keep_spans = True 면 stats['spans'] 에 블록 위치 목록을 함께 돌려줌 (default=False → 'spans' 칸 없음, 예전과 같음)
+#           => [{'start':0, 'end':12, 'page':0, 'type':'heading'}, ...] , 돌려준 글[start:end] 이 그 블록의 글
+#           => 전체 글이 필요하면 max_chars=0 과 함께 부른다. max_chars 로 잘리면 잘린 글 안의 위치만 남긴다.
 #----------------------------------------------------------------------
 def extract_text(
     doc:dict,
     max_chars:int = 1500,
     max_pages:int = 0,
+    keep_spans:bool = False,
 ) -> Tuple[str, Dict]:
     """파싱 결과에서 텍스트를 추출한다."""
     assert doc is not None, "doc is None"
@@ -86,6 +91,7 @@ def extract_text(
     included_blocks:int = 0
     excluded_blocks:int = 0
     text_parts:List[str] = []  # 수집한 텍스트 조각들
+    part_infos:List[Dict] = [] # [bong][2026-12-22] text_parts 와 같은 순서의 {'page', 'type'} (블록 위치 계산용)
     used_pages:set = set()     # [bong][2026-12-09] 실제로 글을 가져온 쪽 번호 모음 (pages_processed 계산용)
     skipped_page_blocks:int = 0   # [bong][2026-12-09] max_pages 를 넘어서 건너뛴 블록 수
 
@@ -110,6 +116,9 @@ def extract_text(
             "char_count": len(text),
             "truncated": truncated,
         }
+        # [bong][2026-12-22] legacy 는 블록이 없으므로 글 전체를 한 덩어리로 본다 (쪽 번호를 모르므로 None)
+        if keep_spans:
+            stats["spans"] = [{"start": 0, "end": len(text), "page": None, "type": "legacy"}] if text else []
         return text, stats
 
     #==============================================================
@@ -144,6 +153,7 @@ def extract_text(
             else:
                 text_parts.append(block_text)
 
+            part_infos.append({"page": block_page, "type": block_type})   # [bong][2026-12-22]
             included_blocks += 1
             used_pages.add(block_page)
 
@@ -154,6 +164,7 @@ def extract_text(
         else:
             # 알 수 없는 type도 포함 (안전하게)
             text_parts.append(block_text)
+            part_infos.append({"page": block_page, "type": block_type})   # [bong][2026-12-22]
             included_blocks += 1
             used_pages.add(block_page)
 
@@ -190,7 +201,43 @@ def extract_text(
         "skipped_page_blocks": skipped_page_blocks,    # [bong][2026-12-09] max_pages 로 건너뛴 블록 수
     }
 
+    # [bong][2026-12-22] 블록 위치 목록 (요청했을 때만)
+    if keep_spans:
+        stats["spans"] = _build_block_spans(text_parts=text_parts, part_infos=part_infos, text_length=len(full_text))
+
     return full_text, stats
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-22] 글 조각들을 합친 글에서 블록마다의 시작 · 끝 위치를 계산한다. (MD-026 · MD-027 공통)
+# => extract_text 는 조각을 "\n" 으로 잇고 앞뒤 공백을 뗀다(strip). 그만큼 위치를 당겨서 맞춘다.
+# => 제목 블록의 꾸밈("\n## 제목\n")은 줄바꿈을 뺀 "## 제목" 을 그 블록의 글로 본다.
+# -in : text_parts:list = ['\n## 제목\n', '문단', ...]
+# -in : part_infos:list = [{'page':0, 'type':'heading'}, ...] (text_parts 와 같은 순서)
+# -in : text_length:int = 돌려줄 글의 길이 (max_chars 로 잘린 뒤 길이)
+# -out: spans:list = [{'start':0, 'end':5, 'page':0, 'type':'heading'}, ...]
+#------------------------------------------------------------------
+def _build_block_spans(text_parts:List[str], part_infos:List[Dict], text_length:int) -> List[Dict]:
+    assert len(text_parts) == len(part_infos), "text_parts and part_infos length mismatch"
+    spans:List[Dict] = []
+
+    # 1) 합친 글 맨 앞에서 strip 으로 사라진 글자 수
+    joined_text = "\n".join(text_parts)
+    removed_front = len(joined_text) - len(joined_text.lstrip())
+
+    # 2) 조각마다 위치 계산
+    part_start:int = 0   # 합친 글(strip 전)에서 이 조각이 시작하는 위치
+    for part_text, part_info in zip(text_parts, part_infos):
+        front_blank = len(part_text) - len(part_text.lstrip())   # 조각 앞의 줄바꿈 수
+        block_length = len(part_text.strip())                    # 줄바꿈을 뺀 글 길이
+        start = part_start + front_blank - removed_front
+        end = min(start + block_length, text_length)             # 잘린 글 밖으로 나가지 않게
+
+        if start < text_length:
+            spans.append({"start": start, "end": end, "page": part_info["page"], "type": part_info["type"]})
+        part_start += len(part_text) + 1                         # + 1 = 조각 사이 "\n"
+
+    return spans
 
 
 #------------------------------------------------------------------

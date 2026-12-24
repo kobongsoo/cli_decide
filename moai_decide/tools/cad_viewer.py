@@ -74,7 +74,7 @@ g_cache_lock = threading.Lock()      # 여러 요청이 동시에 캐시를 고�
 # -in : relative_path:str = 'c_군사/C01.dxf' (빈 값이면 root 자신)
 # -out: full_path:str = root 기준 경로 (링크를 풀지 않은 사람이 아는 경로), root 밖이면 ""
 # [bong][2026-12-15] 검사는 링크를 푼 실제 경로로, 돌려주는 값은 링크를 풀지 않은 경로로
-#   => /Volumes/데이터/dataset 이 project/AgenticRAG/dataset 링크라서, 푼 경로를 보이면 헷갈렸다
+#   => /Volumes/데이터/dataset 이 project/dataset 링크라서, 푼 경로를 보이면 헷갈렸다
 #------------------------------------------------------------------
 def resolve_under_root(root:str, relative_path:str) -> str:
     plain_root = os.path.abspath(root)

@@ -263,12 +263,15 @@ class JobStore:
     # -in : priority:int = 0~9 (클수록 먼저)
     # -in : max_queue:int = 대기(queued) 작업 상한
     # -option : policy_hash:str = 정책 해시 자리 (default="", MD-006 에서 사용)
+    # -option : allow_dedup:bool = False 면 같은 작업이 있어도 늘 새로 만듦 (default=True)
+    #           [bong][2026-12-23] MD-031 : 내용이 A → B → A 로 되돌아온 파일은 옛 A 작업이 아니라 새 판정이 있어야 최신 결과가 A 가 됨
     # -out: job:dict = 새로 만든 작업 또는 기존 작업 (실패하면 {})
     # -out: deduplicated:bool = True 면 기존 작업을 돌려준 것
     # -out: error:int = 0=성공, 1001=대기열 상한 초과, 1002=DB 오류
     #######################################################################################################
     def enqueue(self, doc_id:str, source_type:str, path:str, file_hash:str, options:dict,
-                callback_url:Optional[str], priority:int, max_queue:int, policy_hash:str="") -> Tuple[dict, bool, int]:
+                callback_url:Optional[str], priority:int, max_queue:int, policy_hash:str="",
+                allow_dedup:bool=True) -> Tuple[dict, bool, int]:
         assert doc_id, f'doc_id is empty'
         assert file_hash, f'file_hash is empty'
 
@@ -281,11 +284,13 @@ class JobStore:
                 conn.execute("BEGIN IMMEDIATE")
 
                 # 1) 멱등 확인 : 같은 문서 · 같은 파일 · 같은 정책의 살아 있는 작업이 있는지
-                existing_row = conn.execute(
-                    "SELECT * FROM classify_jobs WHERE doc_id = ? AND file_hash = ? AND policy_hash = ? "
-                    "AND status != ? ORDER BY created_at DESC, rowid DESC LIMIT 1",   # [bong][2026-12-17] 같은 밀리초면 나중에 넣은 것
-                    (doc_id, file_hash, policy_hash, JOB_ERROR),
-                ).fetchone()
+                existing_row = None
+                if allow_dedup:   # [bong][2026-12-23] MD-031
+                    existing_row = conn.execute(
+                        "SELECT * FROM classify_jobs WHERE doc_id = ? AND file_hash = ? AND policy_hash = ? "
+                        "AND status != ? ORDER BY created_at DESC, rowid DESC LIMIT 1",   # [bong][2026-12-17] 같은 밀리초면 나중에 넣은 것
+                        (doc_id, file_hash, policy_hash, JOB_ERROR),
+                    ).fetchone()
                 if existing_row is not None:
                     conn.rollback()
                     job = self._row_to_job(existing_row)

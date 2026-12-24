@@ -33,7 +33,7 @@ import src.server.web_ui as web_ui                                       # noqa:
 from src.server.file_kind import decide_kind, extension_groups           # noqa: E402
 from src.server.schemas import ClassifyRequest                           # noqa: E402
 from src.server.triage import REVIEW_REASONS_BY_RISK                     # noqa: E402
-from tests.test_triage import ProbFakeClassifier                         # noqa: E402
+from tests.test_fingerprint import ProbFakeClassifier                    # noqa: E402
 
 AUDIO = [".mp3", ".wav", ".m4a"]
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40

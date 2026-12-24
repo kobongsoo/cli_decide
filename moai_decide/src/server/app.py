@@ -45,6 +45,8 @@
 #   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
 #   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
 #   GET  /statistics/changes            — 기간별 등급 변경 리포트
+#   [bong][2026-12-22] MD-013 유사 문서 군집 · 대표 확정 등급 전파 (CLUSTER, 본체는 src/server/cluster.py)
+#   POST /clusters/build · GET /clusters · GET /clusters/{id} · POST /clusters/{id}/confirm · /revert
 #   [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기 셀프서비스 (DETECTORS.ENABLED, 꺼져 있으면 503, API 키 필요)
 #   POST /detectors                     — 이름 · 설명 · 키워드 · 예시 문서 · 기본 등급으로 초안(draft) 등록
 #   GET  /detectors                     — 탐지기 목록 (?status=draft|active|disabled)
@@ -52,6 +54,10 @@
 #   POST /detectors/{id}/test           — 운영 분류체계를 바꾸지 않고 양성 · 음성 문서로 사전 시험 (경고 코드)
 #   POST /detectors/{id}/approve        — custom 분류체계 파일에 쓰고 택소노미 다시 읽기 → policy_version 변경 (?force=true)
 #   POST /detectors/{id}/disable        — 파일에서 빼고 다시 읽기
+#   [bong][2026-12-22] MD-027 원본 지문 (FINGERPRINT.ENABLED, 꺼져 있으면 503 — 본체 src/server/fingerprint_store.py)
+#   POST /fingerprints · GET /fingerprints · DELETE /fingerprints/{id} — 기밀 원본 등록 · 목록 · 지우기
+#   POST /fingerprints/{id}/approve · /disable · /test, GET /fingerprints/{id}/history — 승인 · 끄기 · 등록 전 시험 · 이력
+#   [bong][2026-12-24] MD-034 공표 원문 (PUBLIC_REGISTRY.ENABLED) : 같은 /fingerprints* API 에 kind=public, 분류 응답 result.public_match
 #     => POST /policy/reload 도 이제 택소노미(custom 포함)를 다시 읽는다 (실패하면 이전 분류체계 유지 · 409)
 #   [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (CONTAINER.ENABLED)
 #   POST /classify 에 zip · 7z · eml · msg 를 넣으면 안의 항목을 하나씩 분류해 최고 등급을 승계 (result.children)
@@ -62,6 +68,11 @@
 #   [bong][2026-12-17] MD-014 짧은 텍스트 실시간 판정 (TEXT_API.ENABLED, 꺼져 있으면 404)
 #   POST /classify/text                 — 파일 없이 텍스트로 C/S/O · 확률 · 근거 키워드 위치 (LLM 8082 만, 캐시 · 동시 한도)
 #   GET  /classify/text/stats           — 요청 수 · 캐시 적중률 · BUSY 거절 · 지연 p50 · p95
+#   [bong][2026-12-23] MD-029 에이전트 등급 가드 (AGENT_GUARD.ENABLED, 꺼져 있으면 503. MCP 어댑터는 src/server/mcp_server.py)
+#   GET  /agent-guard/events            — 에이전트가 물어본 판정 기록 (원문 없음)
+#   GET  /agent-guard/stats             — 에이전트 · 도구별 건수, 등급 분포, 막혔을 건수, BUSY · 오류
+#   [bong][2026-12-23] MD-031 공유폴더 변경분 증분 스캔 (REPO_SCAN.ENABLED · ASYNC.ENABLED)
+#   POST /scans · GET /scans · GET /scans/{scan_id} — 등록한 폴더에서 새로 생기거나 바뀐 파일만 비동기 분류 큐에 넣음
 #   [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계 (요청 options.system_id · repository 태그, REPORT_N2SF.ENABLED)
 #   GET  /reports/n2sf                  — 시스템별 요약 목록 (태그 없는 결과는 '(미지정)')
 #   GET  /reports/n2sf?system_id=HR-01  — 그 시스템의 등급 분포 · 시스템 등급 후보 · 미확정 · 실패 · 키 약함 (JSON)
@@ -78,6 +89,7 @@
 #     => 길이가 AUDIO.SYNC_MAX_SEC 보다 길고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
 #----------------------------------------------------------------------
 
+import copy     # [bong][2026-12-24] MD-028 점검용 판정기 사본
 import base64   # [bong][2026-12-18] MD-022 사진 base64 → 바이트 (예시 유형 비교)
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
 import tempfile   # [bong][2026-12-16] MD-011 컨테이너 요청별 작업 폴더
@@ -152,6 +164,7 @@ from src.cad.cad_extractor import is_cad_path, native_cad_hint   # [bong][2026-1
 from src.cad.cad_classifier import classify_cad
 from src.cad.dwg_backends import backend_status   # [bong][2026-12-16] MD-008 /models 의 DWG 변환기 상태
 from src.policy.policy_loader import load_policy
+from src.policy.policy_loader import DEFAULT_POLICY_PATH, active_profile, select_policy_path   # [bong][2026-12-24] MD-028 정책 프로파일
 # [bong][2026-12-09] 근거 조문 범위(1~4 / 5~8 / O)를 만드는 공통 함수
 from src.policy.policy_loader import build_policy_reason
 # [bong][2026-12-09] 등급 설명 문장 공통 함수 (L3)
@@ -174,6 +187,7 @@ from src.classifier.llm_selfcheck import LlmSelfCheck
 from src.classifier.backends import load_profile
 # [bong][2026-12-08] Phase 4: 결과 저장소 모듈 추가
 from src.server.result_store import get_result_store
+from src.server.result_store import use_profile_db   # [bong][2026-12-24] MD-028 정책 프로파일이면 결과 DB 를 나눔
 # [bong][2026-12-09] 보안 검사 (입력 경로 제한 · API 키)
 from src.server.security import validate_source_path, is_api_key_valid
 from src.server.web_ui import WebUiService, register_web_ui_routes, OPEN_PATHS as WEB_UI_OPEN_PATHS   # [bong][2026-12-24] MD-037
@@ -197,12 +211,16 @@ from src.policy.taxonomy_describe import prepare_taxonomy
 from src.classifier.taxonomy_classifier import TaxonomyClassifier
 # [bong][2026-12-21] MD-023 문서유형 판별 (로직은 모두 doc_type 모듈, app 은 한 줄씩만 부름)
 from src.classifier import doc_type as doc_type_module
+# [bong][2026-12-22] MD-026 긴 문서 구간 판정 (로직은 모두 이 모듈에)
+from src.classifier import text_chunk_judge
 # [bong][2026-12-16] MD-005 업무 기본등급
 from src.policy.business_grades import (load_business_grades, resolve_business, decide_final_grade,
                                         business_reason_text, SOURCE_INFERRED, SOURCE_MANUAL)
 from src.label.tag import choose_tag_mode, write_tag, read_tag
 # [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (규칙 적재 · 응답 붙이기 · GET /policy/retention 은 이 모듈에)
 from src.server.retention_service import RetentionService, register_retention_routes
+# [bong][2026-12-22] MD-027 원본 지문 (저장 · 관리 API · 조회 · 등급 상향은 이 모듈에, app 은 이어 주기만)
+from src.server.fingerprint_store import FingerprintService, register_fingerprint_routes, SOURCE_FINGERPRINT
 # [bong][2026-12-16] MD-006 정책 버전 · 재분류 · 등급 이력
 from src import ENGINE_VERSION
 from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_name, start_call_trace,
@@ -235,15 +253,25 @@ from src.server.security import validate_text_input
 from src.server.text_api import (merge_text_api_settings, normalize_text, cache_key, text_sha256, judged_end_in_original,
                                  TextResultCache, TextGate, TextApiMetrics, SOURCE_TYPE_TEXT)
 from src.classifier.llm_classifier import find_keyword_spans, ERROR_TIMEOUT
+# [bong][2026-12-23] MD-029 에이전트 등급 가드 (observe : 막지 않고 기록만)
+from src.server.schemas import GuardDecision, AgentGuardEvent, AgentGuardEventsResponse, AgentGuardStatsResponse
+from src.server.security import validate_agent_context, safe_client_ref
+from src.server.agent_guard import (AgentGuardStore, merge_agent_guard_settings, decide_guard, status_for_error,
+                                    parse_period_time)
 from src.classifier.llm_classifier import ERROR_BACKEND_CHECK   # [bong][2026-12-18] MD-019 백엔드 시작 점검 실패 5005
 # [bong][2026-12-17] MD-015 정보시스템 단위 등급 집계
 from src.server.schemas import N2sfSummaryResponse, N2sfReportResponse
+# [bong][2026-12-23] MD-031 공유폴더 변경분 증분 스캔
+from src.server.scan_api import register_scan_routes
+from src.server.repo_scanner import SCAN_DOC_PREFIX, RepoScanService
 from src.server.report_n2sf import merge_report_settings, is_valid_tag_query, build_system_summary, build_system_report
 # [bong][2026-12-17] MD-015 US3 제출용 리포트 (표본 · 이력 · HTML · CSV)
 from urllib.parse import quote as url_quote
 from fastapi.responses import Response
 from src.server.report_n2sf import (build_full_report, make_scope, render_html, render_csv, report_file_name,
                                     SAMPLE_LIMIT_MAX)
+# [bong][2026-12-22] MD-013 유사 문서 군집 · 등급 전파 (본체는 src/server/cluster.py)
+from src.server.cluster import ClusterService, register_cluster_routes
 # [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정
 from src.server.schemas import TagAssignRequest, TagAssignResponse, TagUndoResponse, TagAssignmentListResponse
 from src.server.result_store import (TAG_ERROR_EXPECTED_MISMATCH, TAG_ERROR_TOO_MANY, TAG_ERROR_NOT_FOUND,
@@ -274,6 +302,48 @@ def _verify_api_key(request:Request):
         raise HTTPException(status_code=401, detail="API 키가 없거나 틀립니다. 헤더 X-API-Key 를 확인하세요.")
 
 
+#==============================================================
+# [bong][2026-12-24] MD-028 정책 프로파일(영업비밀 등)에서 쓰지 않는 공공 전용 기능
+#   => 설정에서 켜 두었어도 _load_settings 가 끈다 (공공 기준의 등급 · 조항이 섞이지 않게)
+#==============================================================
+PUBLIC_ONLY_SECTIONS = ["ITEM_ESTIMATE", "AGENCY_CRITERIA", "FEWSHOT", "TAXONOMY", "DETECTORS", "DOC_TYPE", "BUSINESS_GRADE",
+                        "RETENTION", "REPORT_N2SF", "AUDIT", "MODEL_CARD"]
+PUBLIC_ONLY_PATHS = {"/reports": "N2SF 리포트", "/audit": "등록부 점검", "/detectors": "사용자 정의 탐지기", "/taxonomies": "분류체계",
+                     "/policy/agency-criteria": "기관 세부기준", "/policy/retention": "보존기간 규칙",
+                     "/policy/business-grades": "업무 기본등급", "/models/card": "모델 카드"}
+FEATURE_NAMES = {"container": "압축 · 메일", "cad": "CAD", "audio": "음성", "image": "이미지", "video": "동영상"}
+
+
+# 설정에 적힌 정책 프로파일 이름 ('' 이면 공공 기준)
+def _policy_profile() -> str:
+    return str((_load_settings().get("POLICY") or {}).get("PROFILE") or "").strip()
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 정책 프로파일이면 공공 전용 API 를 409 로 막고 까닭을 알린다. (FR-008, 앱 전역 의존성)
+#------------------------------------------------------------------
+def _block_public_only_paths(request:Request):
+    profile = _policy_profile()
+    if not profile:
+        return
+    for prefix, feature_name in PUBLIC_ONLY_PATHS.items():
+        if request.url.path == prefix or request.url.path.startswith(prefix + "/"):
+            raise HTTPException(status_code=409, detail=f"{feature_name}은(는) 공공 기준 전용이라 정책 '{profile}' 에서는 쓸 수 없습니다.")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 정책 프로파일이 받지 않는 입력이면 오류 응답을 만든다. (받는 입력 · 공공 기준이면 None)
+# => 막지 않으면 이미지 · CAD 규칙(공공용)으로 판정하고 '제9조' 근거가 나간다
+# -in : feature:str = 'container' | 'cad' | 'audio' | 'image' | 'video'
+#------------------------------------------------------------------
+def _profile_unsupported(request:ClassifyRequest, request_id:str, start_time:float, feature:str) -> Optional[ClassifyResponse]:
+    profile = _policy_profile()
+    if not profile:
+        return None
+    return _error_response(request=request, request_id=request_id, start_time=start_time, code="PROFILE_UNSUPPORTED",
+                           message=f"정책 '{profile}' 은 {FEATURE_NAMES[feature]} 입력을 판정하지 않습니다. 문서와 짧은 글만 받습니다.")
+
+
 #------------------------------------------------------------------
 # 서버 시작 · 종료 처리 (FastAPI lifespan)
 # [bong][2026-12-09] @app.on_event("startup") 대신 lifespan 사용 (L6)
@@ -286,7 +356,9 @@ async def _lifespan(fastapi_app:FastAPI):
     startup_event()       # 설정 · 정책 · 분류기 준비
     start_async_jobs()    # [bong][2026-12-16] 비동기 분류 작업 큐 · 워커 시작 (ASYNC.ENABLED 일 때만)
     _g_web_ui.start()     # [bong][2026-12-24] MD-037 웹 화면 (WEB_UI.ENABLED 일 때만, 남은 임시 파일 정리)
+    _g_repo_scan.start()  # [bong][2026-12-23] MD-031 공유폴더 스캔 준비 (REPO_SCAN.ENABLED 일 때만, 작업 큐 다음)
     yield
+    _g_repo_scan.stop()   # [bong][2026-12-23] MD-031 도는 스캔 멈춤 (작업 큐보다 먼저)
     stop_async_jobs()     # [bong][2026-12-16] 워커 종료 (처리 중 작업은 다음 시작 때 복구)
     close_all_parsers()   # 열어 둔 문서 파서(DocParser) 닫기
     print("*서버 종료: 문서 파서 정리 완료")
@@ -299,7 +371,7 @@ app = FastAPI(
     title="moai_decide",
     description="문서·이미지·동영상을 C/S/O로 분류하는 API 서버",
     version=ENGINE_VERSION,   # [bong][2026-12-16] MD-006 : src/__init__.py 의 판정 엔진 판과 같게
-    dependencies=[Depends(_verify_api_key)],
+    dependencies=[Depends(_verify_api_key), Depends(_block_public_only_paths)],   # [bong][2026-12-24] MD-028 : 두 번째는 정책 프로파일일 때만 막음
     lifespan=_lifespan,
 )
 
@@ -366,6 +438,30 @@ _g_retention = RetentionService(
 #==============================================================
 
 
+#==============================================================
+# [bong][2026-12-22] MD-027 원본 지문 상태 (서버 시작 · POST /policy/reload 때 load)
+#==============================================================
+# 지문 등록 · 시험에 쓸 전체 글 추출 (분류와 같은 추출기 — 다른 글이 나오지 않게)
+# -out: full_text:str · stats:dict · error_message:str ('' 이면 성공)
+def _extract_full_text_for_fingerprint(path:str):
+    request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=path)
+    _doc_text, stats, error_code, error_message = _extract_document_text(
+        request=request, settings=_load_settings(), keep_full=True, full_max_pages=_g_fingerprint.max_pages())
+    if error_code:
+        return "", stats, f"{error_code}: {error_message}"
+    return stats["full_text"], stats, ""
+
+
+_g_fingerprint = FingerprintService(
+    settings_fn=lambda: _load_settings(),
+    registry_fn=lambda: _g_policy_registry,
+    extract_fn=_extract_full_text_for_fingerprint,
+    result_store_fn=lambda: get_result_store(),
+    base_dir=os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..")),   # moai_decide
+)
+#==============================================================
+
+
 #------------------------------------------------------------------
 # settings.yaml을 로드한다.
 # -out: dict = 설정 dict. 실패하면 빈 dict.
@@ -397,6 +493,11 @@ def _load_settings() -> dict:
         print(f"[warn]_load_settings=>설정 파일 없음: {settings_path}")
         _g_settings = {}
 
+    # [bong][2026-12-24] MD-028 : 정책 프로파일이면 공공 전용 기능을 끔
+    if str((_g_settings.get("POLICY") or {}).get("PROFILE") or "").strip():
+        for section in PUBLIC_ONLY_SECTIONS:
+            _g_settings[section] = {**(_g_settings.get(section) or {}), "ENABLED": False}
+
     return _g_settings
 
 
@@ -420,7 +521,8 @@ def startup_event():
     print(f"*설정 파일: {len(settings)}개 키")
 
     # 2) 분류 기준(cso_policy) 로드
-    policy_path = settings.get("POLICY", {}).get("PATH", "config/cso_policy.yaml")
+    # [bong][2026-12-24] MD-028 : POLICY.PROFILE 이 있으면 그 정책 파일 (모르는 이름이면 예외 → 서버가 시작하지 않음)
+    policy_path, policy_profile = select_policy_path(settings.get("POLICY") or {})
     # 상대 경로를 서버 루트 기준으로 변환
     if not os.path.isabs(policy_path):
         # settings.yaml이 있는 디렉터리의 상위에서 찾기
@@ -430,17 +532,25 @@ def startup_event():
     policy, error = load_policy(policy_path)
     if error != 0:
         print(f"[error]startup=>정책 로드 실패 (code={error}): {policy_path}")
+        if policy_profile:   # [bong][2026-12-24] MD-028 : 프로파일이 깨졌으면 시작하지 않음
+            raise ValueError(f"정책 프로파일 '{policy_profile}' 을 읽지 못했습니다 (code={error}): {policy_path}")
     else:
         _g_policy = policy
         print(f"*정책 로드 완료: {policy_path}")
         # [bong][2026-12-16] MD-002 : 정책 파일 내용 해시 = 라벨의 policy_version (기준이 바뀌면 값이 달라짐)
         # [bong][2026-12-16] MD-006 : 이제 정책 묶음 지문(등록부)의 한 구성 요소로 등록 — policy_version 은 묶음 지문
         _g_policy_registry.register_file(name="cso_policy", path=policy_path)
+        if policy_profile:   # [bong][2026-12-24] MD-028 : 파일의 이름과 설정의 이름이 같은지 확인하고 결과 DB 를 나눔
+            if policy.profile != policy_profile:
+                raise ValueError(f"정책 파일의 PROFILE('{policy.profile}') 이 설정의 '{policy_profile}' 과 다릅니다: {policy_path}")
+            use_profile_db(policy_profile)
+            print(f"*정책 프로파일: {policy.profile} ({policy.profile_name}) — 받는 입력 {policy.features}, 공공 전용 기능 꺼짐")
 
     # [bong][2026-12-16] MD-006 : 트리아지 문턱(기본값까지 합친 값) · LoRA 어댑터 지문
     _register_triage_component(settings=settings)
     _register_audio_component(settings=settings)   # [bong][2026-12-17] MD-017 음성 판정 설정 지문 · 시작 로그
     _register_video_component(settings=settings)   # [bong][2026-12-17] 동영상 판정 방식 지문 · 시작 로그
+    text_chunk_judge.register_doc_chunk_component(registry=_g_policy_registry, settings=settings)   # [bong][2026-12-22] MD-026 (꺼짐이면 등록 안 함)
     _g_lora_label = lora_label(str((settings.get("MODELS") or {}).get("LLM_ADAPTER_PATH") or ""))
     if _g_lora_label:
         print(f"*LoRA 어댑터: {_g_lora_label}")
@@ -472,7 +582,7 @@ def startup_event():
             #   => 서버가 꺼져 있으면 '미확인'으로 두고, 첫 문서 요청 때 다시 점검한다.
             #==============================================================
             _g_llm_selfcheck = LlmSelfCheck(settings=settings)
-            _g_llm_selfcheck.run(classifier=_g_classifier)
+            _g_llm_selfcheck.run(classifier=_selfcheck_classifier())   # [bong][2026-12-24] MD-028 : 프로파일이어도 점검은 공공 기준으로
         except Exception as e:
             print(f"[error]startup=>LLM 분류기 초기화 실패: {e}")
             print(f"  LLM 서버({llm_base_url})가 켜져 있는지 확인하세요.")
@@ -553,6 +663,11 @@ def startup_event():
     # [bong][2026-12-18] MD-022 이미지 유형 few-shot 예시 (꺼져 있으면 모델 · 예시를 읽지 않음)
     _load_fewshot(settings=settings)
 
+    # [bong][2026-12-22] MD-027 원본 지문 (꺼져 있으면 DB 를 열지 않음, 깨졌으면 이 기능만 끔)
+    # [bong][2026-12-24] MD-034 : 공표 원문 설정이 틀리면(모르는 MODE · 문턱 범위 밖) 서버를 시작하지 않음
+    _g_fingerprint.check_public_settings()
+    _g_fingerprint.load()
+
     # [bong][2026-12-16] MD-006 : 정책 묶음 지문 · 등록 안 된 정책 파일 경고
     print(f"*정책 묶음 지문: {_g_policy_registry.version[:19]}… (구성 요소 {len(_g_policy_registry.fingerprints())}개)")
     for missing_path in _unregistered_policy_files():
@@ -565,6 +680,13 @@ def startup_event():
         _text_api_state(text_settings=text_settings)
         print(f"*텍스트 판정 API: 동시 {text_settings['MAX_CONCURRENCY']}건 · 대기 {text_settings['QUEUE_WAIT_MS']}ms · "
               f"캐시 {text_settings['CACHE_SIZE']}건 · 판정 상한 {text_settings['JUDGE_MAX_CHARS']}자 · 저장 {text_settings['SAVE_RESULTS']}")
+
+    # [bong][2026-12-23] MD-029 : 가드 설정 검사 (mask · block 등 잘못된 값이면 예외로 서버가 시작하지 않음) · 기록 표 준비
+    _reset_agent_guard_state()
+    guard_settings, _ = _agent_guard_state()
+    if guard_settings["ENABLED"]:
+        print(f"*에이전트 가드: {guard_settings['MODE']}(기록만) · 기준 등급 {guard_settings['BLOCK_GRADES']} · "
+              f"판정 못 할 때 {guard_settings['FAIL_MODE']} · 보관 {guard_settings['KEEP_DAYS']}일")
 
     print("=" * 80)
     print("서버 준비 완료")
@@ -679,6 +801,12 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급 상향 (FEWSHOT.RAISE_GRADE 일 때만, 탐지기 뒤 · 트리아지 앞)
     _apply_fewshot_grade(response=response)
 
+    # [bong][2026-12-22] MD-027 : 원본 지문 일치 → 원본 등급으로 상향 (상향만, 다른 상향들 뒤 · 트리아지 앞, code · probs 불변)
+    _g_fingerprint.apply_grade(response=response)
+
+    # [bong][2026-12-24] MD-034 : 공표 원문과 겹친 S 문서에 '제안 등급 O' (등급 · 확률은 그대로, 모든 상향 뒤 · 트리아지 앞)
+    _g_fingerprint.apply_public(response=response)
+
     # [bong][2026-12-21] MD-023 : 문서유형 등급 힌트 ↔ 최종 등급 비교 · 근거 문장 (등급은 바꾸지 않음, 상향들 뒤 · 트리아지 앞)
     doc_type_module.apply_hint_to_response(response=response)
 
@@ -713,10 +841,20 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
         if override_source is not None:
             response.result.grade_source = SOURCE_MANUAL
             response_dict["result"]["grade_source"] = SOURCE_MANUAL
+            _g_fingerprint.withdraw_public(response=response, response_dict=response_dict)   # [bong][2026-12-24] MD-034
 
     # [bong][2026-12-16] MD-006 : 어떤 정책 · 모델로 판정했는지 응답 processing 에 채움 (적용된 구성 요소만)
     _stamp_policy_and_models(request=request, response=response, response_dict=response_dict,
                              review=review, business_used=business_used)
+
+    # [bong][2026-12-22] MD-026 : 구간 요약을 processing 에 넣어 저장 (발췌 글은 빼고, 꺼져 있으면 아무것도 안 함)
+    text_chunk_judge.store_document_info(response_dict=response_dict)
+    # [bong][2026-12-24] MD-028 : 정책 이름 · 등급 이름을 저장 결과에도 (공공 기준이면 아무것도 안 함)
+    result_dict = response_dict.get("result") or {}
+    if result_dict.get("display") is not None:
+        result_dict["processing"] = {**(result_dict.get("processing") or {}), "display": result_dict["display"]}
+    # [bong][2026-12-24] MD-034 : 공표 원문 제안도 processing 에 넣어 저장 (겹침이 없으면 아무것도 안 함)
+    _g_fingerprint.store_public_info(response_dict=response_dict)
 
     result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
                              content_sha256=saved_content_sha256,
@@ -758,6 +896,10 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
     if allow_container and source_type != SourceType.VIDEO:
         container_route = _detect_container_route(request=request)
         if container_route is not None:
+            # [bong][2026-12-24] MD-028 : 정책 프로파일(PoC)은 압축 · 메일도 받지 않음 (안의 그림 · 도면을 빼고 '일반' 이라고 답할 수 있어서)
+            blocked_response = _profile_unsupported(request, request_id, start_time, feature="container")
+            if blocked_response is not None:
+                return blocked_response
             return _classify_container(request=request, request_id=request_id, start_time=start_time,
                                        detection=container_route)
 
@@ -770,6 +912,12 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
     # [bong][2026-12-15] 읽지 못하는 상용 CAD 원본(SolidWorks · CATIA · Inventor …)은 무엇으로 내보낼지 알려 줌
     #   => 문서 · 이미지로 보냈어도 같은 안내 (예전에는 문서 파서로 가서 엉뚱한 '추출 실패' 가 났음)
     unsupported_cad_hint = native_cad_hint(request.path)
+    # [bong][2026-12-24] MD-028 : 정책 프로파일이면 CAD 원본 안내보다 먼저 거부
+    is_cad_input = is_cad_request or bool(unsupported_cad_hint) or is_cad_path(request.path)
+    if is_cad_input:
+        blocked_response = _profile_unsupported(request, request_id, start_time, feature="cad")
+        if blocked_response is not None:
+            return blocked_response
     is_native_cad_sent = source_type in (SourceType.CAD, SourceType.DOCUMENT, SourceType.IMAGE) and bool(unsupported_cad_hint)
     if is_native_cad_sent:
         return _error_response(
@@ -787,6 +935,17 @@ def _classify_dispatch(request:ClassifyRequest, request_id:str, start_time:float
     #   => 목록 밖 음성 형식(.vox 등)은 UNSUPPORTED_FORMAT + 지원 목록, 확장자만 음성이고 내용이 문서면 문서로 (근거에 불일치)
     #==============================================================
     audio_route = _detect_audio_route(request=request)
+
+    # [bong][2026-12-24] MD-028 : 음성 · 이미지 · 동영상 (문서로 보냈어도 내용이 음성이면 막음)
+    blocked_feature = ""
+    if audio_route is not None and audio_route["route"] != "document_mismatch":
+        blocked_feature = "audio"
+    elif source_type in (SourceType.IMAGE, SourceType.VIDEO):
+        blocked_feature = source_type.value
+    if blocked_feature:
+        blocked_response = _profile_unsupported(request, request_id, start_time, feature=blocked_feature)
+        if blocked_response is not None:
+            return blocked_response
 
     #==============================================================
     # [bong][2026-12-18] MD-019 1단계 : 리눅스(vllm) 백엔드에서 못 하는 경로는 분명한 오류로 (FR-007, T010)
@@ -952,8 +1111,14 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
 # -out: stats:dict = 추출 통계 {'format', 'char_count', 'truncated', 'pages', ...}
 # -out: error_code:str = "" 이면 성공, 그 외 'DL_ERROR' 등 오류 코드
 # -out: error_message:str = 오류 메시지
+# [bong][2026-12-22] MD-026 · MD-027 공통 : keep_full 추가 (기본은 예전과 같음)
+# -option : keep_full = True 면 자르지 않은 전체 글도 stats 에 담음 (default=False)
+#           => stats['full_text'] = 전체 글, stats['spans'] = 블록 위치 목록(전체 글 기준, 텍스트 파일이면 한 덩어리 · page None)
+#           => doc_text(돌려주는 첫 값)는 keep_full 과 관계없이 지금처럼 앞 MAX_DOC_CHARS 글자
+#           => full_text 는 원문이므로 응답 · DB · 로그에 남기지 말 것
+# -option : full_max_pages = 전체 글을 읽을 쪽 상한 (0이면 제한 없음)
 #------------------------------------------------------------------
-def _extract_document_text(request:ClassifyRequest, settings:dict):
+def _extract_document_text(request:ClassifyRequest, settings:dict, keep_full:bool=False, full_max_pages:int=0):
     doc_text:str = ""
     stats:dict = {}
 
@@ -992,6 +1157,7 @@ def _extract_document_text(request:ClassifyRequest, settings:dict):
         #==============================================================
         if text_content and text_content.strip():
             full_text = text_content.strip()
+            whole_text = full_text   # [bong][2026-12-22] 자르기 전 전체 글 (keep_full 용)
             is_truncated = False
             if max_chars > 0 and len(full_text) > max_chars:
                 full_text = full_text[:max_chars]   # 앞에서부터 max_chars 글자만
@@ -999,6 +1165,9 @@ def _extract_document_text(request:ClassifyRequest, settings:dict):
 
             doc_text = full_text
             stats = {"format": "direct_text", "char_count": len(doc_text), "truncated": is_truncated, "pages": 0}
+            if keep_full:   # [bong][2026-12-22] 텍스트 파일은 쪽 · 블록이 없으므로 한 덩어리
+                stats["full_text"] = whole_text
+                stats["spans"] = [{"start": 0, "end": len(whole_text), "page": None, "type": "text"}]
 
         #==============================================================
         # 2-B) 이진 파일 (pdf, docx 등) → Struct-DocParse-OCR-rust 로 파싱
@@ -1016,6 +1185,10 @@ def _extract_document_text(request:ClassifyRequest, settings:dict):
 
             # 앞 max_pages 쪽까지만, max_chars 글자까지만 추출
             doc_text, stats = extract_text(doc, max_chars=max_chars, max_pages=max_pages)
+            if keep_full:   # [bong][2026-12-22] 같은 파싱 결과에서 전체 글을 한 번 더 모음 (다시 파싱하지 않음)
+                whole_text, whole_stats = extract_text(doc, max_chars=0, max_pages=full_max_pages, keep_spans=True)
+                stats["full_text"] = whole_text
+                stats["spans"] = whole_stats["spans"]
 
     finally:
         # 3) URL 로 받은 임시 파일은 다 썼으므로 지움 (디스크가 계속 차는 문제, M9)
@@ -1079,7 +1252,25 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
     settings = _load_settings()
 
     # 1) 글 추출
-    doc_text, extraction_stats, error_code, error_message = _extract_document_text(request=request, settings=settings)
+    # [bong][2026-12-22] MD-026 : 구간 판정이 켜져 있으면 전체 글도 함께 (쪽 상한은 judge_document 가 적용)
+    # [bong][2026-12-22] MD-027 : 사용 중인 원본 지문이 있을 때도 전체 글을 받음 (판정에 쓰는 doc_text 는 그대로 앞부분)
+    # => 둘 다 켜져 있으면 쪽 제한 없이 한 번만 뽑고, 각 기능이 자기 쪽 상한으로 잘라 쓴다.
+    chunk_settings = text_chunk_judge.load_doc_chunk_settings(settings=settings)
+    is_fingerprint_on = _g_fingerprint.is_active()
+    full_max_pages:int = 0 if chunk_settings["ENABLED"] else _g_fingerprint.max_pages()
+    if _g_fingerprint.is_public_active():   # [bong][2026-12-24] MD-034 : 쪽 상한에 잘렸는지 알려고 전체를 받아 아래에서 자름
+        full_max_pages = 0
+    doc_text, extraction_stats, error_code, error_message = _extract_document_text(
+        request=request, settings=settings,
+        keep_full=chunk_settings["ENABLED"] or is_fingerprint_on, full_max_pages=full_max_pages)
+
+    # [bong][2026-12-22] MD-027 : 지문과 견줄 글을 판정 '전'에 챙겨 둠
+    # => 구간 판정(judge_document)이 extraction_stats 의 full_text · spans 를 꺼내 지우므로, 뒤에서 찾으면 없다.
+    fingerprint_text:Optional[str] = None
+    is_fingerprint_text_cut:bool = False   # [bong][2026-12-24] MD-034 : 뒤쪽을 못 견줬으면 O 를 제안하지 않음
+    if is_fingerprint_on and extraction_stats.get("full_text"):
+        fingerprint_text, _spans, is_fingerprint_text_cut = text_chunk_judge.limit_pages(
+            text=extraction_stats["full_text"], spans=extraction_stats.get("spans", []), max_pages=_g_fingerprint.max_pages())
     if error_code:
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
@@ -1105,7 +1296,20 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         )
 
     # 3) 분류 실행 (근거 포함)
-    classify_result, classify_error = _g_classifier.classify_with_rationale(doc_text)
+    judged_text = doc_text   # [bong][2026-12-22] MD-026 : 세부 호수 추정에 줄 글 (구간 판정이면 결정 구간)
+    if chunk_settings["ENABLED"]:
+        #==============================================================
+        # [bong][2026-12-22] MD-026 긴 문서 구간 판정 (1,500자 이하면 통째 판정도 함께 해서 지금보다 등급이 낮아지지 않음)
+        #==============================================================
+        max_pages = text_chunk_judge.resolve_max_pages(requested_pages=request.options.max_pages,
+                                                       default_pages=ClassifyOptions.model_fields["max_pages"].default,
+                                                       chunk_settings=chunk_settings)
+        classify_result, classify_error = text_chunk_judge.judge_document(
+            extraction_stats=extraction_stats, llm_classifier=_g_classifier, chunk_settings=chunk_settings,
+            max_doc_chars=int((settings.get("LIMITS") or {}).get("MAX_DOC_CHARS", 1500)), max_pages=max_pages)
+        judged_text = classify_result.get("judged_text", doc_text)
+    else:
+        classify_result, classify_error = _g_classifier.classify_with_rationale(doc_text)
     if classify_error != 0:
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
@@ -1124,7 +1328,7 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         detail += f" | 문서가 길어 앞 {extraction_stats.get('char_count', 0)}자만 보고 판정함"
 
     # [bong][2026-12-15] 세부 호수 추정 (참고용) — 본문을 VLM 에 글로만 줌
-    item_estimate = _run_item_estimate(grade=classify_result["grade"], text=doc_text, kind="문서")
+    item_estimate = _run_item_estimate(grade=classify_result["grade"], text=judged_text, kind="문서")   # [bong][2026-12-22] MD-026 결정 구간 글
     primary_reason, detail, estimated_item, estimated_items = apply_item_estimate(
         primary_reason=rationale_data.get("primary_reason", ""), detail=detail, estimate=item_estimate,
     )
@@ -1148,6 +1352,13 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         embedding_matched_docs=0,
     )
 
+    # [bong][2026-12-22] MD-013 : 판정에 쓴 글의 임베딩 저장 (CLUSTER.EMBED_ENABLED 일 때만, 실패해도 분류는 그대로)
+    _g_cluster.store_embedding(request_id=request_id, text=doc_text)
+
+    # [bong][2026-12-24] MD-034 : 기밀 원본(MD-027)과 공표 원문을 한 번에 견줌
+    source_match, public_match = _g_fingerprint.match_all(request_id=request_id, full_text=fingerprint_text,
+                                                          is_cut=is_fingerprint_text_cut)
+
     # 최종 응답
     return ClassifyResponse(
         request_id=request_id,
@@ -1163,10 +1374,22 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
             processing=processing,
             taxonomy_result=_run_taxonomy(request=request, text=doc_text),   # [bong][2026-12-16] MD-004 (추출한 글 재사용)
             doc_type=_run_doc_type(request=request, text=doc_text, file_kind="document"),   # [bong][2026-12-21] MD-023 (같은 글 재사용)
+            document=classify_result.get("document"),   # [bong][2026-12-22] MD-026 (꺼짐이면 None → 응답에 칸 없음)
+            fingerprint=source_match,     # [bong][2026-12-22] MD-027
+            display=_display_of(classify_result["code"]),   # [bong][2026-12-24] MD-028 (공공 기준이면 None → 칸 없음)
+            public_match=public_match,    # [bong][2026-12-24] MD-034 (제안 등급은 상향이 끝난 뒤 apply_public 이 채움)
         ),
         error=None,
         elapsed_ms=int((time.time() - start_time) * 1000),   # [bong][2026-12-16] 택소노미 판정 시간까지 포함
     )
+
+
+# [bong][2026-12-24] MD-028 : 판정에 쓴 정책의 등급 이름 (공공 기준 · 정책 없는 시험용 판정기면 None)
+def _display_of(code:str) -> Optional[dict]:
+    profile_policy = active_profile(getattr(_g_classifier, "policy", None))
+    if profile_policy is None:
+        return None
+    return profile_policy.display_of(code)
 
 
 #------------------------------------------------------------------
@@ -1190,7 +1413,25 @@ def health():
 def _check_llm_ready():
     if _g_llm_selfcheck is None or _g_classifier is None:
         return True, ""   # 점검기가 없으면(분류기 초기화 전 등) 기존 흐름대로 — 분류기 없음 오류는 따로 처리
-    return _g_llm_selfcheck.ensure_checked(classifier=_g_classifier)
+    return _g_llm_selfcheck.ensure_checked(classifier=_selfcheck_classifier())   # [bong][2026-12-24] MD-028
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 어댑터 점검에 쓸 판정기. 점검 문장의 정답은 공공 기준이라, 정책 프로파일이면 정책만 공공 기준으로 바꾼 사본을 쓴다.
+# => LoRA 없는 8085 도 이 점검을 통과한다 (2026-12-24 확인: C 1.000 · S 1.000 · O 0.990). 따로 끌 필요 없음
+#------------------------------------------------------------------
+def _selfcheck_classifier():
+    if active_profile(getattr(_g_classifier, "policy", None)) is None:
+        return _g_classifier   # 공공 기준 · 시험용 가짜 판정기는 그대로
+    base_path = (_load_settings().get("POLICY") or {}).get("PATH", DEFAULT_POLICY_PATH)
+    if not os.path.isabs(base_path):
+        base_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..", base_path))
+    base_policy, error = load_policy(base_path)
+    if error != 0:
+        return _g_classifier   # 공공 기준 파일이 없으면 점검이 실패로 끝나 판정을 막음 (안전한 쪽)
+    checker = copy.copy(_g_classifier)
+    checker.policy = base_policy
+    return checker
 
 
 #------------------------------------------------------------------
@@ -2584,6 +2825,11 @@ def get_result_by_id(request_id:str):
     if result is None:
         raise HTTPException(status_code=404, detail=f"요청 ID {request_id}에 해당하는 결과를 찾을 수 없습니다.")
 
+    # [bong][2026-12-22] MD-013 : 군집 전파로 반영된 결과면 어느 군집에서 왔는지 (없으면 칸을 만들지 않음)
+    cluster_info = _g_cluster.propagation_of(request_id=request_id)
+    if cluster_info is not None:
+        result["cluster"] = cluster_info
+
     return result
 
 
@@ -2713,7 +2959,11 @@ def _run_async_job(job:dict) -> ClassifyResponse:
     # [bong][2026-12-16] MD-002 : 접수 때 계산한 해시('sha256:…')를 넘겨 다시 계산하지 않음
     known_sha256 = None
     file_hash = job.get("file_hash") or ""
-    if file_hash.startswith("sha256:"):
+    # [bong][2026-12-23] MD-031 : 공유폴더 스캔 작업은 며칠씩 기다릴 수 있어 그 사이 파일이 바뀔 수 있음
+    #   => 접수 때 해시를 쓰면 '새 내용의 등급' 이 '옛 내용의 해시' 에 붙어, 같은 해시의 사본이 틀린 등급을 재사용함
+    #   => 넘기지 않으면 _content_sha256_of 가 판정한 파일로 다시 계산
+    is_scan_job = str(job["doc_id"]).startswith(SCAN_DOC_PREFIX)
+    if file_hash.startswith("sha256:") and not is_scan_job:
         known_sha256 = file_hash[len("sha256:"):]
     # [bong][2026-12-16] MD-006 : 재분류면 원인 'reclassify' · 배치 ID, 키 약한(doc_id 없던) 결과는 doc_id 를 남기지 않음
     doc_id = job["doc_id"]
@@ -2724,9 +2974,13 @@ def _run_async_job(job:dict) -> ClassifyResponse:
         reclassify_batch_id = reclassify_mark.get("batch_id")
         if reclassify_mark.get("key_weak"):
             doc_id = None
-    return _classify_and_save(request=classify_request, batch_id=None, doc_id=doc_id, job_id=job["job_id"],
-                              content_sha256=known_sha256, history_cause=history_cause,
-                              reclassify_batch_id=reclassify_batch_id)
+    response = _classify_and_save(request=classify_request, batch_id=None, doc_id=doc_id, job_id=job["job_id"],
+                                  content_sha256=known_sha256, history_cause=history_cause,
+                                  reclassify_batch_id=reclassify_batch_id)
+    # [bong][2026-12-22] MD-026 : 비동기 작업은 응답을 통째로 DB(classify_jobs.result_json)에 저장하므로 발췌 글을 뺌
+    if response.result is not None:
+        response.result.document = text_chunk_judge.without_excerpt(response.result.document)
+    return response
 
 
 #------------------------------------------------------------------
@@ -3349,7 +3603,10 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        audio_truncated=_audio_review_flags(response)["truncated"],   # [bong][2026-12-17] MD-017
                                        no_speech=_audio_review_flags(response)["no_speech"],         # [bong][2026-12-17] MD-017
                                        detector_raise=response.result.grade_source == SOURCE_DETECTOR,   # [bong][2026-12-18] MD-021
-                                       fewshot_raise=response.result.grade_source == SOURCE_FEWSHOT)     # [bong][2026-12-18] MD-022
+                                       fewshot_raise=response.result.grade_source == SOURCE_FEWSHOT,     # [bong][2026-12-18] MD-022
+                                       doc_chunks_truncated=text_chunk_judge.is_document_truncated(response.result),   # [bong][2026-12-22] MD-026
+                                       fingerprint_raise=response.result.grade_source == SOURCE_FINGERPRINT,   # [bong][2026-12-22] MD-027
+                                       public_suggested=bool((response.result.public_match or {}).get("suggested_grade")))   # [bong][2026-12-24] MD-034
         review = dict(decided)
         # [bong][2026-12-21] MD-023 : 문서유형 힌트 충돌 → 검토 사유 doc_type_hint_conflict (DOC_TYPE.HINT_TO_REVIEW, 기본 끔 · 약한 사유만 덮음)
         review = doc_type_module.review_with_hint_conflict(
@@ -4034,6 +4291,9 @@ def reload_business_grades():
     # [bong][2026-12-21] MD-024 : 보존 규칙도 다시 읽음 (택소노미 뒤, 오류면 이전 규칙 유지 → 아래에서 409)
     retention_reload_error = _g_retention.reload()
 
+    # [bong][2026-12-22] MD-027 : 원본 지문 DB · 공통 문구도 다시 읽음 (오류면 이 기능만 꺼지고 /fingerprints 가 503 으로 이유를 알림)
+    _g_fingerprint.load()
+
     _load_business_grades(settings=_load_settings())
     if _g_business_error:
         failed_error = _g_business_error
@@ -4684,6 +4944,13 @@ def get_agency_criteria(items:bool = False):
 #------------------------------------------------------------------
 def _register_triage_component(settings:dict):
     triage_settings = merge_triage_settings(settings.get("TRIAGE"))
+    # [bong][2026-12-22] MD-027 : 새 설정이 기본값(true)이면 지문에서 뺌
+    #   => 지문 기능을 끈 채 서버만 올려도 모든 결과의 policy_version 이 바뀌어 재분류 대상이 되는 것을 막음 (SC-005)
+    if triage_settings.get("REVIEW_FINGERPRINT_RAISE") is True:
+        triage_settings.pop("REVIEW_FINGERPRINT_RAISE")
+    # [bong][2026-12-24] MD-034 : 같은 이유로 기본값(true)이면 뺌 (MD-034 SC-004)
+    if triage_settings.get("REVIEW_PUBLIC_MATCH") is True:
+        triage_settings.pop("REVIEW_PUBLIC_MATCH")
     _g_policy_registry.register_settings(name="triage", values=triage_settings, section="settings.yaml TRIAGE")
 
 
@@ -4779,6 +5046,11 @@ def _used_component_names(response:ClassifyResponse, review, business_used:bool)
     if doc_type_value.get("status") in ("ok", "unassigned") and doc_type_value.get("taxonomy"):
         used_names.append(f"taxonomy:{doc_type_value['taxonomy']}")
         used_names.append("doc_type_settings")
+    # [bong][2026-12-22] MD-026 : 구간 판정이 켜진 채 판정한 문서면 (압축이면 하위 문서 중 하나라도) 구간 설정 지문
+    if text_chunk_judge.used_doc_chunk_settings(result):
+        used_names.append(text_chunk_judge.COMPONENT_NAME)
+    # [bong][2026-12-22] MD-027 : 원본 지문과 견줬으면 (일치하지 않았어도) 지문 목록 · 공통 문구 지문
+    used_names.extend(_g_fingerprint.component_names(request_id=response.request_id))
     return used_names
 
 
@@ -5342,6 +5614,12 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
                 child[key] = first_child[key]
             if "doc_type" in first_child:   # [bong][2026-12-21] MD-023 : 같은 내용이면 문서유형도 재사용
                 child["doc_type"] = first_child["doc_type"]
+            if "document" in first_child:   # [bong][2026-12-22] MD-026 : 구간 요약도 재사용
+                child["document"] = first_child["document"]
+            if "fingerprint" in first_child:   # [bong][2026-12-22] MD-027 : 같은 내용이면 원본 지문 일치도 재사용
+                child["fingerprint"] = first_child["fingerprint"]
+            if "public_match" in first_child:   # [bong][2026-12-24] MD-034
+                child["public_match"] = first_child["public_match"]
             child["dedup_of"] = first_child["path_in_container"]
             child_stats["dedup_count"] += 1
             children.append(child)
@@ -5401,7 +5679,8 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
                                                     low_resolution=_is_low_resolution_preview(child_response),
                                                     marking_grade=_marking_review_grade(child_response),
                                                     audio_truncated=child_audio_flags["truncated"],   # [bong][2026-12-17] MD-017
-                                                    no_speech=child_audio_flags["no_speech"])         # [bong][2026-12-17] MD-017
+                                                    no_speech=child_audio_flags["no_speech"],         # [bong][2026-12-17] MD-017
+                                                    doc_chunks_truncated=text_chunk_judge.is_document_truncated(child_response.result))   # [bong][2026-12-22] MD-026
                 child["review_status"] = child_review["review_status"]
                 child["review_reason"] = child_review["review_reason"]
                 child["provisional_grade"] = child_review["provisional_grade"]
@@ -5442,6 +5721,18 @@ def _fill_child_from_response(child:dict, child_response:ClassifyResponse):
     # [bong][2026-12-21] MD-023 : 하위 항목마다 문서유형 (꺼져 있으면 칸을 만들지 않음 — 예전 children 모양 그대로)
     if result.doc_type is not None:
         child["doc_type"] = result.doc_type
+    # [bong][2026-12-22] MD-026 : 하위 문서의 구간 판정 요약 (꺼져 있으면 칸 없음, 구간 목록 · 발췌는 뺌)
+    if result.document is not None:
+        child["document"] = text_chunk_judge.child_document_info(result.document)
+    # [bong][2026-12-22] MD-027 : 하위 문서가 원본 지문과 일치했으면 (없으면 칸을 만들지 않음). 등급 상향은 겉 결과에서 한 번
+    if result.fingerprint is not None:
+        child["fingerprint"] = result.fingerprint
+    # [bong][2026-12-24] MD-034 : 하위 문서가 공표 원문과 겹쳤으면 참고로 (없으면 칸 없음)
+    #   => 하위 항목의 검토 사유 · 겉 결과에는 올리지 않음 : 다른 항목이 민감할 수 있고,
+    #      하위의 '확신 낮음' 사유를 public_match 가 가리면 겉 결과가 검토에서 빠질 수 있음
+    _g_fingerprint.judge_public(result=result)
+    if result.public_match is not None:
+        child["public_match"] = result.public_match
 
 
 #------------------------------------------------------------------
@@ -5694,6 +5985,7 @@ _g_text_state_lock = threading.Lock()
 TEXT_ERROR_HTTP_STATUS = {
     "TEXT_EMPTY": 400,          # 빈 글 · 공백만 · 최소 길이 미만
     "TEXT_INVALID": 400,        # NUL 문자
+    "AGENT_INVALID": 400,       # [bong][2026-12-23] MD-029 agent 칸 이름 · 방향 값이 틀림
     "TEXT_TOO_LONG": 413,       # 허용 길이 초과
     "TEXT_API_DISABLED": 404,   # TEXT_API.ENABLED=false
     "BUSY": 503,                # 동시 한도 대기 시간 초과 (Retry-After 헤더)
@@ -5828,7 +6120,12 @@ def _build_text_result(cache_value:dict, original_text:str, normalized_text:str,
         judged_len = -1   # 음수 = 전체가 판정 범위
         if is_truncated:
             judged_len = judged_end_in_original(original_text=original_text, judged_chars=judged_chars)
-        for span in find_keyword_spans(text=original_text, judged_len=judged_len):
+        # [bong][2026-12-24] MD-028 : 정책 프로파일의 근거 낱말 (없으면 None = 공공용 목록)
+        keyword_list = None
+        profile_policy = active_profile(getattr(_g_classifier, "policy", None))
+        if profile_policy is not None:
+            keyword_list = profile_policy.keywords
+        for span in find_keyword_spans(text=original_text, judged_len=judged_len, keyword_list=keyword_list):
             spans.append(KeywordSpan(**span))
 
     return TextClassifyResult(
@@ -5846,6 +6143,7 @@ def _build_text_result(cache_value:dict, original_text:str, normalized_text:str,
         text_length=len(original_text),
         review_status=cache_value.get("review_status"),
         review_reason=cache_value.get("review_reason"),
+        display=_display_of(cache_value["code"]),   # [bong][2026-12-24] MD-028
     )
 
 
@@ -5992,8 +6290,77 @@ def _classify_text(request:TextClassifyRequest, request_id:str, start_time:float
     return response, 200, {}, normalized_text
 
 
+#==============================================================
+# [bong][2026-12-23] MD-029 에이전트 등급 가드 : 상태 · 기록
+#==============================================================
+_g_agent_guard = None                      # (guard_settings:dict, store:AgentGuardStore|None) — 처음 쓸 때 만듦
+_g_agent_guard_lock = threading.Lock()
+
+
+#------------------------------------------------------------------
+# 가드 설정과 기록 저장소를 돌려준다. 없으면 만든다.
+# -out: (guard_settings:dict, store:AgentGuardStore|None) — 꺼져 있으면 store 는 None (DB 를 열지 않음)
+#------------------------------------------------------------------
+def _agent_guard_state():
+    global _g_agent_guard
+    with _g_agent_guard_lock:
+        if _g_agent_guard is None:
+            guard_settings = merge_agent_guard_settings(_load_settings())
+            store = None
+            if guard_settings["ENABLED"]:
+                store = AgentGuardStore(db_path=get_result_store().db_path, keep_days=guard_settings["KEEP_DAYS"])
+            _g_agent_guard = (guard_settings, store)
+        return _g_agent_guard
+
+
+#------------------------------------------------------------------
+# 가드 상태를 비운다. (서버 시작 · 시험에서 설정을 바꾼 뒤)
+#------------------------------------------------------------------
+def _reset_agent_guard_state():
+    global _g_agent_guard
+    with _g_agent_guard_lock:
+        _g_agent_guard = None
+
+
+#------------------------------------------------------------------
+# 판정 응답에 가드 판단을 붙이고 기록 한 줄을 남긴다. (원문 없음, 기록이 실패해도 응답은 그대로)
+# -in : request:TextClassifyRequest = agent 칸이 있는 요청
+# -in : response:TextClassifyResponse = 판정 응답 (성공 · 오류 모두), guard 칸을 채움
+# -in : error_code:str = 'BUSY' ("" 이면 성공), text_sha12:str = 정규화 글 해시 앞 12자
+#------------------------------------------------------------------
+def _apply_agent_guard(request:TextClassifyRequest, response:TextClassifyResponse, error_code:str, text_sha12:str):
+    guard_settings, store = _agent_guard_state()
+
+    # 1) 가드 판단
+    code = None
+    confidence = None
+    if response.result is not None:
+        code = response.result.code
+        confidence = response.result.confidence
+    guard = decide_guard(code=code, status=status_for_error(error_code), guard_settings=guard_settings)
+    response.guard = GuardDecision(**guard)
+
+    # 2) 기록
+    event = dict(guard)                                    # mode · would_block · decision · status
+    event["agent"] = request.agent.name or "unknown"
+    event["tool_name"] = request.agent.tool_name or "unknown"
+    event["direction"] = request.agent.direction or "other"
+    event["code"] = code
+    event["confidence"] = confidence
+    event["error_code"] = error_code
+    event["text_sha12"] = text_sha12
+    event["text_len"] = len(request.text or "")
+    event["cached"] = response.cached
+    event["policy_version"] = response.policy_version
+    event["request_id"] = response.request_id
+    event["client_ref"] = safe_client_ref(request.client_ref)
+    event["elapsed_ms"] = response.elapsed_ms
+    store.save_event(event)
+
+
 #------------------------------------------------------------------
 # POST /classify/text — 텍스트 실시간 C/S/O 판정
+# [bong][2026-12-23] MD-029 : agent 칸이 있으면 guard 칸 + 원문 없는 기록. 칸이 없는 기존 호출은 응답이 그대로
 # -in : request:TextClassifyRequest = {"text": "이 파일은 영업비밀이며 고객 계좌 목록을 담고 있습니다", "context": "paste"}
 # -out: JSON TextClassifyResponse
 #       => 200 성공 / 400 TEXT_EMPTY · TEXT_INVALID / 413 TEXT_TOO_LONG / 404 꺼짐 / 401 API 키
@@ -6006,6 +6373,15 @@ def classify_text(request:TextClassifyRequest):
     request_id = str(uuid4())
     start_time = time.time()
     normalized_text = ""
+
+    # [bong][2026-12-23] MD-029 : agent 칸 검사 (가드가 꺼져 있으면 칸을 무시). 틀리면 판정 · 기록하지 않고 400
+    use_agent_guard = request.agent is not None and _agent_guard_state()[0]["ENABLED"]
+    if use_agent_guard:
+        agent_ok, agent_code, agent_message = validate_agent_context(agent=request.agent.model_dump())
+        if not agent_ok:
+            response, http_status = _text_error(request_id=request_id, start_time=start_time, code=agent_code,
+                                                message=agent_message)
+            return JSONResponse(status_code=http_status, content=response.model_dump(mode="json", exclude={"guard"}))
 
     try:
         response, http_status, headers, normalized_text = _classify_text(request=request, request_id=request_id,
@@ -6031,11 +6407,71 @@ def classify_text(request:TextClassifyRequest):
     grade_text = error_code
     if response.result is not None:
         grade_text = response.result.code
-    print(f"*[text] request_id={request_id} client_ref={request.client_ref or '-'} context={request.context.value} "
+    client_ref_text = request.client_ref or "-"
+    if use_agent_guard:
+        client_ref_text = safe_client_ref(request.client_ref) or "-"   # [bong][2026-12-23] MD-029 : 원문이 섞인 추적 ID 는 남기지 않음
+    print(f"*[text] request_id={request_id} client_ref={client_ref_text} context={request.context.value} "
           f"len={len(request.text or '')} hash={hash_prefix} result={grade_text} cached={response.cached} "
           f"model_ms={response.model_ms} elapsed_ms={response.elapsed_ms}")
 
-    return JSONResponse(status_code=http_status, content=response.model_dump(mode="json"), headers=headers)
+    # [bong][2026-12-23] MD-029 : 가드 판단 · 기록. agent 칸 없는 호출은 응답에서 guard 키를 빼서 예전 형식 그대로 (SC-005)
+    if use_agent_guard:
+        _apply_agent_guard(request=request, response=response, error_code=error_code, text_sha12=hash_prefix)
+        content = response.model_dump(mode="json")
+    else:
+        content = response.model_dump(mode="json", exclude={"guard"})
+    return JSONResponse(status_code=http_status, content=content, headers=headers)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-23] MD-029 : 가드 조회 공통 — 저장소와 기간을 돌려준다.
+# -in : since · until:str = '2026-12-23' 또는 ISO 시각 (빈 값이면 제한 없음)
+# -out: (guard_settings, store, since_time, until_time)
+#       => 503 : AGENT_GUARD.ENABLED=false / 400 : 날짜 형식이 틀림
+#------------------------------------------------------------------
+def _agent_guard_query(since:Optional[str], until:Optional[str]):
+    guard_settings, store = _agent_guard_state()
+    if store is None:
+        raise HTTPException(status_code=503, detail="에이전트 가드가 꺼져 있습니다 (settings.yaml AGENT_GUARD.ENABLED).")
+    try:
+        since_time = parse_period_time(text=since, is_until=False)
+        until_time = parse_period_time(text=until, is_until=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="since · until 은 '2026-12-23' 또는 ISO 8601 시각이어야 합니다.")
+    return guard_settings, store, since_time, until_time
+
+
+#------------------------------------------------------------------
+# GET /agent-guard/events — 가드 기록 (최근 순, 원문 없음)
+# -option : since · until · agent · tool_name · code(C|S|O) · would_block = 거르기
+# -option : limit:int = 최대 건수 (default=AGENT_GUARD.EVENTS_LIMIT, 이보다 크게는 안 됨)
+# -out: AgentGuardEventsResponse = {"count": 2, "items": [...]}
+#------------------------------------------------------------------
+@app.get("/agent-guard/events", response_model=AgentGuardEventsResponse)
+def list_agent_guard_events(since:Optional[str] = None, until:Optional[str] = None, agent:Optional[str] = None,
+                            tool_name:Optional[str] = None, code:Optional[str] = None,
+                            would_block:Optional[bool] = None, limit:Optional[int] = None):
+    guard_settings, store, since_time, until_time = _agent_guard_query(since=since, until=until)
+    max_limit = int(guard_settings["EVENTS_LIMIT"])
+    if limit is None:
+        limit = max_limit
+    limit = max(1, min(limit, max_limit))   # 1 ~ EVENTS_LIMIT
+
+    events = store.list_events(limit=limit, since=since_time, until=until_time, agent=agent, tool_name=tool_name,
+                               code=code, would_block=would_block)
+    items = [AgentGuardEvent(**event) for event in events]   # DB 행 → 응답 모양
+    return AgentGuardEventsResponse(count=len(items), items=items)
+
+
+#------------------------------------------------------------------
+# GET /agent-guard/stats — 가드 기록 집계
+# -option : since · until = 기간 ('2026-12-23' 이면 그날 하루)
+# -out: AgentGuardStatsResponse = {total, by_agent_tool, by_code, would_block, busy, errors_by_code}
+#------------------------------------------------------------------
+@app.get("/agent-guard/stats", response_model=AgentGuardStatsResponse)
+def get_agent_guard_stats(since:Optional[str] = None, until:Optional[str] = None):
+    _, store, since_time, until_time = _agent_guard_query(since=since, until=until)
+    return AgentGuardStatsResponse(**store.get_stats(since=since_time, until=until_time))
 
 
 #------------------------------------------------------------------
@@ -6348,9 +6784,27 @@ register_audit_routes(fastapi_app=app, settings_fn=_audit_settings, classify_fn=
                       retention_fn=lambda: _g_retention.table_for_audit())   # [bong][2026-12-21] MD-024 등록부 보존기간 점검
 # [bong][2026-12-21] MD-024 GET /policy/retention (본체는 src/server/retention_service.py)
 register_retention_routes(fastapi_app=app, service=_g_retention)
+# [bong][2026-12-22] MD-027 /fingerprints* (본체는 src/server/fingerprint_store.py)
+register_fingerprint_routes(fastapi_app=app, service=_g_fingerprint, resolve_actor=_resolve_actor)
+# [bong][2026-12-22] MD-013 /clusters* (본체는 src/server/cluster.py) — 설정 · 저장소는 부를 때마다 이 모듈에서 찾음
+_g_cluster = ClusterService(settings_fn=lambda: _load_settings(), result_store_fn=lambda: get_result_store(),
+                            commit_fn=_commit_review)
+register_cluster_routes(fastapi_app=app, service=_g_cluster, actor_fn=_resolve_actor)
+
+
+# [bong][2026-12-23] MD-031 /scans* 공유폴더 증분 스캔 (본체는 src/server/repo_scanner.py) — 워커 · 저장소는 부를 때마다 찾음
+def _wake_job_worker():
+    if _g_job_worker is not None:
+        _g_job_worker.wake()
+
+
+_g_repo_scan = RepoScanService(settings_fn=lambda: _load_settings(), job_store_fn=lambda: _g_job_store,
+                               db_path_fn=lambda: get_result_store().db_path,
+                               policy_version_fn=lambda: _g_policy_registry.version, wake_fn=_wake_job_worker)
+register_scan_routes(fastapi_app=app, service=_g_repo_scan)
 
 # [bong][2026-12-24] MD-037 /ui 최소 웹 화면 (본체는 src/server/web_ui.py) — 판정은 /classify 와 같은 _classify_and_save
 _g_web_ui = WebUiService(settings_fn=lambda: _load_settings(), classify_fn=lambda request: _classify_and_save(request=request),
-                         result_store_fn=lambda: get_result_store())
+                         result_store_fn=lambda: get_result_store(), policy_fn=lambda: _g_policy)
 register_web_ui_routes(fastapi_app=app, service=_g_web_ui)
 #==============================================================

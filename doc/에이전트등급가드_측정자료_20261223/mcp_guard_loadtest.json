@@ -1,0 +1,61 @@
+{
+  "agreement": {
+    "n": 159,
+    "same_code": 159,
+    "same_probs": 159,
+    "mcp_cached": 0
+  },
+  "latency": {
+    "n": 100,
+    "direct_p50_ms": 200.2,
+    "direct_p95_ms": 203.8,
+    "mcp_p50_ms": 205.3,
+    "mcp_p95_ms": 208.7
+  },
+  "load": [
+    {
+      "concurrency": 1,
+      "n": 100,
+      "statuses": {
+        "ok": 100
+      },
+      "p50_ms": 205.5,
+      "p95_ms": 209.7,
+      "max_ms": 217.9,
+      "rps": 4.86
+    },
+    {
+      "concurrency": 2,
+      "n": 100,
+      "statuses": {
+        "ok": 100
+      },
+      "p50_ms": 350.4,
+      "p95_ms": 359.4,
+      "max_ms": 401.0,
+      "rps": 5.68
+    },
+    {
+      "concurrency": 4,
+      "n": 100,
+      "statuses": {
+        "ok": 100
+      },
+      "p50_ms": 700.4,
+      "p95_ms": 710.8,
+      "max_ms": 750.0,
+      "rps": 5.69
+    },
+    {
+      "concurrency": 8,
+      "n": 100,
+      "statuses": {
+        "ok": 100
+      },
+      "p50_ms": 1403.7,
+      "p95_ms": 1414.7,
+      "max_ms": 1449.7,
+      "rps": 5.69
+    }
+  ]
+}

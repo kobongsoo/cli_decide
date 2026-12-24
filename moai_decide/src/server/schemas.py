@@ -33,7 +33,7 @@ from enum import Enum
 from typing import List, Optional   # [bong][2026-12-18] MD-021 : List (탐지기 스키마)
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer   # [bong][2026-12-22] MD-026 model_serializer
 
 
 #------------------------------------------------------------------
@@ -186,13 +186,21 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-21] MD-023 문서유형 판별 (DOC_TYPE.ENABLED 일 때만, 꺼지면 null — 등급 · 확률은 바꾸지 않음)
     doc_type:Optional[dict] = Field(default=None, description="{taxonomy, id, name, group_id, group, path_text, prob, second:[{id, name, prob}], status(ok|unassigned|skipped|error), source(vlm|cad_fixed), reliability(reference|production), grade_hint, hint_conflict, rationale, vlm_calls, elapsed_sec, error}")
     # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade = max(업무 기본등급, 내용 판정), code · probs 는 내용 판정 그대로)
-    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향)")
+    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향) | fingerprint([bong][2026-12-22] MD-027 원본 지문 일치 상향) | cluster([bong][2026-12-22] MD-013 군집 전파 상향)")
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
     # [bong][2026-12-21] MD-024 보존기간 · 처리 권고 (RETENTION.ENABLED 일 때만, 꺼져 있으면 둘 다 null — 등급 · 확률과 무관)
     retention:Optional[dict] = Field(default=None, description="보존기간 · 처리 권고 {period, disposition(이관|폐기|재검토, 권고만), source: code|dc_id|folder, matched, name, inherited} — 업무 코드 · dc_id · 폴더가 주어졌을 때만 (AI 추정 업무는 안 씀)")
     retention_note:Optional[str] = Field(default=None, description="retention 이 null 인 이유 ('업무 정보가 없어 보존기간을 정하지 않음' · '보존 규칙 없음' …)")
+    # [bong][2026-12-22] MD-026 긴 문서 구간 판정 (DOC_CHUNK.ENABLED 일 때 문서만 — 꺼져 있으면 null 이 아니라 칸 자체가 없음, FR-010)
+    document:Optional[dict] = Field(default=None, description="구간 판정 {chunk_count(판정한 수), chunk_total(나눈 수), chunk_chars, deciding_chunk{index, start, end, page_from, page_to, code, label, confidence, excerpt?}, chunks[{index, start, end, page_from, page_to, code, probs}], stopped_early, truncated_chunks, truncated_pages, truncated} — 쪽은 1부터, 쪽을 모르는 글(txt · hwp · docx 등)이면 null. 구간 글은 넣지 않음")
+    # [bong][2026-12-22] MD-027 등록한 기밀 원본과의 겹침 (FINGERPRINT.ENABLED 이고 문턱 이상일 때만, 아니면 null — code · probs 는 바꾸지 않음)
+    fingerprint:Optional[dict] = Field(default=None, description="일치한 원본 지문 {id, name, grade, containment(새 문서 글 중 원본에 있는 비율), jaccard, others:[그 밖에 일치한 id], path_in_container(압축 · 메일 하위 항목이면)}")
+    # [bong][2026-12-24] MD-034 이미 공표한 원문과의 겹침 · O 제안 (겹침이 없거나 꺼져 있으면 칸 자체가 없음 — 등급 · 확률은 바꾸지 않음)
+    public_match:Optional[dict] = Field(default=None, description="겹친 공표 원문 {id, name, published_ref, published_on, containment(새 문서 글 중 공표 원문에 있는 비율), rest_chars(겹치지 않은 글자 수 어림 — 띄어쓰기 · 문장부호 뺌, 0 이어도 똑같다는 뜻은 아님), others:[그 밖에 겹친 id], suggested_grade('O' 또는 제안하지 않으면 null), note(제안하지 않은 까닭)}")
+    # [bong][2026-12-24] MD-028 정책 프로파일의 등급 이름 (공공 기준이면 칸 자체가 없음)
+    display:Optional[dict] = Field(default=None, description="{profile, name, label(판정 등급 이름, 예: 대외비), labels{C, S, O}, notice}. 사람이 바꾼 등급은 final_grade 를 labels 로 읽음")
     #==============================================================
     # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (컨테이너 결과만, 그 밖에는 모두 null)
     #   => code 는 하위 최고 등급, probs 는 하위 확률의 noisy-OR 를 세 등급(합 1)으로 바꾼 값, confidence 는 결정 항목의 값
@@ -201,6 +209,22 @@ class ClassifyResult(BaseModel):
     partial:Optional[bool] = Field(default=None, description="true 면 깊이 · 개수 · 총량 · 압축비 상한이나 안전 검사로 일부 항목을 보지 못함 (→ container_partial 검토)")
     probs_combined:Optional[dict] = Field(default=None, description="하위 확률 noisy-OR {C: P(하나라도 C), S: P(하나라도 S 이상)}")
     container:Optional[dict] = Field(default=None, description="컨테이너 정보 {container_type, deciding_child, items_listed, classified_count, dedup_count, skipped_count, skipped_reasons, encrypted_count, error_count, partial, warnings, notes, review_children, max_depth_seen, total_bytes, encrypted_as}")
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-22] MD-026 : document 가 없으면(기능 꺼짐 · 문서 아님) 응답에서 칸 자체를 뺀다 (FR-010 — 지금 응답과 같은 칸 구성)
+    # => mode="wrap" = pydantic 이 만든 dict(handler 결과)를 받아 마지막에 손보는 방식. 다른 칸은 그대로 둔다.
+    # => 반환 타입을 적지 않는 이유 : 적으면 /docs 의 응답 스키마가 '아무 dict' 로 바뀜
+    #------------------------------------------------------------------
+    @model_serializer(mode="wrap")
+    def _drop_empty_document(self, handler):
+        dumped = handler(self)
+        if dumped.get("document") is None:
+            dumped.pop("document", None)
+        if dumped.get("public_match") is None:   # [bong][2026-12-24] MD-034 : 없으면 칸을 뺌 (SC-004 — 끄면 예전 응답과 같게)
+            dumped.pop("public_match", None)
+        if dumped.get("display") is None:   # [bong][2026-12-24] MD-028 : 공공 기준이면 칸을 뺌
+            dumped.pop("display", None)
+        return dumped
 
 
 #------------------------------------------------------------------
@@ -551,12 +575,29 @@ class TextContext(str, Enum):
     OTHER = "other"     # 기타
 
 
+# [bong][2026-12-23] MD-029 에이전트 등급 가드 (요청 agent 칸 · 응답 guard 칸)
+class AgentContext(BaseModel):
+    """어느 에이전트가 어떤 도구를 부르기 직전에 묻는지 (값 검사는 security.validate_agent_context)"""
+    name:Optional[str] = Field(default=None, description="에이전트 이름 (영문 · 숫자 · _-.:/ 64자 이하, 없으면 unknown)")
+    tool_name:Optional[str] = Field(default=None, description="부르려는 도구 이름 (규칙 같음)")
+    direction:Optional[str] = Field(default=None, description="prompt | tool_input | tool_output | save | other")
+
+
+class GuardDecision(BaseModel):
+    """가드 판단 (1단계는 observe — 막지 않고 표시만)"""
+    mode:str = Field(description="observe")
+    would_block:bool = Field(description="true 면 막는 모드였을 때 막혔을 호출 (AGENT_GUARD.BLOCK_GRADES)")
+    decision:str = Field(description="allow | deny_unverified (판정 못 했고 FAIL_MODE=closed)")
+    status:str = Field(description="ok | busy | unavailable | error (ok 가 아니면 등급을 확인하지 못함)")
+
+
 class TextClassifyRequest(BaseModel):
     """POST /classify/text 요청 본문"""
     text:str = Field(description="판정할 텍스트 (정규화 후 TEXT_API.MIN_CHARS 이상, 원문 TEXT_API.MAX_INPUT_CHARS 이하)")
     context:TextContext = Field(default=TextContext.OTHER, description="출처 맥락 prompt | paste | email | other")
     include_spans:bool = Field(default=True, description="true 면 근거 키워드의 원문 위치(spans)를 돌려줌 (TEXT_API.INCLUDE_SPANS 가 false 면 무시)")
     client_ref:Optional[str] = Field(default=None, max_length=128, description="호출 측 추적 ID (로그에 남김, 최대 128자)")
+    agent:Optional[AgentContext] = Field(default=None, description="[MD-029] 있으면 응답에 guard 를 붙이고 원문 없이 가드 기록을 남김 (AGENT_GUARD.ENABLED)")
 
 
 class KeywordSpan(BaseModel):
@@ -583,6 +624,16 @@ class TextClassifyResult(BaseModel):
     text_length:int = Field(default=0, description="요청 원문 글자 수")
     review_status:Optional[str] = Field(default=None, description="트리아지 신호 auto_confirmed | needs_review (검토 목록에는 올리지 않음, 꺼져 있으면 null)")
     review_reason:Optional[str] = Field(default=None, description="검토가 필요한 이유 (underclass_risk_c 등)")
+    # [bong][2026-12-24] MD-028 정책 프로파일의 등급 이름 (공공 기준이면 칸 자체가 없음)
+    display:Optional[dict] = Field(default=None, description="{profile, name, label(판정 등급 이름, 예: 대외비), labels{C, S, O}, notice}. 사람이 바꾼 등급은 final_grade 를 labels 로 읽음")
+
+    # [bong][2026-12-24] MD-028 : 공공 기준이면 display 칸을 뺌 (지금 응답과 같게)
+    @model_serializer(mode="wrap")
+    def _drop_empty_display(self, handler):
+        dumped = handler(self)
+        if dumped.get("display") is None:
+            dumped.pop("display", None)
+        return dumped
 
 
 class TextClassifyResponse(BaseModel):
@@ -596,6 +647,47 @@ class TextClassifyResponse(BaseModel):
     model_ms:int = Field(default=0, description="LLM 판정 시간 (밀리초, 캐시 적중이면 0)")
     elapsed_ms:int = Field(default=0, description="서버 처리 시간 (밀리초)")
     timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat(), description="ISO 8601 처리 완료 시각")
+    guard:Optional[GuardDecision] = Field(default=None, description="[MD-029] 가드 판단 (요청에 agent 칸이 없으면 이 칸 자체가 없음)")
+
+
+# [bong][2026-12-23] MD-029 가드 기록 조회 (GET /agent-guard/events · /agent-guard/stats)
+class AgentGuardEvent(BaseModel):
+    """가드 기록 한 줄 (원문 없음)"""
+    event_id:str
+    created_at:str = Field(description="기록 시각 (UTC, ISO 8601)")
+    agent:str
+    tool_name:str
+    direction:str
+    mode:str
+    code:Optional[str] = Field(default=None, description="C / S / O (판정 못 했으면 null)")
+    confidence:Optional[float] = None
+    would_block:bool
+    decision:str
+    status:str
+    error_code:Optional[str] = Field(default=None, description="판정 못 한 이유 BUSY · MODEL_TIMEOUT 등")
+    text_sha12:Optional[str] = Field(default=None, description="정규화 글 sha256 앞 12자")
+    text_len:int = Field(description="원문 글자 수")
+    cached:bool
+    policy_version:Optional[str] = None
+    request_id:Optional[str] = None
+    client_ref:Optional[str] = None
+    elapsed_ms:Optional[int] = None
+
+
+class AgentGuardEventsResponse(BaseModel):
+    """GET /agent-guard/events 응답 (최근 순)"""
+    count:int
+    items:list[AgentGuardEvent] = Field(default_factory=list)
+
+
+class AgentGuardStatsResponse(BaseModel):
+    """GET /agent-guard/stats 응답"""
+    total:int
+    by_agent_tool:dict = Field(description="{에이전트: {도구: 건수}}")
+    by_code:dict = Field(description="{C, S, O} 건수")
+    would_block:int = Field(description="막는 모드였으면 막혔을 건수")
+    busy:int
+    errors_by_code:dict = Field(description="판정 못 한 이유별 건수 (BUSY 포함)")
 
 
 class TextApiStats(BaseModel):
@@ -800,3 +892,91 @@ class DetectorActionResponse(BaseModel):
     active_count:int = Field(default=0, description="승인된(active) 탐지기 수")
     file_sha256:Optional[str] = Field(default=None, description="쓴 뒤 custom 분류체계 파일 지문 ('' 이면 파일 없음 — 탐지기 0개)")
     warnings:List[str] = Field(default_factory=list, description="승인 때 남아 있던 시험 경고 (force=true 로 승인했을 때)")
+
+
+#######################################################################################################
+# [bong][2026-12-22] MD-027 기밀 원본 지문 (src/server/fingerprint_store.py)
+#   흐름 : POST /fingerprints (승인 대기) → POST /fingerprints/{id}/test (시험) → /approve (다른 사람이 승인) → 분류 때 견줌
+#######################################################################################################
+
+class FingerprintCreate(BaseModel):
+    """POST /fingerprints 요청 본문 — path 와 request_id 중 하나만"""
+    path:str = Field(default="", description="원본 파일 경로 — SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함 (/classify 와 같은 검사)")
+    request_id:str = Field(default="", description="이미 분류한 결과의 ID — 그때 경로의 파일을 다시 읽으며 sha256 이 같아야 함")
+    name:str = Field(default="", description="보일 이름 (비면 파일 이름). 분류 응답에도 나오므로 기밀 내용은 적지 않기")
+    grade:str = Field(default="", description="원본 등급 C 또는 S (공표 원문이면 비움)")   # [bong][2026-12-24] MD-034 : 공표 원문 때문에 기본값 ''
+    reason:str = Field(description="등록 사유 (이력에 남음)")
+    # [bong][2026-12-24] MD-034 공표 원문
+    kind:str = Field(default="source", description="source(기밀 원본, 등급을 올림) | public(이미 공표한 원문, O 를 제안만 함)")
+    published_ref:str = Field(default="", description="공표처 — 주소나 문서 번호 (kind=public 이면 필수)")
+    published_on:str = Field(default="", description="공표일 'YYYY-MM-DD' (kind=public 이면 필수, 오늘보다 뒤면 거부)")
+    registered_by:str = Field(default="", description="등록자 (비면 X-Reviewer 헤더)")
+
+
+class FingerprintApprove(BaseModel):
+    """POST /fingerprints/{id}/approve 요청 본문"""
+    approver:str = Field(default="", description="승인자 (비면 X-Reviewer 헤더). 기본 설정에서는 등록자와 달라야 함")
+    reason:str = Field(default="", description="승인 의견")
+
+
+class FingerprintAction(BaseModel):
+    """POST /fingerprints/{id}/disable · DELETE /fingerprints/{id} 요청 본문"""
+    actor:str = Field(default="", description="하는 사람 (비면 X-Reviewer 헤더)")
+    reason:str = Field(default="", description="사유 (이력에 남음)")
+
+
+class FingerprintTest(BaseModel):
+    """POST /fingerprints/{id}/test 요청 본문 — paths 와 sample 중 하나만"""
+    paths:List[str] = Field(default_factory=list, description="견줄 파일 경로 (걸리면 안 되는 무관한 문서를 넣음, 200건까지)")
+    sample:int = Field(default=0, description="지난 문서 분류 결과에서 최근 N건을 골라 견줌 (200건까지)")
+    actor:str = Field(default="", description="시험한 사람 (비면 X-Reviewer 헤더, 그것도 없으면 api)")
+
+
+class FingerprintItem(BaseModel):
+    """지문 한 개 (해시 목록은 내보내지 않음)"""
+    id:str = Field(description="지문 ID (기밀 원본 fp_… · 공표 원문 pub_…)")
+    name:str
+    grade:str = Field(description="C | S (공표 원문은 O)")
+    kind:str = Field(default="source", description="source | public")   # [bong][2026-12-24] MD-034
+    published_ref:Optional[str] = Field(default=None, description="공표처 (공표 원문만)")
+    published_on:Optional[str] = Field(default=None, description="공표일 (공표 원문만)")
+    reason:str = ""
+    status:str = Field(description="pending_approval | active | disabled")
+    shingle_count:int = Field(description="원본의 서로 다른 글 조각 수 (공통 문구 뺌) — 문서 길이에 견줘 너무 작으면 글이 덜 뽑힌 것")
+    char_count:int = Field(description="정규화한 글자 수 (띄어쓰기 · 문장부호 뺌)")
+    source_kind:str = Field(description="text | ocr (OCR 이면 글자 오차로 포함률이 낮게 나올 수 있음)")
+    source_path:Optional[str] = None
+    source_sha256:Optional[str] = None
+    source_request_id:Optional[str] = None
+    registered_by:str = ""
+    approved_by:Optional[str] = None
+    created_at:Optional[str] = None
+    approved_at:Optional[str] = None
+    updated_at:Optional[str] = None
+    policy_version:Optional[str] = Field(default=None, description="승인 · 끄기 뒤 정책 묶음 지문 (그 두 응답에만)")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-22] MD-013 유사 문서 군집 요청 (응답 모양은 src/server/cluster.py ClusterService 주석)
+#------------------------------------------------------------------
+class ClusterBuildRequest(BaseModel):
+    """POST /clusters/build — 조건은 모두 AND, 하나는 있어야 함"""
+    batch_id:Optional[str] = Field(default=None, description="일괄 분류 배치 ID")
+    system_id:Optional[str] = Field(default=None, description="정보시스템 태그 (options.system_id)")
+    since:Optional[str] = Field(default=None, description="'YYYY-MM-DD' 또는 ISO 시각 (결과를 만든 시각)")
+    until:Optional[str] = Field(default=None, description="'YYYY-MM-DD' (그날 끝까지) 또는 ISO 시각")
+    threshold:Optional[float] = Field(default=None, description="대표와의 유사도 문턱 0~1 (없으면 CLUSTER.SIM_THRESHOLD)")
+
+
+class ClusterConfirmRequest(BaseModel):
+    """POST /clusters/{id}/confirm — 대표를 확인한 등급을 군집에 전파"""
+    grade:str = Field(description="확정 등급 S · O (C 등 CLUSTER.BLOCK_GRADES 는 400)")
+    representative_ids:List[str] = Field(description="담당자가 직접 확인한 구성원 요청 ID (MIN_REPRESENTATIVES 건 이상)")
+    reviewer:str = Field(default="", description="검토자 (비면 X-Reviewer 헤더)")
+    dry_run:bool = Field(default=False, description="true 면 바꾸지 않고 문서마다 무엇이 바뀌는지만 돌려줌")
+
+
+class ClusterRevertRequest(BaseModel):
+    """POST /clusters/{id}/revert — 전파 되돌리기"""
+    reason:str = Field(default="", description="되돌리는 사유 (필수)")
+    reviewer:str = Field(default="", description="되돌리는 사람 (비면 X-Reviewer 헤더)")

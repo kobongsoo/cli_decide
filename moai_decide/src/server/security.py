@@ -20,11 +20,14 @@
 # => ok=False, message='허용되지 않은 폴더의 파일입니다: /etc/passwd'
 #----------------------------------------------------------------------
 
+import hashlib        # [bong][2026-12-23] MD-031 스캔 루트 ID
 import ipaddress
 import os
+import re
 import socket
+import unicodedata    # [bong][2026-12-23] MD-031 루트 이름 NFC 비교
 import urllib.parse
-from typing import Tuple
+from typing import Optional, Tuple
 
 # [bong][2026-12-17] MD-014 텍스트 판정 입력 검사 (TEXT_API 기본값 · 정규화)
 from src.server.text_api import merge_text_api_settings, normalize_text
@@ -292,3 +295,93 @@ def validate_text_input(text:str, settings:dict) -> Tuple[bool, str, str]:
         return False, "TEXT_EMPTY", f"텍스트가 너무 짧습니다 ({normalized_length}자 < 최소 {min_chars}자)."
 
     return True, "", ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-23] MD-029 : /classify/text 의 agent 칸을 검사한다. (에이전트 가드 기록에 남는 값)
+# => 이름 칸에 원문을 넣어 기록에 남기는 것을 막으려고 글자 종류 · 길이를 좁게 둔다.
+# => 없는 값 · 빈 값은 통과 (기록할 때 'unknown'). 메시지에는 받은 값을 넣지 않는다.
+# -in : agent:dict = {'name': 'deepagent', 'tool_name': 'mpower_save', 'direction': 'save'}
+# -out: ok:bool = True 면 통과, code:str = 'AGENT_INVALID' | "", message:str
+#------------------------------------------------------------------
+AGENT_NAME_PATTERN = re.compile(r"[A-Za-z0-9_\-.:/]{1,64}")
+AGENT_DIRECTIONS = ("prompt", "tool_input", "tool_output", "save", "other")
+
+def validate_agent_context(agent:dict) -> Tuple[bool, str, str]:
+    # 1) 이름 두 칸
+    for field_name in ["name", "tool_name"]:
+        value = agent.get(field_name)
+        if value and not AGENT_NAME_PATTERN.fullmatch(value):   # fullmatch : 끝의 줄바꿈도 걸림
+            return False, "AGENT_INVALID", f"agent.{field_name} 은 영문 · 숫자 · _ - . : / 만 1~64자로 보내세요."
+
+    # 2) 방향
+    direction = agent.get("direction")
+    if direction and direction not in AGENT_DIRECTIONS:
+        return False, "AGENT_INVALID", f"agent.direction 은 {' | '.join(AGENT_DIRECTIONS)} 중 하나여야 합니다."
+    return True, "", ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-23] MD-029 : 가드 기록 · 로그에 남겨도 되는 추적 ID 인지 본다.
+# => client_ref 는 128자까지 아무 글이나 받으므로 원문이 들어올 수 있다. 식별자 모양이 아니면 남기지 않는다.
+# -in : client_ref:str = 'run_20261223_0001'
+# -out: safe_ref:Optional[str] = 그대로, 식별자 모양이 아니면 None
+#------------------------------------------------------------------
+def safe_client_ref(client_ref:Optional[str]) -> Optional[str]:
+    if client_ref and re.fullmatch(r"[A-Za-z0-9_\-.:/]{1,128}", client_ref):
+        return client_ref
+    return None
+
+
+#######################################################################################################
+# [bong][2026-12-23] MD-031 공유폴더 스캔 루트 검사
+#   => 스캔은 폴더를 통째로 읽으므로, 요청이 준 경로를 그대로 쓰지 않고 설정에 등록한 루트만 받는다.
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 설정에 등록한 스캔 루트 목록을 같은 모양으로 정리한다.
+# -in : settings:dict = REPO_SCAN.ROOTS 가 든 서버 설정
+# -out: roots:list = [{root_id, name, path, system_id, repository}]  (path 는 끝 '/' 를 뗀 절대 경로)
+#------------------------------------------------------------------
+def list_scan_roots(settings:dict) -> list:
+    roots:list = []
+    for entry in (settings.get("REPO_SCAN") or {}).get("ROOTS") or []:
+        path = os.path.abspath(str(entry["path"]))
+        root_id = hashlib.sha1(unicodedata.normalize("NFC", path).encode("utf-8")).hexdigest()[:12]   # 식별용 (보안 용도 아님)
+        roots.append({"root_id": root_id, "name": str(entry.get("name") or os.path.basename(path)), "path": path,
+                      "system_id": entry.get("system_id") or None, "repository": entry.get("repository") or None})
+    return roots
+
+
+#------------------------------------------------------------------
+# 요청한 루트가 등록돼 있고 허용 폴더 아래인지 확인한다.
+# -in : root_text:str = 등록한 이름('설계팀') 또는 경로('/Volumes/nas/설계팀')
+# -in : settings:dict = 서버 설정
+# -out: ok:bool, root:dict (실패면 {}), code:str = ROOT_NOT_REGISTERED | PATH_NOT_ALLOWED, message:str
+#------------------------------------------------------------------
+def validate_scan_root(root_text:str, settings:dict) -> Tuple[bool, dict, str, str]:
+    assert isinstance(settings, dict), f'settings must be dict'
+
+    # 1) 등록된 루트에서 찾기 (이름 또는 정리한 경로가 같은 것)
+    wanted_name = unicodedata.normalize("NFC", root_text or "").strip()
+    found_root = None
+    if wanted_name:
+        wanted_path = os.path.abspath(wanted_name)   # '..' 과 끝 '/' 를 정리
+        for root in list_scan_roots(settings=settings):
+            is_same_name = unicodedata.normalize("NFC", root["name"]) == wanted_name
+            is_same_path = unicodedata.normalize("NFC", root["path"]) == wanted_path
+            if is_same_name or is_same_path:
+                found_root = root
+                break
+    if found_root is None:
+        return False, {}, "ROOT_NOT_REGISTERED", f"등록되지 않은 폴더입니다: {root_text} (settings.yaml REPO_SCAN.ROOTS 에 추가하세요)"
+
+    # 2) 루트 자체가 심볼릭 링크면 거부 (링크를 바꿔 다른 폴더를 읽게 하는 것을 막음)
+    if os.path.islink(found_root["path"]):
+        return False, {}, "PATH_NOT_ALLOWED", f"심볼릭 링크는 스캔 폴더로 쓸 수 없습니다: {found_root['path']}"
+
+    # 3) 허용 폴더 아래인지 (다른 입력 경로와 같은 규칙)
+    path_ok, path_message = validate_source_path(path=found_root["path"], settings=settings)
+    if not path_ok:
+        return False, {}, "PATH_NOT_ALLOWED", path_message
+    return True, found_root, "", ""

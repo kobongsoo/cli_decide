@@ -72,7 +72,7 @@
 ## Requirements
 
 ### Functional Requirements
-- **FR-001**: 시스템은 결과마다 review_status(auto_confirmed | needs_review | reviewed | pending_approval)와 review_reason(always_review_grade | underclass_risk_c | underclass_risk_s | low_confidence | low_margin | sample_audit | inferred_business_raise | low_resolution_preview)을 US1 규칙 순서대로 계산해야 한다. 상향 위험은 MD-005 업무 상속을 반영한 **최종 등급 기준**으로 계산하고, AI 추정 업무로 등급이 올라간 결과는 `inferred_business_raise`(MD-005 US3)로 검토한다. DWG 내장 미리보기(저해상도)로 판정한 결과는 `low_resolution_preview`(MD-008 US4)로 검토한다.
+- **FR-001**: 시스템은 결과마다 review_status(auto_confirmed | needs_review | reviewed | pending_approval)와 review_reason(always_review_grade | underclass_risk_c | underclass_risk_s | low_confidence | low_margin | sample_audit | inferred_business_raise | low_resolution_preview | marking_not_supported | container_partial | container_encrypted)을 US1 규칙 순서대로 계산해야 한다. 상향 위험은 MD-005 업무 상속을 반영한 **최종 등급 기준**으로 계산하고, AI 추정 업무로 등급이 올라간 결과는 `inferred_business_raise`(MD-005 US3)로 검토한다. DWG 내장 미리보기(저해상도)로 판정한 결과는 `low_resolution_preview`(MD-008 US4)로 검토한다. CAD 표시 신호가 가리키는 등급(`marking_grade`)보다 최종 등급이 낮으면 `marking_not_supported`(MD-010)로 검토한다. 압축·메일 컨테이너(MD-011)는 하위 항목 중 하나라도 검토 필요면 컨테이너도 검토하고, 일부를 못 봤으면(partial) `container_partial`, 암호 항목이 있으면 `container_encrypted`로 검토한다. 컨테이너의 상향 위험은 하위 확률을 noisy-OR로 합친 값으로 계산한다.
 - **FR-002**: 시스템은 문턱·여유·상향 위험 문턱(`C_RISK_THRESHOLD`, `S_RISK_THRESHOLD`)·확신 검사 면제 등급(`LOW_CONFIDENCE_SKIP_GRADES`)·항상 검토 등급(기본 빈 목록)·표본 비율을 `TRIAGE` 설정으로 받아야 한다.
 - **FR-002a**: 시스템은 needs_review 결과에 `provisional_grade`(판정 등급과 상향 위험 등급 중 높은 쪽)를 붙여야 한다.
 - **FR-002b**: 시스템은 표본 선택을 request_id 해시로 결정해 재현 가능하게 하고, `GET /triage/stats`로 사유별 대기 수·표본 오분류율을 제공해야 한다.

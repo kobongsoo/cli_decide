@@ -24,6 +24,10 @@ pikepdf>=9.0              # [bong][2026-12-16] PDF 사본에 XMP 등급 속성 �
 pillow>=11.0              # 이미지 열기 · 크기 줄이기 (vlm_classifier · DWG 미리보기 · CAD 표제란 크롭)
 lxml>=5.0                 # Office 사본 XML 속성 쓰기 (src/label/writer.py)
 
+# ── 에이전트 등급 가드 MCP 어댑터 (MD-029) ───────────────
+# [bong][2026-12-23] src/server/mcp_server.py 만 씀 (판정 서버는 import 하지 않음). HTTP 클라이언트 httpx2 는 mcp 가 함께 설치함
+mcp>=2.4,<3               # 공식 MCP Python SDK — MIT. 2.x 부터 FastMCP 가 MCPServer 로 바뀌어 판을 묶음
+
 # ── 압축파일 · 이메일 재귀 분류 (MD-011) ─────────────────
 # [bong][2026-12-16] zip · eml 은 표준 라이브러리만 씀. 아래 셋은 없으면 그 형식만 '지원 안 함'
 # [bong][2026-12-16] Outlook .msg 는 extract-msg(GPL) 를 빼고 자체 모듈(src/loader/msg_reader.py)로 읽음

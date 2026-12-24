@@ -9,7 +9,7 @@
 
 #--------------------------------------------------------------------------------
 # 호출 예시 (app.py 끝부분)
-# service = WebUiService(settings_fn=…, classify_fn=…, result_store_fn=…)
+# service = WebUiService(settings_fn=…, classify_fn=…, result_store_fn=…, policy_fn=…)
 # register_web_ui_routes(fastapi_app=app, service=service)
 #--------------------------------------------------------------------------------
 
@@ -30,6 +30,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
+from src.policy.policy_loader import active_profile
 from src.server.file_kind import KIND_WEB_PAGE, decide_kind, extension_groups, extension_of, kind_of_extension
 from src.server.schemas import ClassifyRequest
 from src.server.url_fetch import UrlFetchError, fetch_url, normalize_youtube_url, split_url
@@ -107,12 +108,13 @@ class WebUiService:
     # 클래스 초기화
     # -in : settings_fn = settings.yaml 전체를 주는 함수
     # -in : classify_fn = ClassifyRequest → ClassifyResponse (판정하고 결과 DB 에 저장까지)
-    # -in : result_store_fn = 결과 DB
+    # -in : result_store_fn = 결과 DB, policy_fn = 지금 정책 (등급 이름)
     #------------------------------------------------------------------
-    def __init__(self, settings_fn, classify_fn, result_store_fn):
+    def __init__(self, settings_fn, classify_fn, result_store_fn, policy_fn):
         self.settings_fn = settings_fn
         self.classify_fn = classify_fn
         self.result_store_fn = result_store_fn
+        self.policy_fn = policy_fn
         self.lock = threading.Lock()
         self.jobs:dict = {}                    # 접수 번호 → 접수 (파이썬 dict 는 넣은 순서를 지킴)
         self.fast_queue = queue.Queue()        # 주소 받기 · 문서 · 이미지 · CAD
@@ -125,7 +127,7 @@ class WebUiService:
 
     def groups(self) -> dict:
         audio_extensions = (self.settings_fn().get("AUDIO") or {}).get("EXTENSIONS") or []
-        return extension_groups(audio_extensions=audio_extensions)
+        return extension_groups(audio_extensions=audio_extensions, documents_only=active_profile(self.policy_fn()) is not None)
 
     def tmp_dir(self) -> str:
         return os.path.join(SERVER_ROOT, self.settings()["TMP_DIR"])    # 절대 경로를 적으면 그대로 쓰임
@@ -137,12 +139,13 @@ class WebUiService:
     # 화면이 처음에 읽는 값 (자료 없음)
     def config(self) -> dict:
         settings = self.settings()
+        profile = active_profile(self.policy_fn())
         kinds = {}
         for kind, extensions in self.groups().items():
             kinds[kind] = {"extensions": extensions, "max_mb": self.max_bytes(kind) // (1024 * 1024)}
         return {"kinds": kinds, "url_input": bool(settings["URL_INPUT"]),
-                "youtube": True, "needs_key": bool(self.api_key()),
-                "labels": GRADE_LABELS,
+                "youtube": profile is None, "needs_key": bool(self.api_key()),
+                "labels": dict(profile.display_labels) if profile else GRADE_LABELS,
                 "video_audio_min": int((self.settings_fn().get("LIMITS") or {}).get("MAX_AUDIO_SEC", 1200)) // 60}
 
     def api_key(self) -> str:

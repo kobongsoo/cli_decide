@@ -21,6 +21,8 @@
 #       OPTION_TEXT: "Open: ..."
 #       ITEMS: {"O": "..."}
 #   RULES: ["경계 판단 규칙 1", "경계 판단 규칙 2", ...]
+# [bong][2026-12-24] MD-028 정책 프로파일 (config/policies/*.yaml, settings POLICY.PROFILE)
+#   위 칸에 PROFILE · NAME · NOTICE · DISPLAY · FEATURES · REASONS · KEYWORDS 를 더한 파일. PROFILE 이 없으면 지금의 공공 기준이다.
 #----------------------------------------------------------------------
 
 import os
@@ -42,6 +44,9 @@ NAME_TO_CODE = {"critical": "C", "secure": "S", "open": "O"}
 # 등급 우선순위 (높을수록 높은 등급)
 # C > S > O — 여러 등급 사유가 섞이면 가장 높은 등급을 따름
 GRADE_PRIORITY = {"C": 3, "S": 2, "O": 1}
+
+# [bong][2026-12-24] MD-028 : 정책 프로파일(PoC)이 받을 수 있는 입력. 이미지 · CAD · 음성 · 동영상 규칙은 공공용뿐이라 넣지 않음
+PROFILE_FEATURES = ["document", "text"]
 
 # [bong][2026-12-09] 등급 이름 → 제9조 호수 '범위' 매핑
 #   => 지금 분류기는 C/S/O 등급만 판정하고, 1~8호 중 정확히 몇 호인지는 판정하지 않는다.
@@ -79,8 +84,11 @@ GRADE_DESCRIPTIONS = {
 # -in : probs:dict = {'critical':0.04, 'secure':0.87, 'open':0.09}
 # -out: detail:str = '감사·입찰계약·... (확률: critical: 4.0%, secure: 87.0%, open: 9.0%)'
 #------------------------------------------------------------------
-def build_grade_detail(grade:str, probs:dict) -> str:
+# [bong][2026-12-24] MD-028 : description 인자 — 정책 프로파일의 등급 설명 (None 이면 공공 기준 문장, 지금과 같음)
+def build_grade_detail(grade:str, probs:dict, description:Optional[str]=None) -> str:
     detail = GRADE_DESCRIPTIONS.get(grade, "")
+    if description is not None:
+        detail = description
 
     prob_parts:list = []
     for grade_name, prob in (probs or {}).items():
@@ -170,6 +178,17 @@ class CsoPolicy:
         if isinstance(policy_dict.get("CAD_MARKING_NEGATION_WINDOW"), dict):
             self.cad_marking_negation_window = dict(policy_dict["CAD_MARKING_NEGATION_WINDOW"])
 
+        #==============================================================
+        # [bong][2026-12-24] MD-028 정책 프로파일 칸 (없으면 모두 빈 값 = 공공 기준)
+        #==============================================================
+        self.profile:str = str(policy_dict.get("PROFILE") or "")          # 'trade_secret'
+        self.profile_name:str = str(policy_dict.get("NAME") or "")        # 화면에 보일 정책 이름
+        self.notice:str = str(policy_dict.get("NOTICE") or "")            # '법률 자문이 아님' 안내
+        self.display_labels:Dict[str, str] = dict(policy_dict.get("DISPLAY") or {})   # {'C': '극비', …}
+        self.features:List[str] = list(policy_dict.get("FEATURES") or [])  # 받는 입력 ['document', 'text']
+        self.reasons:Dict[str, str] = dict(policy_dict.get("REASONS") or {})
+        self.keywords:List[str] = list(policy_dict.get("KEYWORDS") or [])  # 근거 낱말 (빈 목록이면 공공용 KEYWORD_LIST)
+
         # 라벨 순서: critical, secure, open (A, B, C에 매핑될 순서)
         self.label_order:List[str] = ["critical", "secure", "open"]
 
@@ -189,6 +208,35 @@ class CsoPolicy:
         if not config:
             return None
         return config
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-24] MD-028 : 프로파일의 근거 한 줄. 호수는 늘 빈 글 (정보공개법 조항이 섞이지 않게)
+    # -out: (policy_item, reason) = ('', '대외비 등급 — …')
+    #------------------------------------------------------------------
+    def reason_of(self, grade:str) -> Tuple[str, str]:
+        assert self.profile, f'profile is empty'
+        return "", self.reasons[grade]
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-24] MD-028 : 등급 설명 + 확률 문장. 프로파일이면 보기 설명(OPTION_TEXT)과 회사용 등급 이름을 씀
+    # -out: detail:str = '대외비: 회사 안에서만 … (확률: 극비: 4.0%, 대외비: 95.0%)'
+    #------------------------------------------------------------------
+    def detail_of(self, grade:str, probs:dict) -> str:
+        assert self.profile, f'profile is empty'
+        named_probs:dict = {}
+        for grade_name, prob in (probs or {}).items():
+            named_probs[self.display_labels[NAME_TO_CODE[grade_name]]] = prob
+        return build_grade_detail(grade=grade, probs=named_probs, description=self.get_option_text(grade))
+
+    #------------------------------------------------------------------
+    # [bong][2026-12-24] MD-028 : 응답 display 칸
+    # => label 은 '판정 등급' 의 이름. 사람이 나중에 등급을 바꾸면 final_grade 를 labels 로 바꿔 읽는다 (저장된 값이 낡지 않게)
+    # -out: display:dict = {'profile', 'name', 'label', 'labels', 'notice'}
+    #------------------------------------------------------------------
+    def display_of(self, code:str) -> dict:
+        assert self.profile, f'profile is empty'
+        return {"profile": self.profile, "name": self.profile_name, "label": self.display_labels[code],
+                "labels": dict(self.display_labels), "notice": self.notice}
 
     def get_option_text(self, label_name:str) -> str:
         """라벨 이름으로 OPTION_TEXT를 반환한다."""
@@ -290,6 +338,70 @@ def load_policy(path:str = DEFAULT_POLICY_PATH) -> Tuple[CsoPolicy, int]:
             print(f"[error]load_policy=>LABELS에 '{label_name}' 없음")
             return None, 4003
 
+    # [bong][2026-12-24] MD-028 : 프로파일 파일이면 빠진 칸이 없는지 (공공 기준 파일은 검사하지 않음)
+    if "PROFILE" in policy_dict:
+        profile_error = check_profile(policy_dict)
+        if profile_error:
+            print(f"[error]load_policy=>정책 프로파일 오류: {profile_error} ({path})")
+            return None, 4004
+
     # CsoPolicy 객체 생성
     policy = CsoPolicy(policy_dict)
     return policy, 0
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 정책 프로파일 파일에 빠진 칸 · 틀린 값이 있는지 (FR-007)
+# => 빠진 채 켜지면 공공용 문장으로 조용히 채워질 수 있어 모두 필수로 본다
+# -out: error:str = '' 이면 정상
+#------------------------------------------------------------------
+def check_profile(policy_dict:dict) -> str:
+    for key in ["PROFILE", "NAME", "NOTICE", "QUESTION"]:
+        if not str(policy_dict.get(key) or "").strip():
+            return f"{key} 가 비어 있음"
+    for key in ["FEATURES", "KEYWORDS"]:
+        if not isinstance(policy_dict.get(key), list) or not policy_dict[key]:
+            return f"{key} 는 비어 있지 않은 목록이어야 함"
+    unknown_features = [str(name) for name in policy_dict["FEATURES"] if name not in PROFILE_FEATURES]
+    if unknown_features:
+        return f"FEATURES 에 쓸 수 없는 입력: {', '.join(unknown_features)} (가능: {', '.join(PROFILE_FEATURES)})"
+
+    for grade, code in NAME_TO_CODE.items():
+        label = policy_dict["LABELS"][grade] or {}
+        if str(label.get("CODE") or "") != code:
+            return f"LABELS.{grade}.CODE 는 {code} 여야 함"
+        if not str(label.get("OPTION_TEXT") or "").strip():
+            return f"LABELS.{grade}.OPTION_TEXT 가 비어 있음"
+        if not str((policy_dict.get("DISPLAY") or {}).get(code) or "").strip():
+            return f"DISPLAY.{code} 가 비어 있음"
+        if not str((policy_dict.get("REASONS") or {}).get(grade) or "").strip():
+            return f"REASONS.{grade} 가 비어 있음"
+    return ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 정책 프로파일이면 그 정책, 공공 기준이면 None
+# => 부르는 쪽은 None 이면 예전 함수(build_policy_reason · build_grade_detail · KEYWORD_LIST)를 그대로 쓴다
+# -in : policy = 판정기의 policy (시험용 가짜 판정기는 None · 다른 객체일 수 있음)
+#------------------------------------------------------------------
+def active_profile(policy) -> Optional[CsoPolicy]:
+    if isinstance(policy, CsoPolicy) and policy.profile:
+        return policy
+    return None
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-24] MD-028 : 설정에서 쓸 정책 파일을 고른다. (FR-001)
+# -in : policy_settings:dict = {'PATH': 'config/cso_policy.yaml', 'PROFILE': 'trade_secret', 'PROFILES': {'trade_secret': '…'}}
+# -out: path:str = 정책 파일 경로 (설정에 적힌 그대로)
+# -out: profile:str = '' 이면 공공 기준
+# -에러: PROFILES 에 없는 이름이면 ValueError (서버가 시작하지 않음 — 조용히 공공 기준으로 가지 않게)
+#------------------------------------------------------------------
+def select_policy_path(policy_settings:dict) -> Tuple[str, str]:
+    profile = str(policy_settings.get("PROFILE") or "").strip()
+    if not profile:
+        return policy_settings.get("PATH", DEFAULT_POLICY_PATH), ""
+    profiles = policy_settings.get("PROFILES") or {}
+    if profile not in profiles:
+        raise ValueError(f"POLICY.PROFILE '{profile}' 이 PROFILES 에 없습니다 (있는 이름: {', '.join(profiles) or '없음'})")
+    return profiles[profile], profile
