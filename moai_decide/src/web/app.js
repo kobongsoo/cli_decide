@@ -40,6 +40,7 @@ const REASONS = {
   doc_type_hint_conflict: "문서 유형에 흔한 등급과 AI 판정이 다름",
   doc_chunks_truncated: "문서가 길어 끝까지 읽지 못함",
   cluster_propagated: "비슷한 문서의 등급을 따름",
+  label_mismatch: "파일에 이미 붙은 라벨과 판정이 다름",   // [bong][2026-12-28] MD-039
   public_match: "이미 공개된 자료와 겹침 (공개로 바꿀지 확인)",
 };
 
@@ -86,7 +87,7 @@ const reasonText = code => REASONS[code] || `검토가 필요함 (${code})`;
 // -in : path = "/results?limit=20", options = fetch 옵션
 //------------------------------------------------------------------
 async function call(path, options = {}) {
-  const headers = {...(options.headers || {})};
+  const headers = {"X-Moai-Ui": "1", ...(options.headers || {})};   // [bong][2026-12-28] MD-038 : 서버가 화면용 가림(CHANNELS.web_ui)을 쓰게
   if (apiKey) headers["X-API-Key"] = apiKey;
   let response;
   try {
@@ -153,6 +154,13 @@ function extraNotes(row) {
   const audio = processing.audio;
   if (audio && audio.truncated) notes.push(`말소리는 전체 ${clock(audio.duration_sec)} 가운데 앞 ${clock(audio.transcribed_sec)}까지만 들었습니다.`);
   if (row.source_type === "video" && !audio) notes.push(`동영상의 말소리는 앞 ${config.video_audio_min}분까지만 듣습니다.`);
+  // [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨이 지금 등급과 다르면 무엇이 어떻게 다른지
+  for (const label of processing.existing_labels || []) {
+    const name = label.name || (label.source === "msip" ? "이름 없는 라벨" : "이전 판정 라벨");
+    if (label.relation === "higher") notes.push(`기존 라벨 ${name}(${label.grade})보다 판정(${currentGrade(row)})이 낮습니다.`);
+    if (label.relation === "lower") notes.push(`기존 라벨 ${name}(${label.grade})보다 판정(${currentGrade(row)})이 높습니다.`);
+    if (label.relation === "untrusted") notes.push(`${name}은 서명을 확인하지 못해 비교하지 않았습니다.`);
+  }
   const container = row.container;
   if (container) {
     const judged = (container.classified_count || 0) + (container.dedup_count || 0);
@@ -201,6 +209,10 @@ function drawResult(box, row) {
     const details = make("details");
     details.append(make("summary", "자세한 근거"), make("p", koreanGrades(rationale.detail), "mute"));
     box.append(details);
+  }
+  // [bong][2026-12-28] MD-038 : 근거를 가렸으면 그렇다고 알림 (무엇을 몇 개 가렸는지는 근거 글에 있음)
+  if (rationale.redaction && rationale.redaction.applied && rationale.redaction.reason !== "error") {
+    box.append(make("p", "근거 속 개인정보 · 원문은 가렸습니다. 내용을 봐야 하면 원본 파일을 여세요.", "mute"));
   }
   for (const note of extraNotes(row)) box.append(make("p", note, "mute"));
 

@@ -377,6 +377,7 @@ TRIAGE:
   REVIEW_DETECTOR_RAISE: true          # [bong][2026-12-18] MD-021 : 탐지기 기본 등급(DETECTORS.APPLY_GRADE)으로 올라간 결과를 검토 목록에 (detector_raise)
   REVIEW_FEWSHOT_RAISE: true           # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급(FEWSHOT.RAISE_GRADE)으로 올라간 결과를 검토 목록에 (fewshot_raise)
   REVIEW_FINGERPRINT_RAISE: true       # [bong][2026-12-22] MD-027 : 원본 지문 일치로 올라간 결과를 검토 목록에 (fingerprint_raise)
+  REVIEW_LABEL_MISMATCH: true          # [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨 등급이 최종 등급과 다르면 검토 목록에 (label_mismatch). false 면 응답에만 보임
   REVIEW_PUBLIC_MATCH: true            # [bong][2026-12-24] MD-034 : 공표 원문과 겹쳐 O 를 제안한 S 를 검토 목록에 (public_match). false 면 응답에만 보임
   REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
   REVIEW_NO_SPEECH: true               # [bong][2026-12-17] MD-017 : 말소리 없음 · 전사가 너무 짧은 음성(O)을 검토 목록에 (no_speech)
@@ -661,6 +662,25 @@ CLUSTER:
   BLOCK_GRADES: ["C"]                 # 이 등급으로는 전파하지 않음 (TRIAGE.ALWAYS_REVIEW_GRADES 의 등급도 함께 막힘)
 
 #----------------------------------------------------------------------
+# [bong][2026-12-28] MD-035 분류되지 않은 문서에서 새 문서 범주 찾기 (POST /discovery/runs)
+#   => 택소노미가 '해당 없음'으로 둔 문서를 MD-013 임베딩으로 묶고, 로컬 모델이 이름 초안을 지음. 탐지기는 초안까지만, 승인은 사람이
+#   => 먼저 CLUSTER.EMBED_ENABLED 를 켜고 분류한 결과가 있어야 함 (없으면 요청에 backfill: true)
+#----------------------------------------------------------------------
+DISCOVERY:
+  ENABLED: false                      # false 면 /discovery API 를 막음(503)
+  LOW_PROB: null                      # 최상위 1위 확률이 이보다 낮은 문서도 미분류로 봄 (null = TAXONOMY.MIN_PROB)
+  SIM_THRESHOLD: null                 # 묶는 유사도 문턱 0~1 (null = CLUSTER.SIM_THRESHOLD)
+  MIN_SIZE: null                      # 묶음 최소 문서 수 (null = CLUSTER.MIN_SIZE)
+  REPRESENTATIVES: 3                  # 이름을 지을 때 모델에 보일 대표 문서 수
+  MAX_CHARS_PER_DOC: 1200             # 대표 1건에서 모델에 줄 앞부분 글자 수
+  MAX_PROPOSALS: 10                   # 큰 묶음부터 몇 개까지 이름을 지을지 (묶음마다 모델을 한 번 부름)
+  MAX_BACKFILL: 500                   # backfill 로 한 번에 다시 읽을 최대 문서 수
+  LLM_BASE_URL: "http://127.0.0.1:8085"   # 이름을 지을 모델 서버. 이 컴퓨터 · 사설망 주소만 (공인 주소면 실행을 거부)
+  LLM_MODEL: ""                       # 비우면 서버에 올라간 모델
+  LLM_TIMEOUT_SEC: 60                 # 이름 짓기 한 번의 최대 시간 (초)
+  EXCLUDE_C_FROM_NAMING: true         # true 면 C 등급 문서의 글은 이름 짓기에 쓰지 않음
+
+#----------------------------------------------------------------------
 # [bong][2026-12-23] MD-029 에이전트 런타임 등급 가드 (1단계 observe = 막지 않고 기록만)
 #   => AI 에이전트가 /classify/text 에 agent 칸을 붙이거나 MCP 도구로 물으면, 원문 없이 agent_guard_events 에 한 줄 남김
 #   => 조회 : GET /agent-guard/events · GET /agent-guard/stats
@@ -687,6 +707,44 @@ MCP:
   RETRY: 1                                # BUSY 재시도 횟수 (Retry-After 만큼 쉬고)
   TIMEOUT_SEC: 5                          # 도구 한 번의 최대 시간(초) — 줄 서기 · 재시도 포함
   FILE_TIMEOUT_SEC: 120                   # classify_file 한 번의 최대 시간(초)
+  REDACT: true                            # [bong][2026-12-28] MD-038 아래 EVIDENCE_REDACT 가 켜져 있으면 어댑터도 근거를 가림 (서버의 response 가 raw 여도)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-28] MD-039 파일에 이미 붙은 라벨 읽기 (src/label/reader.py)
+#   => 켜면 Office 파일의 MS 보안 라벨(MSIP) · 이전 Moai 라벨을 읽어 result.existing_labels 로 보여 주고, 판정과 다르면 검토로 보낸다
+#   => 등급은 바꾸지 않는다. MSIP_MAP 을 채워야 견줄 수 있다 (비어 있으면 unmapped · /health 에 경고)
+#   => 압축 · 메일 안의 파일, 주소로 받은 문서, PDF · hwpx 는 아직 읽지 않는다
+#----------------------------------------------------------------------
+EXISTING_LABEL:
+  ENABLED: false
+  FORMATS: [".docx", ".xlsx", ".pptx"]   # 읽을 형식 (이 셋 가운데서만)
+  MAX_PART_BYTES: 1048576                # 라벨이 든 조각(custom.xml 등) 하나의 최대 바이트
+  READ_MOAI: true                        # MD-002 로 만든 사본의 Moai* 속성 (서명은 LABEL.KEYS 로 확인)
+  READ_MOAI_TAG: false                   # 파일 옆 꼬리표(ADS · 사이드카)도 읽음
+  MSIP_MAP:
+    BY_ID: {}                            # {"<라벨 GUID>": "C"} — 이름은 바뀔 수 있으니 되도록 ID 로
+    BY_NAME: {}                          # {"대외비": "C", "내부용": "S", "일반": "O"} 처럼 회사 라벨 이름을 적음
+
+#----------------------------------------------------------------------
+# [bong][2026-12-28] MD-038 판정 근거 민감값 비노출 (src/server/evidence_redact.py)
+#   => 켜면 근거 속 주민번호 · 이름 같은 값을 '[주민등록번호 1건 · 인명 1건 가림]' 처럼 유형 · 개수로 바꿔 내보낸다
+#   => 등급 · 확률은 그대로다. 결과 DB 에는 원래 근거가 남는다 (나갈 때만 가림) → DB 파일 접근 권한을 따로 관리할 것
+#   => 틀린 값을 적으면 가장 강하게 가리는 값으로 동작하고 시작 로그에 알린다. 바꾼 뒤에는 서버를 다시 시작
+#----------------------------------------------------------------------
+EVIDENCE_REDACT:
+  ENABLED: false                          # true 여야 가림. false 면 응답이 예전과 같음
+  GRADES: ["C"]                           # 가릴 등급 (판정 · 최종 · 잠정 등급 중 하나라도 들면 가림). S 도 가리려면 ["C", "S"]
+  TYPES: ["rrn", "foreigner_rn", "card", "phone", "account", "email", "person"]   # 가릴 유형
+  KEYWORDS: "custom_only"                 # none = 낱말은 둠 | custom_only = 고객 낱말(탐지기 · 원본 지문 이름 · 도면 표시)만 | all = 사전 낱말도
+  CHANNELS:                               # 나가는 길마다 redact | raw. 빠진 길은 redact
+    response: redact                      # /classify · /classify/batch 응답
+    jobs: redact                          # /jobs
+    callback: redact                      # 비동기 콜백 본문
+    results_api: redact                   # /results · /results/{id}. 감사 담당이 원문을 봐야 하면 raw
+    web_ui: redact                        # /ui 판정 · 검토 화면
+    mcp: redact                           # MCP 도구 결과
+  STORE: raw                              # 저장 전 가림은 2단계 (지금은 raw 만)
+  HASH_SECRET: "env:MOAI_REDACT_SECRET"   # 해시에 섞는 비밀값. 없으면 켤 때마다 임의 값 (다시 켜면 해시가 달라짐)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-23] MD-030 기관 규정 문서 → 세부기준 초안 (tools/criteria_draft.py 만 씀, 판정 서버는 읽지 않음)

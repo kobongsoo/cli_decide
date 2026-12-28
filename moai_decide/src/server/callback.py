@@ -37,6 +37,7 @@ from typing import Callable, Optional, Tuple
 import requests  # pip install requests
 
 from src.server.security import is_callback_url_allowed
+from src.server.evidence_redact import redact_response_dict   # [bong][2026-12-28] MD-038
 from src.server.job_queue import now_iso, CALLBACK_PENDING, CALLBACK_SENT, CALLBACK_FAILED
 
 
@@ -160,15 +161,17 @@ class CallbackSender:
     # -in : settings_getter:Callable = settings.yaml dict 를 돌려주는 함수
     # -option : sleep_func:Callable = 재전송 대기 함수 (default=time.sleep)
     # -option : label_builder:Callable = request_id → 라벨 묶음(dict 또는 None) 함수 (default=None)  [bong][2026-12-16] MD-002
+    # -option : lexicon_getter:Callable = 등급 판단 사전 낱말을 돌려주는 함수 (default=None)  [bong][2026-12-28] MD-038 근거 가림용
     #######################################################################################################
     def __init__(self, job_store, settings_getter:Callable, sleep_func:Callable=time.sleep,
-                 label_builder:Optional[Callable]=None):
+                 label_builder:Optional[Callable]=None, lexicon_getter:Optional[Callable]=None):
         assert job_store is not None, f'job_store is empty'
 
         self.job_store = job_store              # 작업 저장소
         self.settings_getter = settings_getter  # 설정 읽기 함수
         self.sleep_func = sleep_func            # 재전송 대기 함수
         self.label_builder = label_builder      # [bong][2026-12-16] 콜백 본문에 넣을 라벨 묶음 만드는 함수
+        self.lexicon_getter = lexicon_getter    # [bong][2026-12-28] MD-038 사전 낱말 (고객 낱말만 골라 가리려고)
         self.in_flight_lock = threading.Lock()  # in_flight_job_ids 를 여러 스레드가 함께 고치지 않도록
         self.in_flight_job_ids:set = set()      # 지금 보내는 중인 작업 ID (같은 작업을 두 번 동시에 보내지 않도록)
 
@@ -255,7 +258,12 @@ class CallbackSender:
                 label = self.label_builder(job["request_id"])
             except Exception as e:
                 print(f"[warn]CallbackSender=>라벨 만들기 실패, 라벨 없이 보냄: {job_id} ({e})")
-        payload = build_payload(job=job, label=label)
+        # [bong][2026-12-28] MD-038 : 근거 속 민감값을 가려서 보냄 (CHANNELS.callback, 꺼져 있으면 그대로)
+        lexicon = None
+        if self.lexicon_getter is not None:
+            lexicon = self.lexicon_getter()
+        safe_result = redact_response_dict(response=job.get("result"), channel="callback", settings=settings, lexicon=lexicon)
+        payload = build_payload(job={**job, "result": safe_result}, label=label)
         ok, tries, last_error = send_callback(
             callback_url=callback_url,
             payload=payload,

@@ -68,7 +68,10 @@ REASON_DOC_CHUNKS_TRUNCATED = "doc_chunks_truncated"
 REASON_CLUSTER_PROPAGATED = "cluster_propagated"
 # [bong][2026-12-24] MD-034 : 이미 공표한 원문과 많이 겹치는 S — O 로 낮출 만한지 사람이 확인 (과잉 분류 쪽이라 위험 사유들보다 뒤)
 REASON_PUBLIC_MATCH = "public_match"
+# [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨(MS 보안 라벨 · 이전 Moai 라벨)의 등급 ≠ 최종 등급 (등급은 바꾸지 않음 — 읽기는 src/label/reader.py)
+REASON_LABEL_MISMATCH = "label_mismatch"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
+                          REASON_LABEL_MISMATCH,                                                     # [bong][2026-12-28] MD-039
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_AUDIO_TRUNCATED,                                                    # [bong][2026-12-17] MD-017
                           REASON_ALWAYS_REVIEW, REASON_LOW_RES_PREVIEW,
@@ -225,6 +228,7 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #   2b. [bong][2026-12-17] MD-017 음성이 STT 상한으로 잘림   → needs_review / audio_truncated (등급 · 잠정 등급은 그대로)
 #   3. 판정 S·O 인데 P(C) ≥ C_RISK_THRESHOLD        → needs_review / underclass_risk_c
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
+#   4a0. [bong][2026-12-28] MD-039 파일에 이미 붙은 라벨 등급 ≠ 최종 등급 → needs_review / label_mismatch (등급 불변, 라벨이 높으면 잠정 등급만)
 #   4a'. [bong][2026-12-17] MD-017 음성 말소리 없음      → needs_review / no_speech (저해상도 다음)
 #   4c. [bong][2026-12-17] MD-016 기관 세부항목 기본 등급 ≠ 최종 등급 → needs_review / agency_criteria_mismatch (등급 불변)
 #   4d. [bong][2026-12-22] MD-026 긴 문서를 구간 · 쪽 상한까지만 봄 (C 아님) → needs_review / doc_chunks_truncated
@@ -246,7 +250,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
                          criteria_grade:Optional[str]=None,
                          audio_truncated:bool=False, no_speech:bool=False, detector_raise:bool=False,
                          fewshot_raise:bool=False, doc_chunks_truncated:bool=False,
-                         fingerprint_raise:bool=False, public_suggested:bool=False) -> dict:
+                         fingerprint_raise:bool=False, public_suggested:bool=False,
+                         label_grade:Optional[str]=None) -> dict:
+    # [bong][2026-12-28] MD-039 : label_grade 인자 — 파일에 이미 붙은 라벨 중 가장 높은 등급 (기능이 꺼져 있거나 견줄 라벨이 없으면 None)
+    #   => 끄려면 TRIAGE.REVIEW_LABEL_MISMATCH: false (기본값 표에는 넣지 않음 — 넣으면 기능을 안 켜도 triage 지문이 바뀜)
     # [bong][2026-12-24] MD-034 : public_suggested 인자 — 공표 원문과 겹쳐 O 를 제안했는지 (끄려면 TRIAGE.REVIEW_PUBLIC_MATCH: false)
     #   => 기본값 표에는 넣지 않음 (MD-026 과 같은 이유 : 넣으면 기능을 안 켜도 triage 지문이 바뀜)
     # [bong][2026-12-22] MD-026 : doc_chunks_truncated 인자 — 긴 문서를 상한까지만 보고 판정했는지 (구간 판정이 꺼져 있으면 늘 False)
@@ -289,6 +296,11 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     if risk_grade is not None:
         provisional_grade = higher_grade(final_code, risk_grade)
 
+    # [bong][2026-12-28] MD-039 : 기존 라벨이 더 높으면 어떤 사유로 검토에 가든 잠정 등급은 그 등급까지 (FR-006)
+    label_differs = label_grade in GRADE_RANK and label_grade != final_code and settings.get("REVIEW_LABEL_MISMATCH", True)
+    if label_differs:
+        provisional_grade = higher_grade(provisional_grade, label_grade)
+
     # 규칙 2 : 항상 검토하는 등급 (기본 빈 목록)
     always_review_grades = settings.get("ALWAYS_REVIEW_GRADES") or []
     if final_code in always_review_grades:
@@ -306,6 +318,10 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     # 규칙 3 · 4 : 과소 분류 위험
     if risk_grade is not None:
         return _needs_review(reason=risk_reason, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-28] MD-039 규칙 4a0 : 기존 라벨 등급 ≠ 최종 등급 → 확신이 높아도 사람이 확인 (과소 분류 위험 사유가 있으면 그쪽이 먼저, US2 시나리오 4)
+    if label_differs:
+        return _needs_review(reason=REASON_LABEL_MISMATCH, provisional_grade=provisional_grade)
 
     # [bong][2026-12-16] MD-008 규칙 4a : 저해상도 미리보기 판정 → 확률이 높아도 자동 확정하지 않음 (US4 수용 4)
     if low_resolution:

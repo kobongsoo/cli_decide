@@ -199,6 +199,8 @@ from src.server.callback import CallbackSender
 from src.server.security import is_output_dir_allowed
 from src.label.bundle import build_label_bundle, verify_bundle, load_label_keys, file_sha256
 from src.label.writer import write_copy, detect_protected, read_copy_properties
+from src.label.reader import (read_existing_labels, compare_labels, merge_existing_label_settings,   # [bong][2026-12-28] MD-039
+                              NOTE_READ_ERROR, NOTE_URL_INPUT)
 # [bong][2026-12-16] MD-003 트리아지 · 검토
 from src.label.bundle import effective_grade
 from src.server.triage import (
@@ -253,9 +255,11 @@ from src.server.security import validate_text_input
 from src.server.text_api import (merge_text_api_settings, normalize_text, cache_key, text_sha256, judged_end_in_original,
                                  TextResultCache, TextGate, TextApiMetrics, SOURCE_TYPE_TEXT)
 from src.classifier.llm_classifier import find_keyword_spans, ERROR_TIMEOUT
+from src.classifier.llm_classifier import KEYWORD_LIST   # [bong][2026-12-28] MD-038 등급 판단 사전 낱말
 # [bong][2026-12-23] MD-029 에이전트 등급 가드 (observe : 막지 않고 기록만)
 from src.server.schemas import GuardDecision, AgentGuardEvent, AgentGuardEventsResponse, AgentGuardStatsResponse
 from src.server.security import validate_agent_context, safe_client_ref
+from src.server.security import validate_redact_settings   # [bong][2026-12-28] MD-038
 from src.server.agent_guard import (AgentGuardStore, merge_agent_guard_settings, decide_guard, status_for_error,
                                     parse_period_time)
 from src.classifier.llm_classifier import ERROR_BACKEND_CHECK   # [bong][2026-12-18] MD-019 백엔드 시작 점검 실패 5005
@@ -272,6 +276,8 @@ from src.server.report_n2sf import (build_full_report, make_scope, render_html, 
                                     SAMPLE_LIMIT_MAX)
 # [bong][2026-12-22] MD-013 유사 문서 군집 · 등급 전파 (본체는 src/server/cluster.py)
 from src.server.cluster import ClusterService, register_cluster_routes
+from src.server.category_discovery import DiscoveryService, register_discovery_routes   # [bong][2026-12-28] MD-035 새 문서 범주 찾기
+from src.server.evidence_redact import merge_redact_settings, hash_secret, redact_result, redact_response_dict   # [bong][2026-12-28] MD-038
 # [bong][2026-12-17] MD-015 US4 기존 결과 태그 일괄 지정
 from src.server.schemas import TagAssignRequest, TagAssignResponse, TagUndoResponse, TagAssignmentListResponse
 from src.server.result_store import (TAG_ERROR_EXPECTED_MISMATCH, TAG_ERROR_TOO_MANY, TAG_ERROR_NOT_FOUND,
@@ -688,6 +694,17 @@ def startup_event():
         print(f"*에이전트 가드: {guard_settings['MODE']}(기록만) · 기준 등급 {guard_settings['BLOCK_GRADES']} · "
               f"판정 못 할 때 {guard_settings['FAIL_MODE']} · 보관 {guard_settings['KEEP_DAYS']}일")
 
+    # [bong][2026-12-28] MD-038 : 근거 가림 설정 검사 (틀려도 서버는 켜고, 가장 강하게 가리는 값으로)
+    redact_ok, _redact_code, redact_message = validate_redact_settings(settings)
+    if not redact_ok:
+        print(f"[warn]startup=>{redact_message}")
+    redact_settings, _redact_errors = merge_redact_settings(settings)
+    if redact_settings["ENABLED"]:
+        raw_channels = [name for name, mode in redact_settings["CHANNELS"].items() if mode == "raw"]
+        print(f"*근거 가림: 등급 {redact_settings['GRADES']} · 유형 {len(redact_settings['TYPES'])}가지 · 원문을 내보내는 길 {raw_channels or '없음'}")
+        if hash_secret(redact_settings)[1]:
+            print("[warn]startup=>EVIDENCE_REDACT.HASH_SECRET 이 없어 임의 값을 씁니다. 서버를 다시 켜면 같은 값이라도 해시가 달라집니다.")
+
     print("=" * 80)
     print("서버 준비 완료")
     print("=" * 80)
@@ -735,7 +752,46 @@ def classify(request:ClassifyRequest):
     audio_redirect_response = _audio_sync_redirect(request=request)
     if audio_redirect_response is not None:
         return audio_redirect_response
-    return _classify_and_save(request=request, batch_id=None)
+    return _redact_response(_classify_and_save(request=request, batch_id=None), channel="response")   # [bong][2026-12-28] MD-038
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-28] MD-038 근거 가림을 나가는 길에 붙이는 함수들 (본체는 src/server/evidence_redact.py)
+#   => 저장(_classify_and_save)은 원래 근거 그대로 두고, 밖으로 내보내는 자리마다 채널 이름을 붙여 부른다.
+#------------------------------------------------------------------
+# 등급 판단 사전 낱말 (이 밖의 근거 낱말은 고객 낱말로 봄)
+def _keyword_lexicon() -> list:
+    profile_policy = active_profile(getattr(_g_classifier, "policy", None))
+    if profile_policy is not None:
+        return list(profile_policy.keywords or [])
+    return list(KEYWORD_LIST)
+
+
+# -in : response:ClassifyResponse, channel:str = 'response' | 'jobs'
+# -out: 가린 새 ClassifyResponse (꺼져 있거나 결과가 없으면 입력 그대로)
+def _redact_response(response:ClassifyResponse, channel:str) -> ClassifyResponse:
+    settings = _load_settings()
+    is_enabled = bool((settings.get("EVIDENCE_REDACT") or {}).get("ENABLED"))
+    if not is_enabled or response.result is None:
+        return response
+    redacted = redact_response_dict(response=response.model_dump(mode="json"), channel=channel, settings=settings,
+                                    lexicon=_keyword_lexicon())
+    return ClassifyResponse(**redacted)
+
+
+# -in : row:dict = 결과 DB 한 줄 (rationale · processing 이 dict 로 풀린 것), channel:str = 'results_api' | 'web_ui'
+def _redact_row(row:Optional[dict], channel:str) -> Optional[dict]:
+    return redact_result(body=row, channel=channel, settings=_load_settings(), lexicon=_keyword_lexicon())
+
+
+# GET /results · /results/{id} 의 채널들 : 웹 화면이 부르면(X-Moai-Ui 머리글) 두 채널 중 하나라도 redact 면 가림
+#   => 머리글은 가림을 더할 뿐 뺄 수는 없으므로 누가 붙여도 안전함
+def _redact_stored_row(row:dict, ui_header) -> dict:
+    redacted = _redact_row(row=row, channel="results_api")
+    is_from_ui = isinstance(ui_header, str) and ui_header != ""    # 함수를 바로 부르면 Header 기본 객체가 들어옴
+    if is_from_ui:
+        redacted = _redact_row(row=redacted, channel="web_ui")
+    return redacted
 
 
 #------------------------------------------------------------------
@@ -810,6 +866,9 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-21] MD-023 : 문서유형 등급 힌트 ↔ 최종 등급 비교 · 근거 문장 (등급은 바꾸지 않음, 상향들 뒤 · 트리아지 앞)
     doc_type_module.apply_hint_to_response(response=response)
 
+    # [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨 읽기 (등급 · 확률은 그대로, 최종 등급이 정해진 뒤 · 트리아지 앞, 꺼져 있으면 아무것도 안 함)
+    _attach_existing_labels(request=request, response=response)
+
     # [bong][2026-12-17] MD-015 : 요청 옵션의 정보시스템 · 저장소 태그를 응답에도 (성공 · 실패 모두, 없으면 null)
     response.system_id = request.options.system_id
     response.repository = request.options.repository
@@ -842,6 +901,11 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
             response.result.grade_source = SOURCE_MANUAL
             response_dict["result"]["grade_source"] = SOURCE_MANUAL
             _g_fingerprint.withdraw_public(response=response, response_dict=response_dict)   # [bong][2026-12-24] MD-034
+            # [bong][2026-12-28] MD-039 : 최종 등급이 사람 확정 등급으로 바뀌었으므로 그 등급과 다시 견줌 (검토 상태는 그대로, FR-008)
+            if response.result.existing_labels:
+                response.result.existing_labels, _label_grade = compare_labels(labels=response.result.existing_labels,
+                                                                               final_code=review["final_grade"])
+                response_dict["result"]["existing_labels"] = response.result.existing_labels
 
     # [bong][2026-12-16] MD-006 : 어떤 정책 · 모델로 판정했는지 응답 processing 에 채움 (적용된 구성 요소만)
     _stamp_policy_and_models(request=request, response=response, response_dict=response_dict,
@@ -855,6 +919,10 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
         result_dict["processing"] = {**(result_dict.get("processing") or {}), "display": result_dict["display"]}
     # [bong][2026-12-24] MD-034 : 공표 원문 제안도 processing 에 넣어 저장 (겹침이 없으면 아무것도 안 함)
     _g_fingerprint.store_public_info(response_dict=response_dict)
+    # [bong][2026-12-28] MD-039 : 기존 라벨도 processing 에 넣어 저장 (꺼져 있으면 칸이 없어 아무것도 안 함)
+    label_info = {key: result_dict[key] for key in ("existing_labels", "existing_labels_note") if key in result_dict}
+    if label_info:
+        result_dict["processing"] = {**(result_dict.get("processing") or {}), **label_info}
 
     result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
                              content_sha256=saved_content_sha256,
@@ -1398,9 +1466,11 @@ def _display_of(code:str) -> Optional[dict]:
 @app.get("/health", response_model=HealthResponse)
 def health():
     """서버 상태를 확인한다."""
+    _label_settings, label_warnings = merge_existing_label_settings(_load_settings())   # [bong][2026-12-28] MD-039
     return HealthResponse(
         status="ok",
         version=ENGINE_VERSION,   # [bong][2026-12-16] MD-006
+        warnings=label_warnings or None,
     )
 
 
@@ -2637,7 +2707,7 @@ def classify_batch(request:BatchClassifyRequest):
 
             # [bong][2026-12-09] _classify_and_save() 로 호출 => batch_id 가 함께 저장되고, 예외가 나도 오류 응답으로 돌아옴
             #   => 예전에는 classify() 를 불러 batch_id 가 저장되지 않았고, 예외 한 건이 배치 전체를 500 으로 만들었다.
-            item_response = _classify_and_save(request=classify_request, batch_id=batch_id)
+            item_response = _redact_response(_classify_and_save(request=classify_request, batch_id=batch_id), channel="response")   # [bong][2026-12-28] MD-038
 
             # 결과 저장
             item_result = BatchItemResult(
@@ -2662,7 +2732,7 @@ def classify_batch(request:BatchClassifyRequest):
             print(f"\n[병렬] {idx+1}/{total_requests} 처리 중... (thread={threading.current_thread().name})")
 
             # [bong][2026-12-09] batch_id 를 함께 저장하도록 _classify_and_save() 로 호출
-            item_response = _classify_and_save(request=classify_request, batch_id=batch_id)
+            item_response = _redact_response(_classify_and_save(request=classify_request, batch_id=batch_id), channel="response")   # [bong][2026-12-28] MD-038
 
             # 결과 저장
             item_result = BatchItemResult(
@@ -2739,7 +2809,8 @@ def classify_batch(request:BatchClassifyRequest):
 # [bong][2026-12-16] MD-003 : review_status · review_reason 필터 (검토 대기 목록, FR-006)
 #   => 거르면 위험한 사유(underclass_risk_c)부터, 같은 사유 안에서는 오래된 것부터 나온다.
 @app.get("/results")
-def get_results(limit:int = 100, offset:int = 0, review_status:str = "", review_reason:str = ""):
+def get_results(limit:int = 100, offset:int = 0, review_status:str = "", review_reason:str = "",
+                x_moai_ui:Optional[str] = Header(default=None)):   # [bong][2026-12-28] MD-038 웹 화면이 부른 것인지
     """
     저장된 분류 결과 목록을 조회한다.
 
@@ -2788,7 +2859,7 @@ def get_results(limit:int = 100, offset:int = 0, review_status:str = "", review_
         "count": len(results),       # 이번 페이지에 담긴 결과 수
         "limit": limit,
         "offset": offset,
-        "results": results,
+        "results": [_redact_stored_row(row=row, ui_header=x_moai_ui) for row in results],   # [bong][2026-12-28] MD-038
     }
 
 
@@ -2796,7 +2867,7 @@ def get_results(limit:int = 100, offset:int = 0, review_status:str = "", review_
 # [bong][2026-12-08] Phase 4: GET /results/{request_id} — 특정 결과 조회
 #----------------------------------------------------------------------
 @app.get("/results/{request_id}")
-def get_result_by_id(request_id:str):
+def get_result_by_id(request_id:str, x_moai_ui:Optional[str] = Header(default=None)):   # [bong][2026-12-28] MD-038 x_moai_ui
     """
     요청 ID로 특정 분류 결과를 조회한다.
 
@@ -2830,7 +2901,7 @@ def get_result_by_id(request_id:str):
     if cluster_info is not None:
         result["cluster"] = cluster_info
 
-    return result
+    return _redact_stored_row(row=result, ui_header=x_moai_ui)   # [bong][2026-12-28] MD-038
 
 
 #----------------------------------------------------------------------
@@ -2910,7 +2981,7 @@ def start_async_jobs():
     # 3) 콜백 전송기 · 워커 (작업이 끝나면 콜백 전송기를 부름)
     # [bong][2026-12-16] MD-002 : 콜백 본문에 라벨 묶음 포함 (LABEL.ENABLED 일 때)
     _g_callback_sender = CallbackSender(job_store=_g_job_store, settings_getter=_current_settings,
-                                        label_builder=_label_for_callback)
+                                        label_builder=_label_for_callback, lexicon_getter=_keyword_lexicon)   # [bong][2026-12-28] MD-038 lexicon_getter
     _g_job_worker = JobWorker(
         job_store=_g_job_store,
         classify_func=_run_async_job,
@@ -3003,6 +3074,7 @@ def _job_to_response(job:dict) -> JobResponse:
     result_response = None
     if job.get("result"):
         result_response = ClassifyResponse(**job["result"])   # 저장해 둔 결과를 /classify 응답 형식으로 되돌림
+        result_response = _redact_response(result_response, channel="jobs")   # [bong][2026-12-28] MD-038
 
     return JobResponse(
         job_id=job["job_id"],
@@ -3558,6 +3630,36 @@ def apply_label(request:LabelApplyRequest):
 #######################################################################################################
 
 #------------------------------------------------------------------
+# [bong][2026-12-28] MD-039 파일에 이미 붙은 라벨을 읽어 result.existing_labels 에 넣는다.
+#   => EXISTING_LABEL.ENABLED 가 false 면 아무것도 하지 않음 (응답에 칸이 없음)
+#   => 실패해도 분류 결과는 그대로 나감 (existing_labels_note 에 이유)
+#   => /classify · 일괄 · 비동기 · 공유폴더 스캔이 모두 _classify_and_save 를 지나므로 여기 한 곳이면 됨
+#   => 압축 · 메일 안에 든 파일의 라벨은 아직 읽지 않음 (2단계)
+# -in : request:ClassifyRequest, response:ClassifyResponse (고침)
+#------------------------------------------------------------------
+def _attach_existing_labels(request:ClassifyRequest, response:ClassifyResponse):
+    settings = _load_settings()
+    if not (settings.get("EXISTING_LABEL") or {}).get("ENABLED") or response.result is None:
+        return
+    result = response.result
+    try:
+        label_settings, _warnings = merge_existing_label_settings(settings)
+        if is_url(request.path):
+            result.existing_labels, result.existing_labels_note = [], NOTE_URL_INPUT
+            return
+        bundle_settings = settings.get("LABEL") or {}
+        tag_settings = {"stream_name": str(bundle_settings.get("ADS_STREAM_NAME") or "moai.label"),
+                        "sidecar_suffix": str(bundle_settings.get("SIDECAR_SUFFIX") or ".moai-label.json")}
+        labels, note = read_existing_labels(path=request.path, label_settings=label_settings,
+                                            label_keys=load_label_keys(bundle_settings), tag_settings=tag_settings)
+        result.existing_labels, _label_grade = compare_labels(labels=labels, final_code=result.final_grade or result.code)
+        result.existing_labels_note = note
+    except Exception as e:
+        print(f"[warn]_attach_existing_labels=>{type(e).__name__}")
+        result.existing_labels, result.existing_labels_note = [], NOTE_READ_ERROR
+
+
+#------------------------------------------------------------------
 # 저장할 결과의 검토 상태를 정한다.
 # -in : response:ClassifyResponse = 성공한 분류 응답
 # -in : request_id:str = 요청 ID (표본 선택에 씀)
@@ -3606,7 +3708,8 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        fewshot_raise=response.result.grade_source == SOURCE_FEWSHOT,     # [bong][2026-12-18] MD-022
                                        doc_chunks_truncated=text_chunk_judge.is_document_truncated(response.result),   # [bong][2026-12-22] MD-026
                                        fingerprint_raise=response.result.grade_source == SOURCE_FINGERPRINT,   # [bong][2026-12-22] MD-027
-                                       public_suggested=bool((response.result.public_match or {}).get("suggested_grade")))   # [bong][2026-12-24] MD-034
+                                       public_suggested=bool((response.result.public_match or {}).get("suggested_grade")),   # [bong][2026-12-24] MD-034
+                                       label_grade=compare_labels(labels=response.result.existing_labels or [], final_code=final_code)[1])   # [bong][2026-12-28] MD-039
         review = dict(decided)
         # [bong][2026-12-21] MD-023 : 문서유형 힌트 충돌 → 검토 사유 doc_type_hint_conflict (DOC_TYPE.HINT_TO_REVIEW, 기본 끔 · 약한 사유만 덮음)
         review = doc_type_module.review_with_hint_conflict(
@@ -4951,6 +5054,9 @@ def _register_triage_component(settings:dict):
     # [bong][2026-12-24] MD-034 : 같은 이유로 기본값(true)이면 뺌 (MD-034 SC-004)
     if triage_settings.get("REVIEW_PUBLIC_MATCH") is True:
         triage_settings.pop("REVIEW_PUBLIC_MATCH")
+    # [bong][2026-12-28] MD-039 : 같은 이유로 기본값(true)이면 뺌
+    if triage_settings.get("REVIEW_LABEL_MISMATCH") is True:
+        triage_settings.pop("REVIEW_LABEL_MISMATCH")
     _g_policy_registry.register_settings(name="triage", values=triage_settings, section="settings.yaml TRIAGE")
 
 
@@ -6792,6 +6898,31 @@ _g_cluster = ClusterService(settings_fn=lambda: _load_settings(), result_store_f
 register_cluster_routes(fastapi_app=app, service=_g_cluster, actor_fn=_resolve_actor)
 
 
+# [bong][2026-12-28] MD-035 /discovery* 새 문서 범주 찾기 (본체는 src/server/category_discovery.py)
+def _enabled_detector_store() -> DetectorStore:
+    _require_detectors_enabled()   # 탐지기 기능이 꺼져 있으면 503
+    return _detector_store()
+
+
+# 분류체계의 유형 이름 + 지금까지 만든 탐지기 이름 (제안 이름이 겹치는지 보려고)
+def _known_category_names(taxonomy:str) -> list:
+    names:list = []
+    classifier = _g_taxonomy_classifiers.get(taxonomy)
+    if classifier is not None:
+        for node in classifier.taxonomy.nodes.values():
+            names.append(node.title)
+    for detector in get_result_store().list_detectors(status=""):
+        names.append(detector["name"])
+    return names
+
+
+_g_discovery = DiscoveryService(settings_fn=lambda: _load_settings(), result_store_fn=lambda: get_result_store(), cluster_service=_g_cluster,
+                                detector_store_fn=_enabled_detector_store, extract_text_fn=lambda path: _extract_text_for_detector(path),
+                                sha256_fn=lambda path: _content_sha256_of(path=path), validate_path_fn=validate_source_path,
+                                known_names_fn=_known_category_names)
+register_discovery_routes(fastapi_app=app, service=_g_discovery, actor_fn=_resolve_actor)
+
+
 # [bong][2026-12-23] MD-031 /scans* 공유폴더 증분 스캔 (본체는 src/server/repo_scanner.py) — 워커 · 저장소는 부를 때마다 찾음
 def _wake_job_worker():
     if _g_job_worker is not None:
@@ -6805,6 +6936,7 @@ register_scan_routes(fastapi_app=app, service=_g_repo_scan)
 
 # [bong][2026-12-24] MD-037 /ui 최소 웹 화면 (본체는 src/server/web_ui.py) — 판정은 /classify 와 같은 _classify_and_save
 _g_web_ui = WebUiService(settings_fn=lambda: _load_settings(), classify_fn=lambda request: _classify_and_save(request=request),
-                         result_store_fn=lambda: get_result_store(), policy_fn=lambda: _g_policy)
+                         result_store_fn=lambda: get_result_store(), policy_fn=lambda: _g_policy,
+                         redact_fn=lambda row: _redact_row(row=row, channel="web_ui"))   # [bong][2026-12-28] MD-038
 register_web_ui_routes(fastapi_app=app, service=_g_web_ui)
 #==============================================================

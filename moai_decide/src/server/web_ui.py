@@ -109,12 +109,14 @@ class WebUiService:
     # -in : settings_fn = settings.yaml 전체를 주는 함수
     # -in : classify_fn = ClassifyRequest → ClassifyResponse (판정하고 결과 DB 에 저장까지)
     # -in : result_store_fn = 결과 DB, policy_fn = 지금 정책 (등급 이름)
+    # -option : redact_fn = 결과 한 줄의 근거를 가리는 함수 (default=None → 그대로)  [bong][2026-12-28] MD-038
     #------------------------------------------------------------------
-    def __init__(self, settings_fn, classify_fn, result_store_fn, policy_fn):
+    def __init__(self, settings_fn, classify_fn, result_store_fn, policy_fn, redact_fn=None):
         self.settings_fn = settings_fn
         self.classify_fn = classify_fn
         self.result_store_fn = result_store_fn
         self.policy_fn = policy_fn
+        self.redact_fn = redact_fn
         self.lock = threading.Lock()
         self.jobs:dict = {}                    # 접수 번호 → 접수 (파이썬 dict 는 넣은 순서를 지킴)
         self.fast_queue = queue.Queue()        # 주소 받기 · 문서 · 이미지 · CAD
@@ -213,8 +215,11 @@ class WebUiService:
             if job is None:
                 raise HTTPException(status_code=404, detail="접수를 찾을 수 없습니다. 서버가 다시 시작됐을 수 있습니다. 다시 넣어 주세요.")
             elapsed_sec = int((job["ended"] or time.time()) - job["created"])
+            row = job["row"]
+            if row is not None and self.redact_fn is not None:
+                row = self.redact_fn(row)      # [bong][2026-12-28] MD-038 근거 가림 (CHANNELS.web_ui)
             return {"id": job_id, "state": job["state"], "name": job["name"], "kind": job["kind"], "elapsed_sec": elapsed_sec,
-                    "is_queued": job["state"] == STATE_WAITING and job["is_slow"], "row": job["row"], "message": job["message"]}
+                    "is_queued": job["state"] == STATE_WAITING and job["is_slow"], "row": row, "message": job["message"]}
 
     # 판정 -----------------------------------------------------------
     def work_loop(self, work_queue):

@@ -385,3 +385,17 @@ def validate_scan_root(root_text:str, settings:dict) -> Tuple[bool, dict, str, s
     if not path_ok:
         return False, {}, "PATH_NOT_ALLOWED", path_message
     return True, found_root, "", ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-28] MD-038 근거 가림 설정 검사 (서버 시작 때 한 번)
+#   => 틀린 값이 있어도 서버는 켜진다. 실제로는 가장 강하게 가리는 값이 쓰인다 (evidence_redact.merge_redact_settings)
+# -in : settings:dict = settings.yaml 전체
+# -out: is_ok:bool, code:str = '' | 'REDACT_SETTINGS_INVALID', message:str = 무엇이 틀렸는지
+#------------------------------------------------------------------
+def validate_redact_settings(settings:dict) -> Tuple[bool, str, str]:
+    from src.server.evidence_redact import merge_redact_settings   # 이 검사를 부를 때만 필요
+    _redact_settings, errors = merge_redact_settings(settings)
+    if errors:
+        return False, "REDACT_SETTINGS_INVALID", "EVIDENCE_REDACT 설정이 틀립니다: " + " / ".join(errors)
+    return True, "", ""

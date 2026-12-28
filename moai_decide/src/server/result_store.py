@@ -736,7 +736,9 @@ class ResultStore:
 
             where_sql, where_values = self._review_where(review_status=review_status, review_reason=review_reason)
             if where_sql:
-                order_sql = f"{REVIEW_REASON_ORDER_SQL}, created_at ASC, id ASC"
+                # [bong][2026-12-28] MD-039 : 라벨 불일치끼리는 기존 라벨이 더 높은 것(잠정 등급이 최종보다 높음)을 먼저 — 과소 분류일 수 있음
+                label_order_sql = "CASE WHEN review_reason = 'label_mismatch' AND provisional_grade = COALESCE(final_grade, code) THEN 1 ELSE 0 END"
+                order_sql = f"{REVIEW_REASON_ORDER_SQL}, {label_order_sql}, created_at ASC, id ASC"
             else:
                 order_sql = "created_at DESC"
             select_sql = f"SELECT * FROM classify_results {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?"

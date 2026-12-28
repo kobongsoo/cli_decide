@@ -138,6 +138,18 @@ class Rationale(BaseModel):
     criteria_default_grade:str = Field(default="", description="세부항목에 기관이 정한 기본 등급 C/S/O (없으면 빈 값, 다르면 검토 사유 agency_criteria_mismatch)")
     # [bong][2026-12-18] MD-022 고객 이미지 유형 few-shot 예시 유사도 (사진 판정만, settings.yaml FEWSHOT) — 기능 끔 · 사진 아님이면 빈 dict
     fewshot:dict = Field(default_factory=dict, description="이미지 유형 예시 근거 {type, default_grade, sim, neg_sim, applied, raised, model, ms} — applied=true 면 VLM 규칙 끝에 힌트를 넣음, raised=true 면 FEWSHOT.RAISE_GRADE 로 최종 등급을 올림")
+    # [bong][2026-12-28] MD-038 근거 가림 (EVIDENCE_REDACT 가 꺼져 있으면 두 칸 모두 없음)
+    redacted:Optional[list] = Field(default=None, description="가린 값 목록 [{type(rrn|foreigner_rn|card|phone|account|email|person|custom_term|cut_value), count, where, hash(같은 값인지 견주는 12자), source?}]. 원래 값은 없음")
+    redaction:Optional[dict] = Field(default=None, description="{applied, reason(grade|channel|error), policy(설정 지문)}. applied=false 면 가리지 않은 까닭이 reason")
+
+    # [bong][2026-12-28] MD-038 : 꺼져 있으면 칸을 뺌 (FR-001 — 지금 응답과 같게)
+    @model_serializer(mode="wrap")
+    def _drop_empty_redaction(self, handler):
+        dumped = handler(self)
+        for key in ("redacted", "redaction"):
+            if dumped.get(key) is None:
+                dumped.pop(key, None)
+        return dumped
 
 
 #------------------------------------------------------------------
@@ -198,6 +210,9 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-22] MD-027 등록한 기밀 원본과의 겹침 (FINGERPRINT.ENABLED 이고 문턱 이상일 때만, 아니면 null — code · probs 는 바꾸지 않음)
     fingerprint:Optional[dict] = Field(default=None, description="일치한 원본 지문 {id, name, grade, containment(새 문서 글 중 원본에 있는 비율), jaccard, others:[그 밖에 일치한 id], path_in_container(압축 · 메일 하위 항목이면)}")
     # [bong][2026-12-24] MD-034 이미 공표한 원문과의 겹침 · O 제안 (겹침이 없거나 꺼져 있으면 칸 자체가 없음 — 등급 · 확률은 바꾸지 않음)
+    # [bong][2026-12-28] MD-039 파일에 이미 붙은 라벨 (EXISTING_LABEL 이 꺼져 있으면 칸 자체가 없음, 켜져 있고 라벨이 없으면 [])
+    existing_labels:Optional[list] = Field(default=None, description="[{source(msip|moai|moai_tag), grade(C|S|O|null), relation(higher|lower|same|unmapped|untrusted — 최종 등급과 견줌), msip: label_id · name · method · set_at / moai: policy_version · decided_at · signature(valid|invalid|unknown_key)}]. 등급은 바꾸지 않음")
+    existing_labels_note:Optional[str] = Field(default=None, description="라벨을 읽지 못한 이유 (not_office|url_input|protected|too_large|bad_xml|read_error)")
     public_match:Optional[dict] = Field(default=None, description="겹친 공표 원문 {id, name, published_ref, published_on, containment(새 문서 글 중 공표 원문에 있는 비율), rest_chars(겹치지 않은 글자 수 어림 — 띄어쓰기 · 문장부호 뺌, 0 이어도 똑같다는 뜻은 아님), others:[그 밖에 겹친 id], suggested_grade('O' 또는 제안하지 않으면 null), note(제안하지 않은 까닭)}")
     # [bong][2026-12-24] MD-028 정책 프로파일의 등급 이름 (공공 기준이면 칸 자체가 없음)
     display:Optional[dict] = Field(default=None, description="{profile, name, label(판정 등급 이름, 예: 대외비), labels{C, S, O}, notice}. 사람이 바꾼 등급은 final_grade 를 labels 로 읽음")
@@ -224,6 +239,9 @@ class ClassifyResult(BaseModel):
             dumped.pop("public_match", None)
         if dumped.get("display") is None:   # [bong][2026-12-24] MD-028 : 공공 기준이면 칸을 뺌
             dumped.pop("display", None)
+        for key in ("existing_labels", "existing_labels_note"):   # [bong][2026-12-28] MD-039 : 꺼져 있으면 칸을 뺌 (FR-010)
+            if dumped.get(key) is None:
+                dumped.pop(key, None)
         return dumped
 
 
@@ -263,6 +281,15 @@ class HealthResponse(BaseModel):
     status:str = Field(default="ok", description="서버 상태")
     version:str = Field(default="0.1.0", description="버전")
     timestamp:str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    warnings:Optional[list] = Field(default=None, description="고쳐야 할 설정 (예: 라벨 매핑 0건). 없으면 칸이 없음")   # [bong][2026-12-28] MD-039
+
+    # [bong][2026-12-28] MD-039 : 알릴 것이 없으면 칸을 빼 예전 응답과 같게
+    @model_serializer(mode="wrap")
+    def _drop_empty_warnings(self, handler):
+        dumped = handler(self)
+        if not dumped.get("warnings"):
+            dumped.pop("warnings", None)
+        return dumped
 
 
 #------------------------------------------------------------------
@@ -980,3 +1007,33 @@ class ClusterRevertRequest(BaseModel):
     """POST /clusters/{id}/revert — 전파 되돌리기"""
     reason:str = Field(default="", description="되돌리는 사유 (필수)")
     reviewer:str = Field(default="", description="되돌리는 사람 (비면 X-Reviewer 헤더)")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-28] MD-035 새 문서 범주 찾기 요청 (응답 모양은 src/server/category_discovery.py 주석)
+#------------------------------------------------------------------
+class DiscoveryRunRequest(BaseModel):
+    """POST /discovery/runs — 조건은 모두 AND, taxonomy 말고 하나는 있어야 함"""
+    taxonomy:str = Field(description="어느 분류체계에서 '해당 없음'이 된 문서인지. 예 'custom'")
+    batch_id:Optional[str] = Field(default=None, description="일괄 분류 배치 ID")
+    system_id:Optional[str] = Field(default=None, description="정보시스템 태그 (options.system_id)")
+    since:Optional[str] = Field(default=None, description="'YYYY-MM-DD' 또는 ISO 시각 (결과를 만든 시각)")
+    until:Optional[str] = Field(default=None, description="'YYYY-MM-DD' (그날 끝까지) 또는 ISO 시각")
+    threshold:Optional[float] = Field(default=None, description="묶는 유사도 문턱 0~1 (없으면 DISCOVERY · CLUSTER.SIM_THRESHOLD)")
+    backfill:bool = Field(default=False, description="true 면 임베딩이 없는 문서를 원본에서 다시 읽어 벡터를 만듦 (느림)")
+    reviewer:str = Field(default="", description="실행한 사람 (비면 X-Reviewer 헤더)")
+
+
+class ProposalRegisterRequest(BaseModel):
+    """POST /discovery/proposals/{id}/register — 비운 칸은 초안 값"""
+    name:Optional[str] = Field(default=None, description="탐지기 이름")
+    description:Optional[str] = Field(default=None, description="설명")
+    keywords:Optional[List[str]] = Field(default=None, description="키워드 (빈 목록이면 키워드 없음)")
+    default_grade:Optional[str] = Field(default=None, description="기본 등급 C · S · O (비면 묶음의 최고 등급)")
+    reviewer:str = Field(default="", description="등록한 사람 (비면 X-Reviewer 헤더)")
+
+
+class ProposalFeedbackRequest(BaseModel):
+    """POST /discovery/proposals/{id}/feedback"""
+    verdict:str = Field(description="useful(쓸모 있음) | wrong_name(이름 틀림) | mixed(다른 문서가 섞임)")
+    reviewer:str = Field(default="", description="표시한 사람 (비면 X-Reviewer 헤더)")

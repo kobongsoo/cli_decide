@@ -16,6 +16,7 @@
 #   - 판정 서버가 꺼져 있던 호출은 서버 기록(agent_guard_events)에 남지 않고 이 로그에만 남는다.
 #----------------------------------------------------------------------
 
+import contextlib   # [bong][2026-12-28] MD-038
 import hmac
 import ipaddress
 import os
@@ -33,6 +34,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from src.server.agent_guard import (merge_agent_guard_settings, decide_guard, status_for_error,
                                     STATUS_BUSY, STATUS_ERROR, STATUS_UNAVAILABLE)
+from src.server.evidence_redact import redact_result   # [bong][2026-12-28] MD-038 근거 가림
 from src.server.security import is_private_host
 from src.server.text_api import normalize_text, text_sha256
 
@@ -62,6 +64,7 @@ DEFAULT_MCP_SETTINGS = {
     "RETRY": 1,
     "TIMEOUT_SEC": 5,
     "FILE_TIMEOUT_SEC": 120,
+    "REDACT": True,                              # [bong][2026-12-28] MD-038 EVIDENCE_REDACT 가 켜져 있을 때 어댑터도 근거를 가림
 }
 
 # 도구 설명 : 에이전트(모델)가 읽고 언제 부를지 정한다
@@ -119,6 +122,10 @@ def merge_mcp_settings(settings:Optional[dict], environ:dict) -> dict:
     for tool_name in tools:
         if tool_name not in KNOWN_TOOLS:
             raise ValueError(f"MCP.TOOLS 에 모르는 도구가 있습니다: '{tool_name}' (쓸 수 있는 값: {' · '.join(KNOWN_TOOLS)})")
+    if not isinstance(mcp_settings["REDACT"], bool):   # [bong][2026-12-28] MD-038
+        raise ValueError("MCP.REDACT 는 true 또는 false 여야 합니다.")
+    # [bong][2026-12-28] MD-038 : 가림 설정은 판정 서버와 같은 settings.yaml 의 EVIDENCE_REDACT 를 씀
+    mcp_settings["REDACT_SECTION"] = (settings or {}).get("EVIDENCE_REDACT") or {}
     if int(mcp_settings["MAX_INFLIGHT"]) < 1:
         raise ValueError("MCP.MAX_INFLIGHT 는 1 이상이어야 합니다.")
     if int(mcp_settings["MAX_QUEUE"]) < 0 or int(mcp_settings["RETRY"]) < 0:
@@ -338,6 +345,20 @@ class GuardTools:
         return result
 
     #------------------------------------------------------------------
+    # [bong][2026-12-28] MD-038 : 판정 결과의 근거를 가린다 (판정 서버가 이미 가렸어도 한 번 더 — 결과는 같음)
+    #   => MCP.REDACT 가 false 이거나 EVIDENCE_REDACT 가 꺼져 있으면 그대로
+    # -in : judged:dict = {'code', 'rationale': {'primary_reason', 'keywords', …}, …}
+    # -out: judged:dict
+    #------------------------------------------------------------------
+    def _redact(self, judged:dict) -> dict:
+        section = self.mcp_settings.get("REDACT_SECTION") or {}
+        if not self.mcp_settings["REDACT"] or not section.get("ENABLED"):
+            return judged
+        from src.classifier.llm_classifier import KEYWORD_LIST   # 가림을 켰을 때만 필요
+        with contextlib.redirect_stdout(self.log_file):          # 가림 로그가 표준 출력(MCP 통신)에 섞이지 않게
+            return redact_result(body=judged, channel="mcp", settings={"EVIDENCE_REDACT": section}, lexicon=KEYWORD_LIST)
+
+    #------------------------------------------------------------------
     # /classify/text 응답을 도구 결과로 바꾼다.
     #   => 보낸 쪽이 고칠 수 있는 입력 오류는 도구 오류, 서버 사정으로 못 한 것은 guard.status 로 알림
     #------------------------------------------------------------------
@@ -355,6 +376,11 @@ class GuardTools:
         judged = response_body.get("result")
         if not isinstance(judged, dict) or not judged.get("code"):
             return self._unverified_result(status=STATUS_ERROR, message="판정 서버 응답에 등급이 없습니다.")
+
+        # [bong][2026-12-28] MD-038 : 텍스트 결과는 근거가 바깥 칸에 있어 rationale 모양으로 넣어 가린 뒤 되돌림
+        flat_rationale = {key: judged.get(key) for key in ["primary_reason", "keywords"]}
+        safe_rationale = self._redact({"code": judged["code"], "rationale": flat_rationale})["rationale"]
+        judged = {**judged, "primary_reason": safe_rationale["primary_reason"], "keywords": safe_rationale["keywords"]}
 
         result:dict = {}
         for key in ["code", "label", "confidence", "probs", "keywords", "primary_reason", "truncated", "judged_chars"]:
@@ -428,6 +454,7 @@ class GuardTools:
         if not isinstance(judged, dict):
             raise ToolError(f"UNAVAILABLE: 파일을 판정하지 못했습니다 (HTTP {status_code}).")
 
+        judged = self._redact(judged)   # [bong][2026-12-28] MD-038
         rationale = judged.get("rationale") or {}
         self._log(f"classify_file code={judged.get('code')} status=ok")
         return {"code": judged.get("code"), "label": judged.get("label"), "confidence": judged.get("confidence"),
