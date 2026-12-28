@@ -98,7 +98,7 @@ discovery_proposals(proposal_id TEXT PK, run_id TEXT, size INT, member_ids_json 
 DISCOVERY:
   ENABLED: false                 # [bong][2026-12-xx] MD-035 미분류 범주 발견 (기본 꺼짐)
   LOW_PROB: null                 # null 이면 TAXONOMY.MIN_PROB (0.35)
-  SIM_THRESHOLD: null            # null 이면 CLUSTER.SIM_THRESHOLD (0.70)
+  SIM_THRESHOLD: 0.65            # null 이면 CLUSTER.SIM_THRESHOLD (0.70). 2026-12-28 측정 뒤 0.65 로 정함
   MIN_SIZE: null                 # null 이면 CLUSTER.MIN_SIZE (5)
   REPRESENTATIVES: 3
   MAX_CHARS_PER_DOC: 1200        # 대표 1건당 LLM 에 줄 앞부분 글자 수

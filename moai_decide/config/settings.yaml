@@ -669,7 +669,8 @@ CLUSTER:
 DISCOVERY:
   ENABLED: false                      # false 면 /discovery API 를 막음(503)
   LOW_PROB: null                      # 최상위 1위 확률이 이보다 낮은 문서도 미분류로 봄 (null = TAXONOMY.MIN_PROB)
-  SIM_THRESHOLD: null                 # 묶는 유사도 문턱 0~1 (null = CLUSTER.SIM_THRESHOLD)
+  SIM_THRESHOLD: 0.65                 # 묶는 유사도 문턱 0~1 (null = CLUSTER.SIM_THRESHOLD). [bong][2026-12-28] null(0.70) → 0.65 (bge-m3-ko 합성 90건)
+                                      #   => 0.70 이면 같은 범주가 둘로 쪼개짐. 등급을 퍼뜨리는 CLUSTER 는 0.65 면 오류가 늘어 0.70 그대로 둠
   MIN_SIZE: null                      # 묶음 최소 문서 수 (null = CLUSTER.MIN_SIZE)
   REPRESENTATIVES: 3                  # 이름을 지을 때 모델에 보일 대표 문서 수
   MAX_CHARS_PER_DOC: 1200             # 대표 1건에서 모델에 줄 앞부분 글자 수

@@ -52,7 +52,7 @@
 ## Phase 6: Polish
 
 - [x] T025 [P] 사용설명서 — ../doc/범주발견_사용설명서_2026MMDD.md
-- [x] T026 [P] 평가 보고서(SC-001~004, 합성 표본 · 실제 서버) — ../doc/범주발견_평가보고서_2026MMDD.md — **2026-12-28: SC-001 은 사내 임베딩 서버에 닿지 않아 가짜 임베딩으로만 돌림 → 다시 재야 함**
+- [x] T026 [P] 평가 보고서(SC-001~004, 합성 표본 · 실제 서버) — ../doc/범주발견_평가보고서_2026MMDD.md — **2026-12-28: SC-001 은 bge-m3-ko 로 다시 재어 문턱 0.65 충족(4/4), 0.70 미달(3/4) → 기본값을 0.65 로 바꿈**
 - [x] T027 카드 · 색인: specs/wiki/MD-035-category-discovery.md 추가, specs/index.md 한 줄 — ../specs/
 - [x] T028 전체 테스트(`pytest tests/test_category_discovery.py tests/test_cluster.py tests/test_detectors.py`) 회귀 확인
 
