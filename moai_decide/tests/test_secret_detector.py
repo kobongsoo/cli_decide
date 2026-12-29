@@ -64,6 +64,13 @@ class RuleTest(unittest.TestCase):
         self.assertLessEqual(len(missed), 10, missed)
         self.assertLessEqual(len(wrong), 6, wrong)
 
+    def test_ftp_reply_is_not_password(self):                       # [bong][2026-12-29] 실제 매뉴얼에서 나온 헛검출
+        for text in ("331 Password required for batch.\nPassword:\n230-Last unsuccessful login: Tue Jul 22", "Password: 230-Last unsuccessful login",
+                     "Password:\n530-Login incorrect"):
+            self.assertEqual([], find(text)[0], text)
+        for text in ("Password:\n230-Last7x", "Password: 987-Zebra", "비밀번호: 230-kR8!m"):   # 비슷하게 생긴 진짜 값은 계속 찾음
+            self.assertEqual(1, len(find(text)[0]), text)
+
     def test_count_unique_and_no_value(self):
         text, value = make_secret(RNG, "password_assignment", 1)
         other_text, _value = make_secret(RNG, "password_assignment", 1)

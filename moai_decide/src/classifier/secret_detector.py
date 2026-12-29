@@ -49,8 +49,9 @@ PLACEHOLDER_VALUE = re.compile(
     r"placeholder.*|insert[-_ ].*|enter[-_ ].*|todo.*|n/?a|none|null|undefined|string|required|optional)$")
 VARIABLE_VALUE = re.compile(r"^(?:\$|%|\{|\[|#|@)|\$\{|\{\{|\(|\)|^(?:os\.|env\.|process\.|config\.|settings\.|self\.|request\.)")
 ALGORITHM_VALUE = re.compile(r"(?i)^(?:aes|sha|aria|seed|lea|rsa|des|3des|tls|ssl|hmac|md5|hight|ecc|ecdsa|bcrypt|pbkdf2|scrypt|argon)[-_/\d]")
+# [bong][2026-12-29] 실제 문서에서 나온 헛검출 : FTP 접속 화면을 붙여 넣은 매뉴얼의 'Password:' 다음 줄 '230-Last …' (응답 번호-낱말)
 OTHER_KIND_VALUE = re.compile(
-    r"^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{2,4}-\d{3,4}-\d{4}|\d{1,2}:\d{2}(?::\d{2})?|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|[a-zA-Z][\w+.-]*://.*|\d+[~-]\d+)$")
+    r"^(?:[1-5][0-5]\d-[A-Z][a-z]+|\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{2,4}-\d{3,4}-\d{4}|\d{1,2}:\d{2}(?::\d{2})?|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|[a-zA-Z][\w+.-]*://.*|\d+[~-]\d+)$")
 
 PEM_PATTERN = re.compile(
     r"(?P<value>-----BEGIN [A-Z0-9 ]{0,20}PRIVATE KEY(?: BLOCK)?-----"
