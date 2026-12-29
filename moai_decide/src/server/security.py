@@ -399,3 +399,38 @@ def validate_redact_settings(settings:dict) -> Tuple[bool, str, str]:
     if errors:
         return False, "REDACT_SETTINGS_INVALID", "EVIDENCE_REDACT 설정이 틀립니다: " + " / ".join(errors)
     return True, "", ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : 망 등급 경보를 보낼 수 있는지 (주소가 허용 호스트인지 · 서명 비밀값이 있는지)
+# -out: is_ok:bool, message:str (ALERT_URL 이 비어 있으면 True)
+#------------------------------------------------------------------
+def check_zone_alert_target(settings:dict) -> Tuple[bool, str]:
+    alert_url = (settings.get("ZONE_CHECK") or {}).get("ALERT_URL") or ""
+    if not alert_url:
+        return True, ""
+    is_ok, message = is_callback_url_allowed(callback_url=alert_url, settings=settings)
+    if not is_ok:
+        return False, f"ZONE_CHECK.ALERT_URL 로 경보를 보내지 않습니다: {message}"
+    if not (settings.get("ASYNC") or {}).get("CALLBACK_SECRET"):
+        return False, "ZONE_CHECK.ALERT_URL 로 경보를 보내지 않습니다: 서명 비밀값(ASYNC.CALLBACK_SECRET)이 비어 있습니다."
+    return True, ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : 망 등급 점검 설정 검사 (서버 시작 때 한 번)
+#   => 허용 등급이 틀리면 ValueError 로 시작을 막는다 (점검되는 줄 알고 지나치지 않게)
+#   => 경보 주소만 틀리면 서버는 켜고 경보만 보내지 않는다 (위반 표시 · 목록은 동작)
+# -out: warning:str = '' | 경보를 보내지 못하는 이유
+#------------------------------------------------------------------
+def validate_zone_settings(settings:dict) -> str:
+    from src.server.zone_check import build_zone_rules, merge_zone_settings   # 이 검사를 부를 때만 필요
+    zone_settings = merge_zone_settings(settings)
+    if not zone_settings["ENABLED"]:
+        return ""
+    build_zone_rules(settings)
+    max_per_min = zone_settings["ALERT_MAX_PER_MIN"]
+    if isinstance(max_per_min, bool) or not isinstance(max_per_min, int) or max_per_min < 0:
+        raise ValueError(f"ZONE_CHECK.ALERT_MAX_PER_MIN 은 0 이상의 정수여야 합니다: {max_per_min}")
+    _is_ok, message = check_zone_alert_target(settings)
+    return message

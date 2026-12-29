@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS agent_guard_events (
     policy_version TEXT,
     request_id TEXT,
     client_ref TEXT,
-    elapsed_ms INTEGER
+    elapsed_ms INTEGER,
+    secrets TEXT
 )
 """
 CREATE_INDEX_SQLS = [
@@ -89,6 +90,7 @@ CREATE_INDEX_SQLS = [
 EVENT_COLUMNS:list = [
     "agent", "tool_name", "direction", "mode", "code", "confidence", "would_block", "decision", "status", "error_code",
     "text_sha12", "text_len", "cached", "policy_version", "request_id", "client_ref", "elapsed_ms",
+    "secrets",   # [bong][2026-12-29] MD-044 찾은 비밀값 유형 · 건수 JSON (값 없음)
 ]
 
 
@@ -217,6 +219,10 @@ class AgentGuardStore:
             conn.execute(CREATE_EVENTS_SQL)
             for index_sql in CREATE_INDEX_SQLS:
                 conn.execute(index_sql)
+            # [bong][2026-12-29] MD-044 : 예전 DB 에 secrets 칸이 없으면 붙임
+            column_names = [row[1] for row in conn.execute("PRAGMA table_info(agent_guard_events)")]
+            if "secrets" not in column_names:
+                conn.execute("ALTER TABLE agent_guard_events ADD COLUMN secrets TEXT")
         self.delete_old_events()
 
     #------------------------------------------------------------------

@@ -147,6 +147,8 @@ class WebUiService:
             kinds[kind] = {"extensions": extensions, "max_mb": self.max_bytes(kind) // (1024 * 1024)}
         return {"kinds": kinds, "url_input": bool(settings["URL_INPUT"]),
                 "youtube": profile is None, "needs_key": bool(self.api_key()),
+                # [bong][2026-12-29] MD-042 : 구간 띠 · 사본 단추를 보일지
+                "section_view": bool((self.settings_fn().get("SECTION_VIEW") or {}).get("ENABLED")),
                 "labels": dict(profile.display_labels) if profile else GRADE_LABELS,
                 "video_audio_min": int((self.settings_fn().get("LIMITS") or {}).get("MAX_AUDIO_SEC", 1200)) // 60}
 

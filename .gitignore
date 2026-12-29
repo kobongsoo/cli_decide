@@ -27,3 +27,6 @@ moai_decide/config/retention/*.draft.yaml
 
 # [bong][2026-12-24] MD-037 웹 화면이 받은 파일 (판정 뒤 지우지만 도중에 남을 수 있음) — 저장소에 넣지 않음
 moai_decide/data/ui_uploads/
+
+# [bong][2026-12-29] MD-042 부분공개 가림 사본 (고객 문서 글이 들어 있음) — 저장소에 넣지 않음
+moai_decide/data/section_copy/

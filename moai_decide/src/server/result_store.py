@@ -114,6 +114,9 @@ ADDED_COLUMNS = [
     #   => rationale_json 에도 있지만 통계 GROUP BY 용 전용 컬럼. INSERT 뒤 같은 트랜잭션의 UPDATE 로 채움
     ("agency", "TEXT"),
     ("criteria_id", "TEXT"),
+    # [bong][2026-12-29] MD-043 망 등급 점검 (저장할 때 적용한 허용 등급 · 위반 0/1, 점검하지 않았으면 NULL)
+    ("zone_max_grade", "TEXT"),
+    ("zone_violated", "INTEGER"),
 ]
 # [bong][2026-12-16] MD-006 등급 변경 원인
 CAUSE_POLICY_CHANGE = "policy_change"     # 판정 구성 요소(정책 · 문턱 · 매핑 · 택소노미) 지문이 직전과 다름
@@ -221,6 +224,27 @@ CREATE_DETECTOR_SQL = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_detector_history_detector ON detector_history(detector_id)",
 ]
+# [bong][2026-12-29] MD-043 : 망 등급 위반 경보 기록 (src/server/zone_check.py 가 씀). alert_key 가 고유라 같은 위반은 한 번만
+CREATE_ZONE_SQL:list = [
+    """
+    CREATE TABLE IF NOT EXISTS zone_alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        alert_key TEXT NOT NULL UNIQUE,
+        request_id TEXT NOT NULL,
+        doc_id TEXT,
+        system_id TEXT NOT NULL,
+        repository TEXT,
+        max_grade TEXT NOT NULL,
+        grade TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        sent_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_zone_alerts_created ON zone_alerts(created_at)",
+]
 DETECTOR_ID_PREFIX = "det_"   # 탐지기 id 앞머리 (det_001, det_002 …)
 
 ADDED_INDEX_SQL = [
@@ -311,6 +335,8 @@ REVIEW_REASON_ORDER_SQL = (
     "CASE review_reason "
     "WHEN 'underclass_risk_c' THEN 0 WHEN 'underclass_risk_s' THEN 1 "
     "WHEN 'container_encrypted' THEN 1 WHEN 'container_partial' THEN 1 "   # [bong][2026-12-16] MD-011 못 본 내용 (과소 분류 위험)
+    "WHEN 'marking_mismatch_over' THEN 1 WHEN 'marking_mismatch_under' THEN 2 "   # [bong][2026-12-29] MD-041 문서 표시 ≠ 판정 (표시가 높은 쪽이 먼저)
+    "WHEN 'secret_detected' THEN 1 WHEN 'zone_violation' THEN 2 "                    # [bong][2026-12-29] MD-044 비밀값 · MD-043 저장소 허용 등급보다 높음
     "WHEN 'always_review_grade' THEN 2 "
     "WHEN 'low_resolution_preview' THEN 3 "    # [bong][2026-12-16] MD-008 저해상도 미리보기 (과소 분류 위험)
     "WHEN 'inferred_business_raise' THEN 4 WHEN 'detector_raise' THEN 4 "   # [bong][2026-12-16] MD-005 · [bong][2026-12-18] MD-021 탐지기 상향
@@ -400,6 +426,10 @@ class ResultStore:
 
         # [bong][2026-12-18] MD-021 : 사용자 정의 탐지기 · 이력 테이블
         for table_sql in CREATE_DETECTOR_SQL:
+            cursor.execute(table_sql)
+
+        # [bong][2026-12-29] MD-043 : 망 등급 위반 경보 기록 테이블
+        for table_sql in CREATE_ZONE_SQL:
             cursor.execute(table_sql)
 
         conn.commit()
@@ -619,6 +649,12 @@ class ResultStore:
             if agency_value or criteria_id_value:
                 cursor.execute("UPDATE classify_results SET agency = ?, criteria_id = ? WHERE id = ?",
                                (agency_value, criteria_id_value, last_id))
+
+            # [bong][2026-12-29] MD-043 : 저장할 때의 망 등급 점검 결과 (점검했을 때만)
+            zone_check = (result or {}).get("zone_check")
+            if zone_check:
+                cursor.execute("UPDATE classify_results SET zone_max_grade = ?, zone_violated = ? WHERE id = ?",
+                               (zone_check["max_grade"], int(zone_check["violated"]), last_id))
 
             #==============================================================
             # [bong][2026-12-16] MD-006 : 같은 문서의 직전 결과와 최종 등급이 다르면 등급 변경 이력 (FR-004)
@@ -1655,6 +1691,28 @@ class ResultStore:
         except Exception as e:
             print(f"[error]ResultStore.get_document_rows=>{e}")
         return rows
+
+    #######################################################################################################
+    # get_zone_candidates — 망 등급을 점검할 문서 단위 최신 결과 (MD-043, 글 · 근거는 읽지 않음)
+    # [bong][2026-12-29] 새로 추가
+    # -option : 범위 인자 = _system_scope_where 와 같음 (system_id 가 없으면 태그가 붙은 결과 전부)
+    # -out: rows:list = [{request_id, doc_id, input_path, system_id, repository, status, code, final_grade,
+    #                     provisional_grade, review_status, created_at, zone_max_grade, zone_violated}]
+    #       => 읽지 못하면 예외를 그대로 올림 (빈 목록을 '위반 없음'으로 잘못 알지 않게)
+    #######################################################################################################
+    def get_zone_candidates(self, system_id:Optional[str] = None, repository:Optional[str] = None, since:str = "",
+                            until:str = "", exclude_source_types:Optional[list] = None) -> list:
+        scope_where_sql, scope_values = self._system_scope_where(system_id=system_id, repository=repository, since=since,
+                                                                 until=until, exclude_source_types=exclude_source_types)
+        select_sql = ("SELECT request_id, doc_id, input_path, system_id, repository, status, code, final_grade, provisional_grade, "
+                      "review_status, created_at, zone_max_grade, zone_violated "
+                      f"FROM classify_results WHERE {scope_where_sql} AND system_id IS NOT NULL")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.row_factory = sqlite3.Row
+            return [dict(db_row) for db_row in conn.execute(select_sql, scope_values).fetchall()]
+        finally:
+            conn.close()
 
     #######################################################################################################
     # get_model_counts — 시스템 하나의 성공 결과가 쓴 모델 조합별 문서 수 (리포트 ④ 절, MD-015 US3)

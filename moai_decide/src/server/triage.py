@@ -70,7 +70,17 @@ REASON_CLUSTER_PROPAGATED = "cluster_propagated"
 REASON_PUBLIC_MATCH = "public_match"
 # [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨(MS 보안 라벨 · 이전 Moai 라벨)의 등급 ≠ 최종 등급 (등급은 바꾸지 않음 — 읽기는 src/label/reader.py)
 REASON_LABEL_MISMATCH = "label_mismatch"
+# [bong][2026-12-29] MD-041 : 문서 머리말 · 꼬리말 등의 등급 표시('대외비')가 최종 등급보다 높음(over) · 낮음(under). 등급은 바꾸지 않음
+REASON_MARKING_MISMATCH_OVER = "marking_mismatch_over"
+REASON_MARKING_MISMATCH_UNDER = "marking_mismatch_under"
+# [bong][2026-12-29] MD-044 : 비밀번호 · 접근 키 같은 비밀값이 들어 있음
+REASON_SECRET_DETECTED = "secret_detected"
+# [bong][2026-12-29] MD-043 : 이 저장소에 둘 수 있는 등급보다 높음
+REASON_ZONE_VIOLATION = "zone_violation"
 REVIEW_REASONS_BY_RISK = [REASON_UNDERCLASS_C, REASON_UNDERCLASS_S, REASON_MARKING_NOT_SUPPORTED,   # [bong][2026-12-16] MD-010
+                          REASON_SECRET_DETECTED,                                                    # [bong][2026-12-29] MD-044
+                          REASON_ZONE_VIOLATION,                                                     # [bong][2026-12-29] MD-043
+                          REASON_MARKING_MISMATCH_OVER, REASON_MARKING_MISMATCH_UNDER,               # [bong][2026-12-29] MD-041
                           REASON_LABEL_MISMATCH,                                                     # [bong][2026-12-28] MD-039
                           REASON_CONTAINER_ENCRYPTED, REASON_CONTAINER_PARTIAL,                      # [bong][2026-12-16] MD-011
                           REASON_AUDIO_TRUNCATED,                                                    # [bong][2026-12-17] MD-017
@@ -225,6 +235,7 @@ def underclass_risk(code:str, by_code:dict, triage_settings:dict) -> Tuple[Optio
 #   2. 판정 등급이 ALWAYS_REVIEW_GRADES 안          → needs_review / always_review_grade
 #   2a. [bong][2026-12-16] MD-010 CAD 표시 등급 > 최종 등급 → needs_review / marking_not_supported
 #       (잠정 등급 = 표시 등급과 상향 위험 등급 중 높은 쪽)
+#   2a'. [bong][2026-12-29] MD-041 문서 표시 등급 ≠ 최종 등급 → needs_review / marking_mismatch_over(표시가 높음) · under(표시가 낮음)
 #   2b. [bong][2026-12-17] MD-017 음성이 STT 상한으로 잘림   → needs_review / audio_truncated (등급 · 잠정 등급은 그대로)
 #   3. 판정 S·O 인데 P(C) ≥ C_RISK_THRESHOLD        → needs_review / underclass_risk_c
 #   4. 판정 O 인데 P(S)+P(C) ≥ S_RISK_THRESHOLD     → needs_review / underclass_risk_s
@@ -251,7 +262,11 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
                          audio_truncated:bool=False, no_speech:bool=False, detector_raise:bool=False,
                          fewshot_raise:bool=False, doc_chunks_truncated:bool=False,
                          fingerprint_raise:bool=False, public_suggested:bool=False,
-                         label_grade:Optional[str]=None) -> dict:
+                         label_grade:Optional[str]=None, text_marking_grade:Optional[str]=None,
+                         secret_grade:Optional[str]=None) -> dict:
+    # [bong][2026-12-29] MD-044 : secret_grade 인자 — 찾은 비밀값의 가장 높은 등급 (없으면 None). 끄려면 TRIAGE.REVIEW_SECRET_DETECTED: false
+    # [bong][2026-12-29] MD-041 : text_marking_grade 인자 — 문서에 적힌 등급 표시 중 가장 높은 등급 (꺼져 있거나 표시가 없으면 None = 견주지 않음)
+    #   => 끄려면 TRIAGE.REVIEW_MARKING_MISMATCH: false (기본값 표에는 넣지 않음 — 넣으면 기능을 안 켜도 triage 지문이 바뀜)
     # [bong][2026-12-28] MD-039 : label_grade 인자 — 파일에 이미 붙은 라벨 중 가장 높은 등급 (기능이 꺼져 있거나 견줄 라벨이 없으면 None)
     #   => 끄려면 TRIAGE.REVIEW_LABEL_MISMATCH: false (기본값 표에는 넣지 않음 — 넣으면 기능을 안 켜도 triage 지문이 바뀜)
     # [bong][2026-12-24] MD-034 : public_suggested 인자 — 공표 원문과 겹쳐 O 를 제안했는지 (끄려면 TRIAGE.REVIEW_PUBLIC_MATCH: false)
@@ -301,6 +316,11 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     if label_differs:
         provisional_grade = higher_grade(provisional_grade, label_grade)
 
+    # [bong][2026-12-29] MD-044 : 비밀값이 있으면 어떤 사유로 검토에 가든 잠정 등급은 비밀값 등급 이상 (FR-004)
+    has_secret = secret_grade in GRADE_RANK and settings.get("REVIEW_SECRET_DETECTED", True)
+    if has_secret:
+        provisional_grade = higher_grade(provisional_grade, secret_grade)
+
     # 규칙 2 : 항상 검토하는 등급 (기본 빈 목록)
     always_review_grades = settings.get("ALWAYS_REVIEW_GRADES") or []
     if final_code in always_review_grades:
@@ -310,6 +330,17 @@ def decide_review_status(code:str, probs:dict, request_id:str, triage_settings:O
     marking_is_higher = marking_grade in GRADE_RANK and GRADE_RANK[marking_grade] > GRADE_RANK[final_code]
     if marking_is_higher and settings.get("REVIEW_MARKING_NOT_SUPPORTED", True):
         return _needs_review(reason=REASON_MARKING_NOT_SUPPORTED, provisional_grade=higher_grade(provisional_grade, marking_grade))
+
+    # [bong][2026-12-29] MD-041 규칙 2a' : 문서 표시 등급 ≠ 최종 등급 (등급은 그대로, 표시가 높으면 잠정 등급만 올림)
+    text_marking_differs = text_marking_grade in GRADE_RANK and text_marking_grade != final_code
+    if text_marking_differs and settings.get("REVIEW_MARKING_MISMATCH", True):
+        if GRADE_RANK[text_marking_grade] > GRADE_RANK[final_code]:
+            return _needs_review(reason=REASON_MARKING_MISMATCH_OVER, provisional_grade=higher_grade(provisional_grade, text_marking_grade))
+        return _needs_review(reason=REASON_MARKING_MISMATCH_UNDER, provisional_grade=provisional_grade)
+
+    # [bong][2026-12-29] MD-044 규칙 2a'' : 비밀값이 있음 (확률보다 분명한 근거라 과소 분류 위험보다 먼저)
+    if has_secret:
+        return _needs_review(reason=REASON_SECRET_DETECTED, provisional_grade=provisional_grade)
 
     # [bong][2026-12-17] MD-017 규칙 2b : 음성이 STT 상한으로 잘림 (TRIAGE.REVIEW_AUDIO_TRUNCATED)
     if audio_truncated and settings.get("REVIEW_AUDIO_TRUNCATED", True):
@@ -548,3 +579,22 @@ def merge_container_review(review:dict, final_code:str, child_reviews:list,
 
     return {"review_status": REVIEW_NEEDS_REVIEW, "review_reason": chosen_reason,
             "provisional_grade": provisional_grade, "review_children": review_children}
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : 망 등급 위반이면 검토로 보낸다. (등급 · 잠정 등급은 그대로)
+#   => 더 위험한 사유로 이미 검토 중이면 그 사유를 남기고, 사람이 확정한 결과는 바꾸지 않는다
+# -in : review:dict = decide_review_status 뒤 검토 값, zone:dict|None = zone_check.check_row 결과
+# -out: review:dict (새 dict)
+#------------------------------------------------------------------
+def apply_zone_review(review:dict, zone:Optional[dict], triage_settings:dict) -> dict:
+    is_violated = zone is not None and zone["violated"]
+    if not is_violated or review.get("manual_override") or not triage_settings.get("REVIEW_ZONE_VIOLATION", True):
+        return review
+    reason = review.get("review_reason")
+    is_waiting = review.get("review_status") == REVIEW_NEEDS_REVIEW
+    if is_waiting and reason in REVIEW_REASONS_BY_RISK:
+        if REVIEW_REASONS_BY_RISK.index(reason) < REVIEW_REASONS_BY_RISK.index(REASON_ZONE_VIOLATION):
+            return review
+    return {**review, "review_status": REVIEW_NEEDS_REVIEW, "review_reason": REASON_ZONE_VIOLATION,
+            "provisional_grade": review.get("provisional_grade") or review.get("final_grade")}

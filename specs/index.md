@@ -44,6 +44,10 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 * [MD-037 최소 웹 화면 (판정 · 검토)](<wiki/MD-037-minimal-web-ui.md>) - 브라우저에서 파일이나 주소를 넣어 등급을 보고 애매한 문서를 확정하는 /ui 화면. 기본 꺼짐.
 * [MD-038 판정 근거 가림](<wiki/MD-038-evidence-redact.md>) - C 판정 근거 속 주민번호 · 이름 같은 값을 '유형 · 개수'로 바꿔 내보냄. 등급은 그대로. 기본 꺼짐.
 * [MD-039 파일에 이미 붙은 라벨 읽기](<wiki/MD-039-existing-label-read.md>) - Office 파일의 Microsoft 보안 라벨을 읽어 판정과 다르면 검토로 보냄. 등급은 그대로. 기본 꺼짐.
+* [MD-041 문서 표시 문구 검출 · 불일치 검토](<wiki/MD-041-doc-marking-detect.md>) - 문서에 찍힌 '대외비' · '비공개(n호)' 를 읽어 판정과 다르면 검토로 보냄. 등급은 그대로. 기본 켜짐.
+* [MD-042 구간별 등급 · 부분공개 가림 사본](<wiki/MD-042-section-redacted-copy.md>) - 긴 문서의 구간별 등급 목록과, 민감한 구간만 가린 공개용 txt 사본(초안). 기본 꺼짐.
+* [MD-043 망 등급 위반 경보](<wiki/MD-043-zone-violation-alert.md>) - 시스템 · 저장소마다 허용 등급을 두고 넘는 문서를 검토 · 위반 목록 · 웹훅으로 알림. 기본 꺼짐.
+* [MD-044 비밀번호 · 암호키 탐지](<wiki/MD-044-secret-detector.md>) - 문서 · 짧은 글 속 비밀번호 · 개인키 · 접근키 · 토큰을 찾아 S 이상으로 올리고 값은 가림. 기본 켜짐.
 
 # 하고 싶은 일로 찾기
 
@@ -76,6 +80,10 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 | 판정 근거에 개인정보 · 원문이 보이지 않게 하기 | [MD-038](<wiki/MD-038-evidence-redact.md>) |
 | 외부 AI에 보낼 글의 이름 · 번호를 바꿨다가 되돌리기 | [MD-036](<wiki/MD-036-reversible-pseudonym.md>) |
 | Microsoft 보안 라벨(Purview)과 판정 견주기 | [MD-039](<wiki/MD-039-existing-label-read.md>) |
+| 문서에 찍힌 '대외비' 표시와 판정 견주기 | [MD-041](<wiki/MD-041-doc-marking-detect.md>) |
+| 문서 어느 부분이 비공개인지 보기, 부분공개 사본 만들기 | [MD-042](<wiki/MD-042-section-redacted-copy.md>) |
+| 인터넷망 · 공용 폴더에 높은 등급 문서가 있으면 알리기 | [MD-043](<wiki/MD-043-zone-violation-alert.md>) |
+| 문서에 섞인 비밀번호 · API 키 찾기 | [MD-044](<wiki/MD-044-secret-detector.md>) |
 | 기관 비공개 세부기준: 근거에 반영하기 | [MD-016](<wiki/MD-016-agency-criteria-overlay.md>), 초안 만들기는 [MD-030](<wiki/MD-030-criteria-draft.md>) |
 | 보존기간 · 이관 · 폐기 권고 | [MD-024](<wiki/MD-024-retention-policy-output.md>), 규칙 초안 만들기는 [MD-032](<wiki/MD-032-retention-draft.md>) |
 | 정부 지침이 바뀌었을 때 판정 기준의 어디가 다른지 보기 | [MD-033](<wiki/MD-033-guideline-policy-diff.md>) |
@@ -88,7 +96,7 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 
 # 번호
 
-* 다음 새 스펙은 **MD-041** 이다. 만들면 이 줄의 번호를 하나 올린다.
+* 다음 새 스펙은 **MD-045** 이다. 만들면 이 줄의 번호를 하나 올린다.
 * MD-040 은 백로그에 잡아 둔 번호로, 스펙이 아직 없다. MD-018 도 스펙 폴더가 없다.
 
 # 읽는 법 (에이전트용)

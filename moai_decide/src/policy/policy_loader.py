@@ -178,6 +178,18 @@ class CsoPolicy:
         if isinstance(policy_dict.get("CAD_MARKING_NEGATION_WINDOW"), dict):
             self.cad_marking_negation_window = dict(policy_dict["CAD_MARKING_NEGATION_WINDOW"])
 
+        # [bong][2026-12-29] MD-044 비밀값 유형별 등급 · 예외 (검사는 src/classifier/secret_detector.py, 키가 없으면 내장 기본값)
+        self.secret_rules = policy_dict.get("SECRET_RULES")
+        # [bong][2026-12-29] MD-041 문서 표시 사전 (읽기 · 검사는 src/extractor/doc_markings.py)
+        #   => 키가 없으면 None = 내장 기본 사전, 빈 목록([])이면 문서 표시를 찾지 않음
+        self.doc_marking_keywords:Optional[list] = None
+        if "DOC_MARKING_KEYWORDS" in policy_dict:
+            self.doc_marking_keywords = list(policy_dict.get("DOC_MARKING_KEYWORDS") or [])
+        self.doc_marking_negations:Optional[list] = None
+        if "DOC_MARKING_NEGATIONS" in policy_dict:
+            self.doc_marking_negations = list(policy_dict.get("DOC_MARKING_NEGATIONS") or [])
+        self.doc_marking_negation_window:Optional[dict] = policy_dict.get("DOC_MARKING_NEGATION_WINDOW")
+
         #==============================================================
         # [bong][2026-12-24] MD-028 정책 프로파일 칸 (없으면 모두 빈 값 = 공공 기준)
         #==============================================================

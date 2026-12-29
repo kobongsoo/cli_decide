@@ -48,3 +48,9 @@ details{margin-bottom:12px}
   .row span:nth-child(n+3){grid-column:2}
   .who{margin-left:0}
 }
+/* [bong][2026-12-29] MD-042 구간 띠 : 확신 낮음 = 옅게, 판정 안 함 = 빗금 */
+h3{font-size:16px;margin:18px 0 0}
+.band{display:flex;height:22px;border:1px solid var(--line);border-radius:4px;overflow:hidden;margin:8px 0}
+.band i{flex:1 1 0;min-width:1px;border-right:1px solid #fff}
+.band .O{background:#b9c2cc}.band .weak{opacity:.5}.band .form_skipped{background:#eceff3}
+.band .not_judged{background:repeating-linear-gradient(45deg,#fff 0 4px,#9aa8b8 4px 6px)}

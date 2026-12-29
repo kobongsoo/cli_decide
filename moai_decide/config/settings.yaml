@@ -322,6 +322,7 @@ REPO_SCAN:
   ENABLED: false                 # true 여야 /scans 가 열림 (false 면 503)
   ROOTS: []                      # 스캔할 폴더 (SECURITY.ALLOWED_LOCAL_DIRS 아래만). 예:
   #  - {name: "설계팀", path: "/Volumes/nas/설계팀", system_id: "HR-01", repository: "nas1"}   # system_id · repository 는 선택 (N2SF 집계 태그)
+  #  - {name: "홍보팀", path: "/Volumes/nas/홍보팀", system_id: "PR-01", max_grade: O}         # [bong][2026-12-29] MD-043 : max_grade = 이 저장소에 둘 수 있는 최고 등급 (system_id 필수, ZONE_CHECK 가 켜져 있을 때만)
   EXCLUDE: ["~$*", "._*", ".DS_Store", "Thumbs.db", "*.tmp", "*/.snapshot/*"]   # 이름 또는 경로 패턴 (폴더 제외는 "*/백업/*")
   EXTENSIONS:                    # 넣을 확장자 → 입력 유형 (여기 없는 확장자는 건너뜀)
     document: [".pdf", ".hwp", ".hwpx", ".docx", ".xlsx", ".pptx", ".txt", ".zip", ".eml", ".msg"]
@@ -377,6 +378,9 @@ TRIAGE:
   REVIEW_DETECTOR_RAISE: true          # [bong][2026-12-18] MD-021 : 탐지기 기본 등급(DETECTORS.APPLY_GRADE)으로 올라간 결과를 검토 목록에 (detector_raise)
   REVIEW_FEWSHOT_RAISE: true           # [bong][2026-12-18] MD-022 : 이미지 유형 예시 기본 등급(FEWSHOT.RAISE_GRADE)으로 올라간 결과를 검토 목록에 (fewshot_raise)
   REVIEW_FINGERPRINT_RAISE: true       # [bong][2026-12-22] MD-027 : 원본 지문 일치로 올라간 결과를 검토 목록에 (fingerprint_raise)
+  REVIEW_MARKING_MISMATCH: true        # [bong][2026-12-29] MD-041 : 문서에 적힌 등급 표시(대외비 등)가 최종 등급과 다르면 검토 목록에 (marking_mismatch_over | under). DOC_MARKING 이 켜져 있을 때만
+  REVIEW_SECRET_DETECTED: true         # [bong][2026-12-29] MD-044 : 비밀번호 · 접근 키 같은 비밀값이 있으면 검토 목록에 (secret_detected). SECRET_DETECT 가 켜져 있을 때만
+  REVIEW_ZONE_VIOLATION: true          # [bong][2026-12-29] MD-043 : 저장소에 둘 수 있는 등급보다 높으면 검토 목록에 (zone_violation). ZONE_CHECK 가 켜져 있을 때만
   REVIEW_LABEL_MISMATCH: true          # [bong][2026-12-28] MD-039 : 파일에 이미 붙은 라벨 등급이 최종 등급과 다르면 검토 목록에 (label_mismatch). false 면 응답에만 보임
   REVIEW_PUBLIC_MATCH: true            # [bong][2026-12-24] MD-034 : 공표 원문과 겹쳐 O 를 제안한 S 를 검토 목록에 (public_match). false 면 응답에만 보임
   REVIEW_MARKING_NOT_SUPPORTED: true   # [bong][2026-12-16] MD-010 : CAD 표시 등급(대외비 → C 등)이 최종 등급보다 높으면 검토 목록에 (marking_not_supported)
@@ -769,3 +773,66 @@ CRITERIA_DRAFT:
 RETENTION_DRAFT:
   OUT_DIR: "config/retention"             # 초안({기관}.draft.yaml) · 승인본({기관}.yaml) 폴더
   WORK_DIR: "data/criteria_draft"         # 검토표 · 비교 결과 (원문 글이 들어 있어 저장소에 넣지 않음)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] MD-041 문서에 적힌 등급 표시 찾기 (src/extractor/doc_markings.py)
+#   => 머리말 · 꼬리말 · 첫 · 끝 블록의 '대외비' · '비공개(5호)' 같은 표시를 읽어 processing.text_markings 에 보인다
+#   => 등급 · 확률은 그대로다. 표시와 최종 등급이 다르면 검토 목록에 올린다 (표시가 없는 문서는 견주지 않음)
+#   => 사전을 바꾸려면 cso_policy.yaml 에 DOC_MARKING_KEYWORDS · DOC_MARKING_NEGATIONS · DOC_MARKING_NEGATION_WINDOW 를 적는다
+#      (안 적으면 내장 사전. 적으면 cso_policy 지문이 바뀌어 재분류 대상이 됨). 빈 목록 [] 이면 찾지 않음
+#----------------------------------------------------------------------
+DOC_MARKING:
+  ENABLED: true                           # 기본 켜짐. false 면 찾지 않고 응답 · 검토가 예전과 같음 (이 절이 없는 설정 파일은 꺼짐)
+  FIRST_BLOCKS: 5                         # 볼 첫 본문 블록 수 (머리말 · 꼬리말은 늘 봄)
+  LAST_BLOCKS: 3                          # 볼 끝 본문 블록 수
+  HEAD_CHARS: 400                         # 블록이 없는 형식(hwp · txt)에서 볼 앞 글자 수
+  TAIL_CHARS: 300                         # 같은 형식에서 볼 뒤 글자 수
+  C_ITEMS: [1, 2, 3, 4]                   # '비공개(n호)' 를 C 로 볼 호. 나머지는 S (cso_policy 의 1~4호 = C 와 같게)
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 저장소 망 등급 상한 위반 점검 · 경보 (src/server/zone_check.py)
+#   => '이 저장소에는 O 까지만' 처럼 허용 등급을 적어 두면, 그보다 높은 문서를 검토 목록 · 위반 목록(GET /reports/zone-violations)에 올린다
+#   => 등급 · 확률은 바꾸지 않는다. 결과의 system_id · repository 태그로 찾으므로 태그가 없는 결과는 점검하지 않는다
+#   => 허용 등급이 틀리면(C · S · O 아님, system_id 없음) 서버가 시작하지 않는다
+#----------------------------------------------------------------------
+ZONE_CHECK:
+  ENABLED: false                          # true 여야 점검. false 면 응답 · 검토가 예전과 같고 목록은 503
+  LIMITS: []                              # 예: [{system_id: "PR-01", max_grade: O}, {system_id: "HR-01", repository: "nas1", max_grade: S}]
+                                          #     저장소까지 적은 것이 먼저. REPO_SCAN.ROOTS 의 max_grade 도 함께 쓰임
+  ALERT_URL: ""                           # 위반이 생기면 서명된 경보를 보낼 사내 주소. 호스트가 ASYNC.CALLBACK_ALLOW_HOSTS 에 있고 ASYNC.CALLBACK_SECRET 이 있어야 함. 비우면 안 보냄
+  ALERT_MAX_PER_MIN: 60                   # 1분에 보낼 경보 수. 넘으면 보내지 않고 보류로 기록 (목록에는 모두 나옴)
+  MASK_PATH: false                        # true 면 경보 · 목록에 폴더 없이 파일 이름만
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] MD-044 인증정보 · 암호키 노출 탐지 (src/classifier/secret_detector.py)
+#   => 문서 전체 글과 짧은 글에서 개인키 · AWS · GCP 키 · JWT · '비밀번호: 값' 을 규칙으로 찾는다 (모델을 부르지 않음)
+#   => 찾으면 최종 등급을 S 까지 올리고(내용 판정 code 는 그대로) 검토 목록에 올린다. 값은 응답 · DB · 로그에 남기지 않고 유형 · 건수만 남긴다
+#   => 유형별 등급 · 끄기 · 예외는 cso_policy.yaml 에 SECRET_RULES 를 적는다 (안 적으면 모두 켬 · S). 고친 뒤 POST /policy/reload. 예:
+#      SECRET_RULES:
+#        private_key_pem: {grade: C}          # 유형 : private_key_pem · aws_access_key · gcp_api_key · gcp_service_account · jwt · password_assignment
+#        jwt: {enabled: false}
+#        password_assignment: {keywords: [password, passwd, pwd, 비밀번호, 암호, 패스워드]}
+#        ALLOW_PATTERNS: ["^demo-"]           # 이 정규식에 맞는 값은 예외
+#   => 켜면 정책 지문이 바뀌어 예전 결과가 재분류 대상이 된다. 이미지 · CAD · 동영상 · 음성은 아직 훑지 않는다
+#----------------------------------------------------------------------
+SECRET_DETECT:
+  ENABLED: true                           # 기본 켜짐. false 면 탐지 · 상향 · 가림을 안 하고 응답 · 정책 지문이 예전과 같음 (이 절이 없는 설정 파일은 꺼짐)
+  APPLY_GRADE: true                       # false 면 표시 · 검토 사유만 (등급 그대로)
+  MAX_SCAN_CHARS: 200000                  # 문서 하나에서 훑을 최대 글자 수 (넘으면 secrets_note=truncated)
+  MIN_ENTROPY: 2.5                        # 비밀번호 값의 최소 엔트로피 (bit/글자). 올리면 단순한 비밀번호를 놓치고 헛검출이 줄어듦
+  MIN_PASSWORD_CHARS: 6                   # 비밀번호 값의 최소 글자 수
+  TEXT_API: true                          # /classify/text · 에이전트 가드에도 적용
+
+#----------------------------------------------------------------------
+# [bong][2026-12-29] MD-042 구간별 등급 보기 · 부분공개 가림 사본 (src/server/section_view.py)
+#   => DOC_CHUNK.ENABLED 를 켜고 분류한 긴 문서만 쓸 수 있다. 사본은 초안이며 공개 여부는 사람이 정한다
+#----------------------------------------------------------------------
+SECTION_VIEW:
+  ENABLED: false                          # false 면 두 API 가 503, 화면에도 안 보임
+  REDACT_GRADES: [C, S]                   # 사본에서 가릴 등급 (C 는 꼭 있어야 함)
+  INCLUDE_WEAK: true                      # 확률이 문턱(DOC_CHUNK.RAISE_MIN_P)에 못 미친 C · S 구간도 가리고 '(검토)' 를 붙임
+  NEIGHBOR_MIN_P: 0.001                   # 가린 구간 바로 옆 구간의 민감할 확률(1 − P(O))이 이 값 이상이면 함께 가림. 0 = 옆 구간은 늘 가림(더 안전 · 더 많이 가림), 2 = 끔
+  PLACEHOLDER_ITEM: "[비공개 {item}호]"    # 호수를 추정했을 때
+  PLACEHOLDER_GRADE: "[비공개 {code}등급]" # 호수가 없을 때
+  OUTPUT_DIR: "data/section_copy"         # 사본을 쓸 폴더 (SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함)
+  ALLOW_REJUDGE: true                     # C 가 나와 멈춘 문서를 rejudge_all=true 로 끝까지 다시 판정하게 할지

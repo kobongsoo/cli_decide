@@ -254,12 +254,15 @@ class ServerFlowTest(unittest.TestCase):
 
         self.saved = (app_module._g_policy_registry, app_module._g_lora_label, app_module._g_classifier,
                       store_module._g_result_store, app_module._g_job_store, app_module._g_job_worker)
+        self.saved_secret_rules = app_module._g_secret_rules
         app_module._g_policy_registry = PolicyRegistry()
         app_module._g_policy_registry.register_file(name="cso_policy", path=os.path.join(ROOT_DIR, "config", "cso_policy.yaml"))
         app_module._register_triage_component(settings=self.settings)
         app_module._g_lora_label = "mc-lora@aaaaaaaaaaaa"
         app_module._g_classifier = FakeLlmClassifier()
         app_module._load_business_grades(settings=self.settings)
+        # [bong][2026-12-29] MD-044 가 기본 켜짐 : 서버 시작 때처럼 비밀값 규칙도 먼저 읽어 둠 (안 읽으면 reload 때 규칙이 새로 생긴 것으로 보임)
+        app_module._load_secret_rules(settings=self.settings, raw_rules=None)
         db_path = os.path.join(self.temp_dir, "results.db")
         store_module._g_result_store = ResultStore(db_path=db_path)
         app_module._g_job_store = JobStore(db_path=db_path)
@@ -275,6 +278,7 @@ class ServerFlowTest(unittest.TestCase):
         (app_module._g_policy_registry, app_module._g_lora_label, app_module._g_classifier,
          self.store_module._g_result_store, app_module._g_job_store, app_module._g_job_worker) = self.saved
         app_module._g_business_table = None
+        app_module._g_secret_rules = self.saved_secret_rules
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def classify(self, path:str, doc_id:str, **options):

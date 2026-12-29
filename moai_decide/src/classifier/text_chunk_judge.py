@@ -608,11 +608,13 @@ def judge_document(extraction_stats:dict, llm_classifier, chunk_settings:dict, m
 
     # [bong][2026-12-22] 결재란 표 · 빈 서식 구간을 뺌 (MAX_CHUNKS 로 자르기 전 → 상한을 내용 있는 구간에만 씀)
     form_count:int = 0
+    skipped_chunks:list = []   # [bong][2026-12-29] MD-042 : 판정하지 않은 구간의 자리 (글 없음)
     if chunk_settings["SKIP_FORM_CHUNKS"]:
         content_chunks:list = []
         for chunk in chunks:
             if is_form_only(text=chunk["text"]):
                 form_count += 1
+                skipped_chunks.append(_skipped_position(chunk=chunk, status="form_skipped"))
             else:
                 content_chunks.append(chunk)
         chunks = content_chunks
@@ -621,6 +623,8 @@ def judge_document(extraction_stats:dict, llm_classifier, chunk_settings:dict, m
     max_chunks = chunk_settings["MAX_CHUNKS"]
     truncated_chunks = max_chunks > 0 and chunk_total > max_chunks
     if truncated_chunks:
+        for chunk in chunks[max_chunks:]:   # [bong][2026-12-29] MD-042
+            skipped_chunks.append(_skipped_position(chunk=chunk, status="not_judged"))
         chunks = chunks[:max_chunks]
 
     # [bong][2026-12-22] 맨 앞에 기준 판정(끔과 똑같은 글 = 앞 max_doc_chars 자)을 더함
@@ -677,9 +681,19 @@ def judge_document(extraction_stats:dict, llm_classifier, chunk_settings:dict, m
     }
     judged["document"]["baseline_judged"] = True             # true 면 chunks[0] 은 구간이 아니라 기준 판정 (끔과 같은 글)
     judged["document"]["weak_chunk_count"] = weak_count      # S · C 로 나왔지만 등급에 쓰지 않은 구간 수
+    if chunk_settings.get("KEEP_POSITIONS"):   # [bong][2026-12-29] MD-042 : 구간 목록이 켜져 있을 때만 판정하지 않은 자리 · 문턱을 남김
+        for chunk in chunks[len(results):]:
+            skipped_chunks.append(_skipped_position(chunk=chunk, status="not_judged"))
+        judged["document"]["skipped_chunks"] = skipped_chunks
+        judged["document"]["raise_min_p"] = chunk_settings["RAISE_MIN_P"]
     judged["document"]["form_chunk_count"] = form_count      # 결재란 · 빈 서식이라 판정하지 않은 구간 수
     _add_truncated_note(judged=judged)
     return judged, 0
+
+
+# [bong][2026-12-29] MD-042 : 판정하지 않은 구간의 자리만 (글은 넣지 않음)
+def _skipped_position(chunk:dict, status:str) -> dict:
+    return {"start": chunk["start"], "end": chunk["end"], "page_from": chunk["page_from"], "page_to": chunk["page_to"], "status": status}
 
 
 #------------------------------------------------------------------
@@ -743,6 +757,7 @@ def store_document_info(response_dict:dict):
 def child_document_info(document:dict) -> dict:
     summary = without_excerpt(document)
     summary.pop("chunks", None)
+    summary.pop("skipped_chunks", None)   # [bong][2026-12-29] MD-042
     return summary
 
 

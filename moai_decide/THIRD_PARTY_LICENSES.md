@@ -157,6 +157,12 @@ DWG 내장 미리보기 해석(`src/cad/dwg_preview.py`)은 자체 작성 코드
 | DINOv2-B/14 `facebook/dinov2-base` | `FEWSHOT.MODEL: dinov2` · `MODEL_PATH` | Apache-2.0 (가중치 · 코드) | 기본. 커밋 해시 · LICENSE 사본은 반입 때 기입. 저장소의 비상업 부속물(XRay-DINO · Cell-DINO)은 반입 안 함 |
 | SigLIP2-B/16 영상부 `google/siglip2-base-patch16-224` | `FEWSHOT.MODEL: siglip2` | Apache-2.0 | A/B 비교 후보 (T015). 커밋 해시는 반입 때 기입 |
 
+### 참고만 한 공개 프로젝트 (코드 · 패키지를 넣지 않음)
+
+| 이름 | 쓴 곳 | 라이선스 | 비고 |
+|---|---|---|---|
+| detect-secrets (Yelp) | `src/classifier/secret_detector.py` (MD-044) | Apache-2.0 | 탐지 유형 구성만 참고. 정규식 · 검증은 직접 작성 |
+
 ## 7. 다시 조사하는 법
 
 ```bash

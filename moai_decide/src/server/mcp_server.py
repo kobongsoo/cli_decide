@@ -340,7 +340,7 @@ class GuardTools:
         guard_status = "-"
         if result["guard"]:
             guard_status = result["guard"]["status"]
-        self._log(f"classify_text len={len(text)} hash={text_sha256(normalize_text(text))[:12]} code={result['code'] or '-'} "
+        self._log(f"classify_text len={len(text)} hash={'-' if result.get('secrets') else text_sha256(normalize_text(text))[:12]} code={result['code'] or '-'} "
                   f"status={guard_status} elapsed_ms={int((time.time() - start_time) * 1000)}")
         return result
 
@@ -387,8 +387,14 @@ class GuardTools:
             result[key] = judged.get(key)
         for key in ["cached", "policy_version", "request_id"]:
             result[key] = response_body.get(key)
+        for key in ["final_grade", "secrets", "secrets_note"]:   # [bong][2026-12-29] MD-044 : 비밀값 유형 · 건수 (값 없음, 기능이 꺼져 있으면 칸 없음)
+            if judged.get(key) is not None:
+                result[key] = judged[key]
         result["guard"] = response_body.get("guard")   # 서버의 AGENT_GUARD 가 꺼져 있으면 None
         result["message"] = ""
+        if judged.get("secrets"):   # [bong][2026-12-29] MD-044
+            found_text = " · ".join(f"{item['label_ko']} {item['count']}건" for item in judged["secrets"])
+            result["message"] = f"비밀값이 들어 있습니다 ({found_text}). 최종 등급 {judged.get('final_grade')} 로 다루고, 보내기 전에 값을 지우세요."
         return result
 
     #------------------------------------------------------------------
@@ -457,7 +463,9 @@ class GuardTools:
         judged = self._redact(judged)   # [bong][2026-12-28] MD-038
         rationale = judged.get("rationale") or {}
         self._log(f"classify_file code={judged.get('code')} status=ok")
-        return {"code": judged.get("code"), "label": judged.get("label"), "confidence": judged.get("confidence"),
+        # [bong][2026-12-29] MD-044 : 비밀값을 찾았으면 유형 · 건수와 최종 등급도 (없으면 예전 모양 그대로)
+        secret_fields = {key: judged[key] for key in ["secrets", "final_grade"] if judged.get("secrets") and judged.get(key) is not None}
+        return {**secret_fields, "code": judged.get("code"), "label": judged.get("label"), "confidence": judged.get("confidence"),
                 "probs": judged.get("probs"), "primary_reason": rationale.get("primary_reason", ""),
                 "keywords": rationale.get("keywords") or [], "request_id": response_body.get("request_id")}
 

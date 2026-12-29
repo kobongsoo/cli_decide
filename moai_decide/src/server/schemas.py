@@ -174,6 +174,16 @@ class ProcessingInfo(BaseModel):
     audio:Optional[dict] = Field(default=None, description="음성 정보 {format, codec, sample_rate, duration_sec, transcribed_sec, truncated, language, speech_ratio, segment_count, repeat_dropped, chunk_count, deciding_chunk{start, end, range, code, confidence}, chunks[{start, end, code, probs}], no_speech, routed_from, stt_sec}")
     # [bong][2026-12-17] 동영상 결과만 — 판정 방식(vlm_direct | scene_text) · 대사 구간 (대사 글은 넣지 않음)
     video:Optional[dict] = Field(default=None, description="동영상 판정 정보 {judge_mode, scene_count, has_transcript, transcript_chars, chunk_count, deciding_chunk{start, end, range, code, confidence}, chunks[{start, end, code, label, probs, confidence}]}")
+    # [bong][2026-12-29] MD-041 : 문서에 적힌 등급 표시 (DOC_MARKING 이 꺼져 있거나 표시가 없으면 칸 자체가 없음)
+    text_markings:Optional[dict] = Field(default=None, description="{marking_grade, review_grade, found:[{word, grade, item_no, where, block_index, review, snippet}], negated:[…], scanned{blocks, chars, mode}}")
+
+    # 꺼져 있을 때 응답이 예전과 같도록 빈 칸은 뺀다
+    @model_serializer(mode="wrap")
+    def _drop_empty_markings(self, handler):
+        dumped = handler(self)
+        if dumped.get("text_markings") is None:
+            dumped.pop("text_markings", None)
+        return dumped
 
 
 #------------------------------------------------------------------
@@ -198,7 +208,7 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-21] MD-023 문서유형 판별 (DOC_TYPE.ENABLED 일 때만, 꺼지면 null — 등급 · 확률은 바꾸지 않음)
     doc_type:Optional[dict] = Field(default=None, description="{taxonomy, id, name, group_id, group, path_text, prob, second:[{id, name, prob}], status(ok|unassigned|skipped|error), source(vlm|cad_fixed), reliability(reference|production), grade_hint, hint_conflict, rationale, vlm_calls, elapsed_sec, error}")
     # [bong][2026-12-16] MD-005 업무 기본등급 상속 (final_grade = max(업무 기본등급, 내용 판정), code · probs 는 내용 판정 그대로)
-    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향) | fingerprint([bong][2026-12-22] MD-027 원본 지문 일치 상향) | cluster([bong][2026-12-22] MD-013 군집 전파 상향)")
+    grade_source:Optional[str] = Field(default=None, description="최종 등급의 출처 : content | business | business_inferred | manual | detector([bong][2026-12-18] MD-021 탐지기 기본 등급 상향) | fewshot([bong][2026-12-18] MD-022 이미지 유형 예시 기본 등급 상향) | fingerprint([bong][2026-12-22] MD-027 원본 지문 일치 상향) | cluster([bong][2026-12-22] MD-013 군집 전파 상향) | secret([bong][2026-12-29] MD-044 비밀값 상향)")
     business_default:Optional[str] = Field(default=None, description="찾은 업무 기본등급 'C'·'S'·'O' (없으면 null)")
     business_key:Optional[dict] = Field(default=None, description="어느 키로 찾았는지 {kind: code|dc_id|folder|inferred, value, matched, name, inherited?, prob?}")
     business_inferred_candidate:Optional[dict] = Field(default=None, description="확률이 문턱 아래라 상속하지 않은 AI 추정 업무 {dc_id, prob, grade}")
@@ -212,6 +222,11 @@ class ClassifyResult(BaseModel):
     # [bong][2026-12-24] MD-034 이미 공표한 원문과의 겹침 · O 제안 (겹침이 없거나 꺼져 있으면 칸 자체가 없음 — 등급 · 확률은 바꾸지 않음)
     # [bong][2026-12-28] MD-039 파일에 이미 붙은 라벨 (EXISTING_LABEL 이 꺼져 있으면 칸 자체가 없음, 켜져 있고 라벨이 없으면 [])
     existing_labels:Optional[list] = Field(default=None, description="[{source(msip|moai|moai_tag), grade(C|S|O|null), relation(higher|lower|same|unmapped|untrusted — 최종 등급과 견줌), msip: label_id · name · method · set_at / moai: policy_version · decided_at · signature(valid|invalid|unknown_key)}]. 등급은 바꾸지 않음")
+    # [bong][2026-12-29] MD-044 비밀값 탐지 (SECRET_DETECT 가 꺼져 있으면 칸이 없음, 켜져 있고 없으면 [])
+    secrets:Optional[list] = Field(default=None, description="[{type, label_ko, count(고유 값 수), grade, first_offset(글 위치), page}]. 값 자체는 어디에도 남기지 않음")
+    secrets_note:Optional[str] = Field(default=None, description="truncated(상한까지만 훑음) | error(탐지 오류, 분류 결과는 그대로)")
+    # [bong][2026-12-29] MD-043 저장소 망 등급 점검 (꺼져 있거나 허용 등급을 적지 않은 저장소면 칸이 없음)
+    zone_check:Optional[dict] = Field(default=None, description="{max_grade(허용 최고 등급), grade(점검 등급 — 검토 중이면 잠정 등급까지), violated, rule}. 등급은 바꾸지 않음")
     existing_labels_note:Optional[str] = Field(default=None, description="라벨을 읽지 못한 이유 (not_office|url_input|protected|too_large|bad_xml|read_error)")
     public_match:Optional[dict] = Field(default=None, description="겹친 공표 원문 {id, name, published_ref, published_on, containment(새 문서 글 중 공표 원문에 있는 비율), rest_chars(겹치지 않은 글자 수 어림 — 띄어쓰기 · 문장부호 뺌, 0 이어도 똑같다는 뜻은 아님), others:[그 밖에 겹친 id], suggested_grade('O' 또는 제안하지 않으면 null), note(제안하지 않은 까닭)}")
     # [bong][2026-12-24] MD-028 정책 프로파일의 등급 이름 (공공 기준이면 칸 자체가 없음)
@@ -239,7 +254,9 @@ class ClassifyResult(BaseModel):
             dumped.pop("public_match", None)
         if dumped.get("display") is None:   # [bong][2026-12-24] MD-028 : 공공 기준이면 칸을 뺌
             dumped.pop("display", None)
-        for key in ("existing_labels", "existing_labels_note"):   # [bong][2026-12-28] MD-039 : 꺼져 있으면 칸을 뺌 (FR-010)
+        for key in ("existing_labels", "existing_labels_note",    # [bong][2026-12-28] MD-039 : 꺼져 있으면 칸을 뺌 (FR-010)
+                    "secrets", "secrets_note",                    # [bong][2026-12-29] MD-044
+                    "zone_check"):                                # [bong][2026-12-29] MD-043
             if dumped.get(key) is None:
                 dumped.pop(key, None)
         return dumped
@@ -500,6 +517,44 @@ class LabelApplyResult(BaseModel):
 #######################################################################################################
 
 #------------------------------------------------------------------
+# [bong][2026-12-29] MD-042 구간별 등급 목록 · 부분공개 가림 사본 (본체는 src/server/section_view.py)
+#------------------------------------------------------------------
+class SectionsResponse(BaseModel):
+    """GET /results/{request_id}/sections — 구간 글은 어디에도 넣지 않음"""
+    request_id:str
+    coverage:str = Field(description="full | partial(끝까지 판정하지 않음)")
+    coverage_reason:Optional[str] = Field(default=None, description="stopped_early(C 가 나와 멈춤) | truncated(구간 · 쪽 상한)")
+    document_code:Optional[str] = Field(default=None, description="문서 전체의 내용 판정 등급")
+    final_grade:Optional[str] = Field(default=None, description="최종 등급 (사람이 정했거나 규칙으로 올린 등급 포함)")
+    is_manual_grade:bool = Field(default=False, description="최종 등급을 사람이 정했는지 (구간 등급은 판정 값 그대로)")
+    chunk_chars:Optional[int] = None
+    sections:List[dict] = Field(description="[{index, start, end, page_from, page_to, code, probs, status(judged|weak|form_skipped|not_judged), raised, item}]")
+    ranges:List[dict] = Field(description="이웃한 같은 등급 묶음 [{code(null=판정 안 함), start, end, page_from, page_to, section_count, chunk_indexes}]")
+    summary:dict = Field(description="{C, S, O, weak, form_skipped, not_judged} 구간 수")
+    baseline:Optional[dict] = Field(default=None, description="앞부분을 한 번에 본 판정 {code, start, end, probs, is_located(그만큼 민감한 구간을 찾았는지)}")
+    can_copy:bool = Field(description="사본을 만들 수 있는지 (원본이 남아 있고 해시가 있음)")
+    copy_blocked_reason:str = Field(default="", description="만들 수 없는 까닭")
+    warnings:List[str] = Field(default_factory=list)
+
+
+class RedactedCopyRequest(BaseModel):
+    """POST /results/{request_id}/redacted-copy"""
+    format:str = Field(default="txt", description="1단계는 txt 만")
+    rejudge_all:bool = Field(default=False, description="true 면 끝까지 판정하지 않은 문서를 전부 다시 판정한 뒤 만듦 (새 결과로 저장)")
+    estimate_items:bool = Field(default=False, description="true 면 가릴 구간마다 호수를 추정해 자리표시에 넣음 (ITEM_ESTIMATE 필요, 느림)")
+    actor:str = Field(default="", description="만든 사람 (비면 X-Reviewer 헤더)")
+
+
+class RedactedCopyResponse(BaseModel):
+    request_id:str = Field(description="사본의 바탕이 된 결과 (다시 판정했으면 새 결과)")
+    output_path:str
+    redacted_sections:int = Field(description="가린 구간 수")
+    placeholder_kind:str = Field(description="item(호수) | grade(등급)")
+    rejudged_request_id:Optional[str] = None
+    warnings:List[str] = Field(default_factory=list)
+
+
+#------------------------------------------------------------------
 # 요청 스키마: POST /results/{request_id}/review
 #   => reviewer 가 비었으면 요청 헤더 'X-Reviewer' 를 씀 (둘 다 없으면 400)
 #------------------------------------------------------------------
@@ -654,10 +709,19 @@ class TextClassifyResult(BaseModel):
     # [bong][2026-12-24] MD-028 정책 프로파일의 등급 이름 (공공 기준이면 칸 자체가 없음)
     display:Optional[dict] = Field(default=None, description="{profile, name, label(판정 등급 이름, 예: 대외비), labels{C, S, O}, notice}. 사람이 바꾼 등급은 final_grade 를 labels 로 읽음")
 
+    # [bong][2026-12-29] MD-044 비밀값 탐지 (SECRET_DETECT 가 꺼져 있으면 칸이 없음, 켜져 있고 없으면 [])
+    secrets:Optional[list] = Field(default=None, description="[{type, label_ko, count(고유 값 수), grade, first_offset(글 위치), page}]. 값 자체는 어디에도 남기지 않음")
+    secrets_note:Optional[str] = Field(default=None, description="truncated(상한까지만 훑음) | error(탐지 오류, 분류 결과는 그대로)")
+    final_grade:Optional[str] = Field(default=None, description="비밀값을 반영한 최종 등급 (SECRET_DETECT 가 켜져 있을 때만 있는 칸. code 는 내용 판정 그대로)")
+    grade_source:Optional[str] = Field(default=None, description="content | secret (SECRET_DETECT 가 켜져 있을 때만)")
+
     # [bong][2026-12-24] MD-028 : 공공 기준이면 display 칸을 뺌 (지금 응답과 같게)
     @model_serializer(mode="wrap")
     def _drop_empty_display(self, handler):
         dumped = handler(self)
+        for key in ("secrets", "secrets_note", "final_grade", "grade_source"):   # [bong][2026-12-29] MD-044 : 꺼져 있으면 칸을 뺌
+            if dumped.get(key) is None:
+                dumped.pop(key, None)
         if dumped.get("display") is None:
             dumped.pop("display", None)
         return dumped
@@ -689,6 +753,7 @@ class AgentGuardEvent(BaseModel):
     code:Optional[str] = Field(default=None, description="C / S / O (판정 못 했으면 null)")
     confidence:Optional[float] = None
     would_block:bool
+    secrets:Optional[list] = Field(default=None, description="[bong][2026-12-29] MD-044 찾은 비밀값 유형 · 건수 [{type, count}] (값 없음, 없으면 null)")
     decision:str
     status:str
     error_code:Optional[str] = Field(default=None, description="판정 못 한 이유 BUSY · MODEL_TIMEOUT 등")
@@ -802,6 +867,26 @@ class N2sfReportResponse(BaseModel):
     lowering:list = Field(default_factory=list, description="하향 · 변경 이력 (최근 순) [{doc_key, key_weak, input_path, from_grade, to_grade, cause, "
                                                             "cause_label, reason, actor, created_at, request_id, changed_components, changed_models, sources, masked}]")
     lowering_truncated:bool = Field(default=False, description="이력이 REPORT_N2SF.MAX_HISTORY 를 넘어 잘렸는지")
+    # [bong][2026-12-29] MD-043 : 망 등급 위반 절 (ZONE_CHECK 가 꺼져 있거나 이 시스템에 허용 등급이 없으면 칸이 없음)
+    zone_violations:Optional[dict] = Field(default=None, description="{count, by_grade, systems, files(최대 20건)}")
+
+    @model_serializer(mode="wrap")
+    def _drop_empty_zone(self, handler):
+        dumped = handler(self)
+        if dumped.get("zone_violations") is None:
+            dumped.pop("zone_violations", None)
+        return dumped
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : GET /reports/zone-violations 응답
+#------------------------------------------------------------------
+class ZoneViolationReportResponse(BaseModel):
+    """저장소 망 등급 상한 위반 목록 (저장된 최신 결과를 지금 설정으로 점검)"""
+    enabled:bool = Field(description="ZONE_CHECK.ENABLED")
+    systems:list = Field(description="점검한 저장소 [{system_id, repository, max_grade, count, by_grade, failed_unchecked(판정 실패라 점검 못 한 수)}]")
+    files:list = Field(description="위반 문서 [{request_id, doc_id, path, system_id, repository, max_grade, grade, review_status, judged_at, checked_by(save|report)}]")
+    total:int = Field(description="위반 문서 전체 수")
 
 
 #######################################################################################################

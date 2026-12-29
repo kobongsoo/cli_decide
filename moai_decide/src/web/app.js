@@ -41,6 +41,10 @@ const REASONS = {
   doc_chunks_truncated: "문서가 길어 끝까지 읽지 못함",
   cluster_propagated: "비슷한 문서의 등급을 따름",
   label_mismatch: "파일에 이미 붙은 라벨과 판정이 다름",   // [bong][2026-12-28] MD-039
+  marking_mismatch_over: "문서에 적힌 등급 표시가 판정보다 높음",
+  marking_mismatch_under: "문서에 적힌 등급 표시가 판정보다 낮음",
+  zone_violation: "이 저장소에 둘 수 있는 등급보다 높음",
+  secret_detected: "비밀번호 · 접근 키 같은 비밀값이 들어 있음",
   public_match: "이미 공개된 자료와 겹침 (공개로 바꿀지 확인)",
 };
 
@@ -161,6 +165,21 @@ function extraNotes(row) {
     if (label.relation === "lower") notes.push(`기존 라벨 ${name}(${label.grade})보다 판정(${currentGrade(row)})이 높습니다.`);
     if (label.relation === "untrusted") notes.push(`${name}은 서명을 확인하지 못해 비교하지 않았습니다.`);
   }
+  // [bong][2026-12-29] MD-041 : 문서에 적힌 등급 표시. 같은 문구는 한 번만, 앞뒤 글(snippet)은 보이지 않음
+  const markings = processing.text_markings;
+  if (markings && (markings.found || []).length) {
+    const words = markings.found.map(item => {
+      const itemText = item.item_no && !item.word.includes("호") ? `(${item.item_no}호)` : "";
+      const gradeText = item.grade ? ` → ${gradeName(item.grade)}` : "";
+      return `'${item.word}${itemText}'${gradeText}`;
+    });
+    notes.push(`문서에 적힌 표시: ${[...new Set(words)].join(", ")}`);
+  }
+  // [bong][2026-12-29] MD-044 : 찾은 비밀값의 종류와 건수. 값은 서버가 보내지 않음
+  const secrets = processing.secrets || [];
+  if (secrets.length) notes.push(`찾은 비밀값: ${secrets.map(item => `${item.label_ko} ${item.count}건`).join(", ")} (값은 보이지 않습니다. 원본에서 지우거나 바꾸세요)`);
+  if (processing.secrets_note === "truncated") notes.push("글이 길어 비밀값은 앞부분에서만 찾았습니다.");
+  if (processing.secrets_note === "error") notes.push("비밀값을 찾는 중에 오류가 나서 확인하지 못했습니다.");
   const container = row.container;
   if (container) {
     const judged = (container.classified_count || 0) + (container.dedup_count || 0);
@@ -225,6 +244,70 @@ function drawResult(box, row) {
     prob.append(make("span", gradeName(code)), bar, make("span", percent(value)));
     box.append(prob);
   }
+}
+
+
+//------------------------------------------------------------------
+// [bong][2026-12-29] MD-042 : 긴 문서의 구간 등급 띠 · 요약 · 부분공개 사본 단추 (서버에서 꺼져 있거나 구간 결과가 없으면 아무것도 안 보임)
+// => 색만으로 구분하지 않게 요약 글과 칸마다 설명(title)을 함께 둔다
+//------------------------------------------------------------------
+async function drawSections(box, row) {
+  if (!config.section_view || row.source_type !== "document") return;
+  const place = make("section");
+  box.append(place);
+  let view;
+  try {
+    view = await call(`/results/${row.request_id}/sections`);
+  } catch {
+    return;                                        // 짧은 문서 등 구간 결과가 없음
+  }
+  const counts = view.summary;
+  const parts = ["C", "S", "O"].map(code => `${gradeName(code)} ${counts[code]}구간`);
+  if (counts.weak) parts.push(`확신 낮음 ${counts.weak}`);
+  if (counts.form_skipped) parts.push(`서식 제외 ${counts.form_skipped}`);
+  parts.push(`판정 안 함 ${counts.not_judged}`);
+  place.append(make("h3", "문서 안 구간별 등급"), make("p", parts.join(" · "), "mute"));
+
+  const band = make("div", "", "band");
+  for (const section of view.sections) {
+    const cell = make("i", "", section.code || section.status);
+    if (section.status === "weak") cell.classList.add("weak");
+    cell.style.flexGrow = section.end ? section.end - section.start : 100;
+    const page = section.page_from ? `${section.page_from}쪽 ` : "";
+    const state = {weak: " (확신 낮음)", form_skipped: "서식 제외", not_judged: "판정 안 함"}[section.status] || "";
+    cell.title = page + (section.code ? gradeName(section.code) : "") + state;
+    band.append(cell);
+  }
+  band.setAttribute("role", "img");
+  band.setAttribute("aria-label", "문서 앞에서 뒤로 구간별 등급: " + parts.join(", "));
+  place.append(band);
+  for (const range of view.ranges.filter(item => item.code === "C" || item.code === "S").slice(0, 20)) {
+    const pages = range.page_from ? `${range.page_from}${range.page_to !== range.page_from ? "~" + range.page_to : ""}쪽` : `글자 ${range.start}~${range.end}`;
+    place.append(make("div", `${pages} · ${gradeName(range.code)}`));
+  }
+  for (const warning of view.warnings) place.append(make("p", warning, "mute"));
+
+  const isPartial = view.coverage === "partial";
+  const button = make("button", isPartial ? "끝까지 판정하고 부분공개 사본 만들기" : "부분공개 사본 만들기");
+  const message = make("p", view.can_copy ? "" : view.copy_blocked_reason, "mute");
+  message.setAttribute("role", "status");
+  button.type = "button";
+  button.disabled = !view.can_copy;
+  button.addEventListener("click", async () => {
+    const actor = reviewerName(message);
+    if (!actor) return;
+    button.disabled = true;
+    message.textContent = isPartial ? "끝까지 다시 판정하는 중입니다. 긴 문서는 몇 분 걸립니다." : "만드는 중입니다.";
+    try {
+      const made = await postJson(`/results/${row.request_id}/redacted-copy`, {format: "txt", rejudge_all: isPartial, actor});
+      const name = made.output_path.split(/[\\/]/).pop();
+      message.textContent = [`${name} 을 만들었습니다 (가린 구간 ${made.redacted_sections}개). 초안이니 내보내기 전에 꼭 확인하세요.`, ...made.warnings].join(" ");
+    } catch (error) {
+      message.textContent = error.message;
+    }
+    button.disabled = false;
+  });
+  place.append(button, message);
 }
 
 
@@ -295,6 +378,7 @@ async function runJudge(name, send) {
     if (job.state === "error") return judgeFailed(`${job.name}: ${job.message}`);
     lastRow = job.row;
     drawResult($("result-body"), lastRow);
+    drawSections($("result-body"), lastRow);   // [bong][2026-12-29] MD-042
     $("go-review").hidden = lastRow.review_status !== STATUS_NEED;
     $("url").value = "";
     showJudge("result");
@@ -382,6 +466,7 @@ function closeDetail() {
 function drawDetail() {
   const box = $("detail");
   drawResult(box, picked);
+  drawSections(box.appendChild(make("div")), picked);   // [bong][2026-12-29] MD-042
   box.append(...(picked.review_status === STATUS_WAIT ? approveForm(picked) : reviewForm(picked)));
   box.hidden = false;
 }

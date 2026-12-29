@@ -28,6 +28,9 @@
 #   POST /results/{request_id}/review   — 담당자 확정 · 등급 변경 (하향은 사유 필수, 승인 대기)
 #   POST /results/{request_id}/approve  — 하향 변경 승인 · 반려 (요청자 본인은 불가)
 #   GET  /results/{request_id}/history  — 검토 이력
+#   [bong][2026-12-29] MD-042 구간별 등급 · 부분공개 사본 (SECTION_VIEW.ENABLED, 꺼져 있으면 503 — 본체 src/server/section_view.py)
+#   GET  /results/{request_id}/sections      — 구간마다 쪽 · 글자 위치 · 등급 (글 없음)
+#   POST /results/{request_id}/redacted-copy — C · S 구간을 자리표시로 바꾼 txt 사본 (원본은 안 바꿈)
 #   GET  /triage/stats                  — 사유별 대기 수 · 표본 점검 오분류율
 #   [bong][2026-12-16] MD-004 택소노미 (요청 options.taxonomy 가 있으면 result.taxonomy_result 에 dc_id 판정)
 #   GET  /taxonomies                    — 읽어 둔 분류체계 목록 · 로드 오류
@@ -89,6 +92,7 @@
 #     => 길이가 AUDIO.SYNC_MAX_SEC 보다 길고 ASYNC 가 켜져 있으면 202 + /classify/async 안내
 #----------------------------------------------------------------------
 
+import contextvars   # [bong][2026-12-29] MD-042 이 요청에서만 구간 판정 설정을 바꿀 때
 import copy     # [bong][2026-12-24] MD-028 점검용 판정기 사본
 import base64   # [bong][2026-12-18] MD-022 사진 base64 → 바이트 (예시 유형 비교)
 import re    # [bong][2026-12-16] MD-002 본문 해시 형식 검사
@@ -152,6 +156,7 @@ from src.loader.image_loader import load_image, to_data_uri
 from src.extractor.doc_parser import parse_document
 from src.extractor.doc_parser import close_all_parsers  # [bong][2026-12-09] 서버 종료 때 파서 정리
 from src.extractor.text_extractor import extract_text, has_sufficient_text
+from src.extractor.doc_markings import extract_doc_markings, read_docx_margins, load_doc_marking_config, load_doc_marking_settings   # [bong][2026-12-29] MD-041
 # [bong][2026-12-08] Phase 3: 동영상 추출·분류 모듈 추가
 from src.extractor.video_extractor import extract_video
 # [bong][2026-12-17] MD-017 음성 단독 판정 : 형식 판별 · 워커(스트림 확인 · 받아쓰기) · 구간 판정
@@ -259,6 +264,15 @@ from src.classifier.llm_classifier import KEYWORD_LIST   # [bong][2026-12-28] MD
 # [bong][2026-12-23] MD-029 에이전트 등급 가드 (observe : 막지 않고 기록만)
 from src.server.schemas import GuardDecision, AgentGuardEvent, AgentGuardEventsResponse, AgentGuardStatsResponse
 from src.server.security import validate_agent_context, safe_client_ref
+from src.classifier.secret_detector import (merge_secret_settings, build_secret_rules, find_secrets, summarize, merge_summaries,   # [bong][2026-12-29] MD-044
+                                            highest_grade, describe, mask_values, fingerprint_values, SOURCE_SECRET, NOTE_TRUNCATED, NOTE_ERROR)
+from src.server import section_view   # [bong][2026-12-29] MD-042
+from src.server.schemas import SectionsResponse, RedactedCopyRequest, RedactedCopyResponse   # [bong][2026-12-29] MD-042
+from src.server.security import validate_zone_settings   # [bong][2026-12-29] MD-043 망 등급 상한
+from src.server.triage import apply_zone_review          # [bong][2026-12-29] MD-043
+from src.server.schemas import ZoneViolationReportResponse
+from src.server.zone_check import (merge_zone_settings, build_zone_rules, check_row, collect_violations, build_report_section,
+                                   build_alert_payload, alert_key_of, dispatch_alert)
 from src.server.security import validate_redact_settings   # [bong][2026-12-28] MD-038
 from src.server.agent_guard import (AgentGuardStore, merge_agent_guard_settings, decide_guard, status_for_error,
                                     parse_period_time)
@@ -395,6 +409,11 @@ _g_llm_backend:str = "mlx"
 _g_llm_profile = None
 # [bong][2026-12-15] 세부 호수 추정기 (settings ITEM_ESTIMATE.ENABLED 일 때만 만듦)
 _g_item_estimator:Optional[ItemEstimator] = None
+# [bong][2026-12-29] MD-042 : 이 요청에서만 바꿔 쓸 DOC_CHUNK 값 (전 구간 다시 판정 때 조기 종료 · 상한을 끔)
+_g_chunk_overrides:contextvars.ContextVar = contextvars.ContextVar("chunk_overrides", default=None)
+
+_g_secret_rules:Optional[dict] = None   # [bong][2026-12-29] MD-044 비밀값 탐지 규칙 (SECRET_DETECT 가 꺼져 있으면 None)
+
 # [bong][2026-12-17] MD-016 기관 비공개 세부기준 (서버 시작 · POST /policy/reload 때 _load_agency_criteria 가 채움)
 _g_agency_criteria = None            # 지금 쓰는 기관(AGENCY_CRITERIA.DEFAULT)의 AgencyCriteria, 꺼짐 · 실패면 None
 _g_agency_loaded:dict = {}           # 적재된 기관 전부 {키: AgencyCriteria}
@@ -694,6 +713,19 @@ def startup_event():
         print(f"*에이전트 가드: {guard_settings['MODE']}(기록만) · 기준 등급 {guard_settings['BLOCK_GRADES']} · "
               f"판정 못 할 때 {guard_settings['FAIL_MODE']} · 보관 {guard_settings['KEEP_DAYS']}일")
 
+    # [bong][2026-12-29] MD-042 : 구간 목록 · 사본 설정 검사 (켜져 있는데 틀리면 시작하지 않음)
+    section_view.merge_section_settings(settings)
+
+    # [bong][2026-12-29] MD-044 : 비밀값 탐지 규칙 (틀리면 예외로 시작하지 않음)
+    _load_secret_rules(settings=settings, raw_rules=getattr(_g_policy, "secret_rules", None))
+
+    # [bong][2026-12-29] MD-043 : 망 등급 설정 검사 (허용 등급이 틀리면 예외로 시작하지 않음, 경보 주소만 틀리면 경보만 끔)
+    zone_warning = validate_zone_settings(settings)
+    if zone_warning:
+        print(f"[warn]startup=>{zone_warning}")
+    if merge_zone_settings(settings)["ENABLED"]:
+        print(f"*망 등급 점검: 허용 등급 {len(build_zone_rules(settings))}곳 · 경보 {'보냄' if merge_zone_settings(settings)['ALERT_URL'] and not zone_warning else '안 보냄'}")
+
     # [bong][2026-12-28] MD-038 : 근거 가림 설정 검사 (틀려도 서버는 켜고, 가장 강하게 가리는 값으로)
     redact_ok, _redact_code, redact_message = validate_redact_settings(settings)
     if not redact_ok:
@@ -860,6 +892,9 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-22] MD-027 : 원본 지문 일치 → 원본 등급으로 상향 (상향만, 다른 상향들 뒤 · 트리아지 앞, code · probs 불변)
     _g_fingerprint.apply_grade(response=response)
 
+    # [bong][2026-12-29] MD-044 : 비밀값이 있으면 상향 (공표 원문 O 제안보다 먼저 — 비밀값이 든 문서를 O 로 제안하지 않게)
+    _apply_secret_grade(response=response)
+
     # [bong][2026-12-24] MD-034 : 공표 원문과 겹친 S 문서에 '제안 등급 O' (등급 · 확률은 그대로, 모든 상향 뒤 · 트리아지 앞)
     _g_fingerprint.apply_public(response=response)
 
@@ -894,6 +929,7 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     if is_success:
         review, override_source = _triage_for_save(response=response, request_id=request_id,
                                                    doc_id=doc_id, content_sha256=saved_content_sha256)
+        review = _apply_zone_check(response=response, response_dict=response_dict, review=review)   # [bong][2026-12-29] MD-043
         if review is not None:
             _apply_review_to_response(response=response, response_dict=response_dict, review=review)
         # [bong][2026-12-16] MD-005 : 사람 확정 등급을 이어받았으면 출처는 사람 (업무 상속보다 우선, plan 결정 6)
@@ -920,7 +956,7 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-24] MD-034 : 공표 원문 제안도 processing 에 넣어 저장 (겹침이 없으면 아무것도 안 함)
     _g_fingerprint.store_public_info(response_dict=response_dict)
     # [bong][2026-12-28] MD-039 : 기존 라벨도 processing 에 넣어 저장 (꺼져 있으면 칸이 없어 아무것도 안 함)
-    label_info = {key: result_dict[key] for key in ("existing_labels", "existing_labels_note") if key in result_dict}
+    label_info = {key: result_dict[key] for key in ("existing_labels", "existing_labels_note", "zone_check", "secrets", "secrets_note") if key in result_dict}   # [bong][2026-12-29] MD-043 zone_check
     if label_info:
         result_dict["processing"] = {**(result_dict.get("processing") or {}), **label_info}
 
@@ -939,6 +975,9 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
             from_status=None, to_status=review["review_status"],
             reason=f"같은 문서의 사람 확정 등급 유지 (request_id={override_source['request_id']})",
         )
+
+    # [bong][2026-12-29] MD-043 : 망 등급 위반이면 경보 (뒤에서 보냄, 실패해도 응답 · 저장은 그대로)
+    _send_zone_alert(response=response, doc_id=doc_id, content_sha256=saved_content_sha256)
 
     return response
 
@@ -1165,6 +1204,29 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-29] MD-041 : 문서에 적힌 등급 표시('대외비' · '비공개(5호)')를 찾는다. 등급 · 확률은 바꾸지 않음
+#   => 정책 프로파일(영업비밀 등)은 등급 뜻이 달라('대외비' = S) 그 정책 파일에 사전이 있을 때만 찾음
+# -in : doc:dict = 파싱 결과 또는 {'format':'direct_text','raw_text':…}, settings:dict
+# -option : path:str = 원본 파일 경로 (docx 머리말 · 꼬리말을 직접 읽음)
+# -out: text_markings:dict|None (꺼짐 · 표시 없음 · 오류면 None — 분류는 그대로 진행)
+#------------------------------------------------------------------
+def _find_text_markings(doc:dict, settings:dict, path:str = "") -> Optional[dict]:
+    if not (settings.get("DOC_MARKING") or {}).get("ENABLED"):
+        return None
+    try:
+        policy = getattr(_g_classifier, "policy", None) or _g_policy
+        is_profile_without_words = active_profile(policy) is not None and policy.doc_marking_keywords is None
+        if is_profile_without_words:
+            return None
+        doc = {**doc, "margins": read_docx_margins(path)}
+        return extract_doc_markings(doc=doc, marking_settings=load_doc_marking_settings(settings),
+                                    config=load_doc_marking_config(policy=policy))
+    except Exception as e:
+        print(f"[warn]_find_text_markings=>{type(e).__name__}")
+        return None
+
+
+#------------------------------------------------------------------
 # 문서에서 분류할 글을 뽑는다. (로딩 → 텍스트 파일이면 바로 사용, 아니면 파싱)
 # [bong][2026-12-09] 예전 classify() 의 문서 처리 부분을 떼어 내고 아래를 고침
 #   - URL 로 받은 임시 파일을 다 쓰면 지움 (M9)
@@ -1236,6 +1298,8 @@ def _extract_document_text(request:ClassifyRequest, settings:dict, keep_full:boo
             if keep_full:   # [bong][2026-12-22] 텍스트 파일은 쪽 · 블록이 없으므로 한 덩어리
                 stats["full_text"] = whole_text
                 stats["spans"] = [{"start": 0, "end": len(whole_text), "page": None, "type": "text"}]
+            stats["secret_scan"] = _scan_secrets(text=whole_text)   # [bong][2026-12-29] MD-044 (판정은 앞부분만 봐도 전체를 훑음)
+            stats["text_markings"] = _find_text_markings(doc={"format": "direct_text", "raw_text": whole_text}, settings=settings)   # [bong][2026-12-29] MD-041
 
         #==============================================================
         # 2-B) 이진 파일 (pdf, docx 등) → Struct-DocParse-OCR-rust 로 파싱
@@ -1257,6 +1321,10 @@ def _extract_document_text(request:ClassifyRequest, settings:dict, keep_full:boo
                 whole_text, whole_stats = extract_text(doc, max_chars=0, max_pages=full_max_pages, keep_spans=True)
                 stats["full_text"] = whole_text
                 stats["spans"] = whole_stats["spans"]
+            if _g_secret_rules is not None:   # [bong][2026-12-29] MD-044 : 쪽 · 글자 제한 없이 전체 글을 훑음 (키는 뒤쪽 붙임에 있기 쉬움)
+                secret_text, secret_stats = extract_text(doc, max_chars=0, max_pages=0, keep_spans=True)
+                stats["secret_scan"] = _scan_secrets(text=secret_text, spans=secret_stats["spans"])
+            stats["text_markings"] = _find_text_markings(doc=doc, settings=settings, path=local_path)   # [bong][2026-12-29] MD-041 (판정 글에서 빠지는 머리말 · 꼬리말도 봄)
 
     finally:
         # 3) URL 로 받은 임시 파일은 다 썼으므로 지움 (디스크가 계속 차는 문제, M9)
@@ -1324,6 +1392,8 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
     # [bong][2026-12-22] MD-027 : 사용 중인 원본 지문이 있을 때도 전체 글을 받음 (판정에 쓰는 doc_text 는 그대로 앞부분)
     # => 둘 다 켜져 있으면 쪽 제한 없이 한 번만 뽑고, 각 기능이 자기 쪽 상한으로 잘라 쓴다.
     chunk_settings = text_chunk_judge.load_doc_chunk_settings(settings=settings)
+    chunk_settings["KEEP_POSITIONS"] = section_view.merge_section_settings(settings)["ENABLED"]   # [bong][2026-12-29] MD-042
+    chunk_settings.update(_g_chunk_overrides.get() or {})                                          # [bong][2026-12-29] MD-042
     is_fingerprint_on = _g_fingerprint.is_active()
     full_max_pages:int = 0 if chunk_settings["ENABLED"] else _g_fingerprint.max_pages()
     if _g_fingerprint.is_public_active():   # [bong][2026-12-24] MD-034 : 쪽 상한에 잘렸는지 알려고 전체를 받아 아래에서 자름
@@ -1418,6 +1488,7 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         frames_analyzed=0,
         audio_transcribed=False,
         embedding_matched_docs=0,
+        text_markings=extraction_stats.get("text_markings"),   # [bong][2026-12-29] MD-041
     )
 
     # [bong][2026-12-22] MD-013 : 판정에 쓴 글의 임베딩 저장 (CLUSTER.EMBED_ENABLED 일 때만, 실패해도 분류는 그대로)
@@ -1428,7 +1499,8 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
                                                           is_cut=is_fingerprint_text_cut)
 
     # 최종 응답
-    return ClassifyResponse(
+    # [bong][2026-12-29] MD-044 : 근거 · 발췌에 섞인 비밀값을 가리고 유형 · 건수만 붙임 (꺼져 있으면 그대로)
+    return _attach_secrets(scan=extraction_stats.get("secret_scan"), response=ClassifyResponse(
         request_id=request_id,
         source_type=request.source_type,
         input_path=request.path,
@@ -1449,7 +1521,110 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         ),
         error=None,
         elapsed_ms=int((time.time() - start_time) * 1000),   # [bong][2026-12-16] 택소노미 판정 시간까지 포함
-    )
+    ))
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-044 인증정보 · 암호키 노출 탐지 (규칙은 src/classifier/secret_detector.py)
+#   => 흐름 : 전체 글 훑기(_scan_secrets) → 근거 가림 · 요약(_attach_secrets) → 최종 등급 상향(_apply_secret_grade) → 트리아지 secret_detected
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 규칙을 읽어 준비하고 정책 지문에 넣는다. (꺼져 있으면 규칙 None, 지문 그대로)
+# -in : raw_rules = cso_policy.yaml 의 SECRET_RULES (없으면 내장 기본값)
+# -out: 없음 (틀리면 ValueError → 서버가 시작하지 않음 · 다시 읽기는 이전 규칙 유지)
+#------------------------------------------------------------------
+def _load_secret_rules(settings:dict, raw_rules):
+    global _g_secret_rules
+    detect_settings = merge_secret_settings(settings)
+    if not detect_settings["ENABLED"]:
+        _g_secret_rules = None
+        _g_policy_registry.unregister("secret_rules")
+        return
+    rules = build_secret_rules(raw_rules=raw_rules, detect_settings=detect_settings)
+    _g_secret_rules = rules
+    _g_policy_registry.register_settings(name="secret_rules", values=fingerprint_values(rules, detect_settings),
+                                         section="cso_policy.yaml SECRET_RULES · settings.yaml SECRET_DETECT")
+    print(f"*비밀값 탐지: {len(rules)}가지 유형 · 등급 반영 {'켬' if detect_settings['APPLY_GRADE'] else '끔(표시만)'}")
+
+
+#------------------------------------------------------------------
+# 정책 파일에서 SECRET_RULES 만 다시 읽는다. (POST /policy/reload)
+# -out: error:str = '' | 틀린 이유 (이때 이전 규칙을 그대로 씀)
+#------------------------------------------------------------------
+def _reload_secret_rules(settings:dict) -> str:
+    try:
+        if not merge_secret_settings(settings)["ENABLED"]:
+            return ""
+        policy_path, _profile = select_policy_path(settings.get("POLICY") or {})
+        if not os.path.isabs(policy_path):
+            policy_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..", policy_path))
+        policy, error = load_policy(policy_path)
+        if error != 0:
+            return f"정책 파일을 읽지 못했습니다 (code={error})"
+        _load_secret_rules(settings=settings, raw_rules=policy.secret_rules)
+        return ""
+    except ValueError as e:
+        return str(e)
+
+
+#------------------------------------------------------------------
+# 글에서 비밀값을 찾는다. (값이 든 findings 는 이 요청 안에서만 쓰고 저장하지 않음)
+# -out: scan:dict|None = {'findings': […], 'summary': […], 'note': None|'truncated'|'error'} (꺼져 있으면 None)
+#------------------------------------------------------------------
+def _scan_secrets(text:str, spans:Optional[list] = None) -> Optional[dict]:
+    if _g_secret_rules is None:
+        return None
+    try:
+        detect_settings = merge_secret_settings(_load_settings())
+        findings, is_cut = find_secrets(text=text, rules=_g_secret_rules, max_chars=int(detect_settings["MAX_SCAN_CHARS"]))
+        return {"findings": findings, "summary": summarize(findings=findings, rules=_g_secret_rules, spans=spans),
+                "note": NOTE_TRUNCATED if is_cut else None}
+    except Exception as e:
+        print(f"[error]_scan_secrets=>{type(e).__name__}")   # 예외 문구에 글이 섞일 수 있어 종류만
+        return {"findings": [], "summary": [], "note": NOTE_ERROR}
+
+
+#------------------------------------------------------------------
+# 응답의 근거 · 발췌에서 비밀값을 가리고 요약을 붙인다. (EVIDENCE_REDACT 와 상관없이 늘 가림, FR-006)
+#------------------------------------------------------------------
+def _attach_secrets(response:ClassifyResponse, scan:Optional[dict]) -> ClassifyResponse:
+    if scan is None or response.result is None:
+        return response
+    result = response.result
+    result.secrets, result.secrets_note = scan["summary"], scan["note"]
+    findings = scan["findings"]
+    if findings:
+        result.rationale = Rationale(**mask_values(result.rationale.model_dump(), findings))
+        for name in ("taxonomy_result", "doc_type", "document"):
+            setattr(result, name, mask_values(getattr(result, name), findings))
+        result.processing.text_markings = mask_values(result.processing.text_markings, findings)
+    return response
+
+
+#------------------------------------------------------------------
+# 비밀값이 있으면 최종 등급을 그 등급까지 올린다. (올리기만 함, 내용 판정 code · 확률은 그대로)
+# -out: raised:bool = 올렸으면 True
+#------------------------------------------------------------------
+def _apply_secret_grade(response:Optional[ClassifyResponse]) -> bool:
+    if response is None or response.result is None or not response.result.secrets:
+        return False
+    result = response.result
+    try:
+        secret_grade = highest_grade(result.secrets)
+        current_grade = result.final_grade or result.code
+        is_raised = merge_secret_settings(_load_settings())["APPLY_GRADE"] and GRADE_RANK[secret_grade] > GRADE_RANK[current_grade]
+        note = describe(result.secrets)
+        if is_raised:
+            result.final_grade = secret_grade
+            result.grade_source = SOURCE_SECRET
+            note += f" — 비밀값 때문에 {current_grade}→{secret_grade} 로 상향"
+        result.rationale.detail = f"{result.rationale.detail} | {note}".lstrip(" |")
+        return is_raised
+    except Exception as e:
+        print(f"[error]_apply_secret_grade=>{type(e).__name__}")
+        result.secrets_note = NOTE_ERROR
+        return False
 
 
 # [bong][2026-12-24] MD-028 : 판정에 쓴 정책의 등급 이름 (공공 기준 · 정책 없는 시험용 판정기면 None)
@@ -3660,6 +3835,52 @@ def _attach_existing_labels(request:ClassifyRequest, response:ClassifyResponse):
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : 저장소에 둘 수 있는 등급인지 점검하고 결과에 zone_check 를 붙인다. (등급 · 확률은 그대로)
+# -in : review:dict|None = 트리아지 결과 (TRIAGE 가 꺼져 있으면 None → 표시만)
+# -out: review:dict|None = 위반이면 검토 사유를 합친 값
+#------------------------------------------------------------------
+def _apply_zone_check(response:ClassifyResponse, response_dict:dict, review:Optional[dict]) -> Optional[dict]:
+    try:
+        settings = _load_settings()
+        if not merge_zone_settings(settings)["ENABLED"]:
+            return review
+        row = {"code": response.result.code, "final_grade": response.result.final_grade, **(review or {})}
+        zone = check_row(row=row, system_id=response.system_id, repository=response.repository, rules=build_zone_rules(settings))
+        if zone is None:
+            return review
+        response.result.zone_check = zone
+        response_dict["result"]["zone_check"] = zone
+        if review is None:
+            return None
+        return apply_zone_review(review=review, zone=zone, triage_settings=merge_triage_settings(settings.get("TRIAGE")))
+    except Exception as e:
+        print(f"[error]_apply_zone_check=>{type(e).__name__}: {e}")   # 점검이 실패해도 분류 결과는 저장
+        return review
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : 저장이 끝난 위반 결과의 경보를 뒤에서 보낸다. (같은 위반은 한 번만)
+# -out: thread|None = 보내는 중인 스레드 (시험에서 기다리려고)
+#------------------------------------------------------------------
+def _send_zone_alert(response:ClassifyResponse, doc_id:Optional[str], content_sha256:Optional[str]):
+    zone = response.result.zone_check if response.result is not None else None
+    if zone is None or not zone["violated"]:
+        return None
+    try:
+        settings = _load_settings()
+        payload = build_alert_payload(request_id=response.request_id, doc_id=doc_id, path=response.input_path,
+                                      system_id=response.system_id, repository=response.repository, zone=zone,
+                                      review_status=response.result.review_status, policy_version=_g_policy_registry.version or None,
+                                      mask_path=bool(merge_zone_settings(settings)["MASK_PATH"]))
+        alert_key = alert_key_of(doc_key=doc_id or response.input_path, content_sha256=content_sha256,
+                                 system_id=response.system_id, repository=response.repository, zone=zone)
+        return dispatch_alert(store=get_result_store(), settings=settings, payload=payload, alert_key=alert_key)
+    except Exception as e:
+        print(f"[error]_send_zone_alert=>{type(e).__name__}: {e}")
+        return None
+
+
+#------------------------------------------------------------------
 # 저장할 결과의 검토 상태를 정한다.
 # -in : response:ClassifyResponse = 성공한 분류 응답
 # -in : request_id:str = 요청 ID (표본 선택에 씀)
@@ -3709,7 +3930,9 @@ def _triage_for_save(response:ClassifyResponse, request_id:str, doc_id:Optional[
                                        doc_chunks_truncated=text_chunk_judge.is_document_truncated(response.result),   # [bong][2026-12-22] MD-026
                                        fingerprint_raise=response.result.grade_source == SOURCE_FINGERPRINT,   # [bong][2026-12-22] MD-027
                                        public_suggested=bool((response.result.public_match or {}).get("suggested_grade")),   # [bong][2026-12-24] MD-034
-                                       label_grade=compare_labels(labels=response.result.existing_labels or [], final_code=final_code)[1])   # [bong][2026-12-28] MD-039
+                                       label_grade=compare_labels(labels=response.result.existing_labels or [], final_code=final_code)[1],   # [bong][2026-12-28] MD-039
+                                       text_marking_grade=_text_marking_review_grade(response),   # [bong][2026-12-29] MD-041
+                                       secret_grade=highest_grade(response.result.secrets))       # [bong][2026-12-29] MD-044
         review = dict(decided)
         # [bong][2026-12-21] MD-023 : 문서유형 힌트 충돌 → 검토 사유 doc_type_hint_conflict (DOC_TYPE.HINT_TO_REVIEW, 기본 끔 · 약한 사유만 덮음)
         review = doc_type_module.review_with_hint_conflict(
@@ -3874,6 +4097,192 @@ def get_review_history(request_id:str):
         raise HTTPException(status_code=404, detail=f"요청 ID {request_id}에 해당하는 결과를 찾을 수 없습니다.")
     history = result_store.list_review_history(request_id)
     return {"request_id": request_id, "count": len(history), "history": history}
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-042 구간별 등급 목록 · 부분공개 가림 사본 (본체는 src/server/section_view.py)
+#######################################################################################################
+
+# 켜져 있는지 보고 설정 · 결과를 꺼낸다 (꺼짐 503, 없음 404)
+def _open_sections(request_id:str):
+    settings = _load_settings()
+    view_settings = section_view.merge_section_settings(settings)
+    if not view_settings["ENABLED"]:
+        raise HTTPException(status_code=503, detail="구간별 등급 보기가 꺼져 있습니다 (SECTION_VIEW.ENABLED=false).")
+    row = get_result_store().get_result(request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"요청 ID {request_id}에 해당하는 결과를 찾을 수 없습니다.")
+    return settings, view_settings, row
+
+
+#------------------------------------------------------------------
+# 사본을 만들 원본이 있는지. (내용은 아직 보지 않음)
+# -out: reason:str = '' 이면 있음
+#------------------------------------------------------------------
+def _copy_blocked_reason(row:dict, settings:dict) -> str:
+    path = row.get("input_path") or ""
+    if is_url(path) or not row.get("content_sha256"):
+        return "주소로 받은 파일이라 원본을 다시 확인할 수 없어 사본을 만들 수 없습니다."
+    path_ok, path_message = validate_source_path(path=path, settings=settings)
+    if not path_ok:
+        return path_message
+    if not os.path.isfile(path):
+        return "원본이 남아 있지 않아 사본을 만들 수 없습니다."
+    return ""
+
+
+#------------------------------------------------------------------
+# 원본에서 전체 글을 다시 뽑는다. 판정 뒤에 바뀌었으면 거절
+# -out: text:str (화면 · 로그 · DB 에 남기지 말 것)
+#------------------------------------------------------------------
+def _read_judged_text(row:dict, view:dict, settings:dict) -> str:
+    blocked_reason = _copy_blocked_reason(row=row, settings=settings)
+    if blocked_reason:
+        raise section_view.SectionError(409, "NO_SOURCE", blocked_reason)
+    changed = section_view.SectionError(409, "SOURCE_CHANGED", "파일이 판정 뒤 바뀌었습니다. 다시 분류하세요.")
+    path = row["input_path"]
+    if file_sha256(path) != row["content_sha256"]:
+        raise changed
+    request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=path)
+    _doc_text, stats, error_code, _error_message = _extract_document_text(request=request, settings=settings, keep_full=True, full_max_pages=0)
+    if error_code:
+        raise section_view.SectionError(409, "SOURCE_CHANGED", f"원본에서 글을 다시 뽑지 못했습니다 ({error_code}).")
+    if file_sha256(path) != row["content_sha256"]:   # 읽는 사이에 바뀐 경우
+        raise changed
+    section_view.check_text(text=stats["full_text"], row=row, view=view)
+    return stats["full_text"]
+
+
+#------------------------------------------------------------------
+# C · S 구간마다 참고 호수를 붙인다. (등급은 그대로)
+# -out: warnings:list
+#------------------------------------------------------------------
+def _add_section_items(view:dict, text:str) -> list:
+    if _g_item_estimator is None:
+        return ["호수 추정이 꺼져 있어 (ITEM_ESTIMATE.ENABLED) 등급만 표시합니다."]
+    grade_names = {"C": "critical", "S": "secure"}
+    failed_count = 0
+    for section in view["sections"]:
+        if section["code"] not in grade_names:
+            continue
+        estimate = _g_item_estimator.estimate(grade=grade_names[section["code"]], text=text[section["start"]:section["end"]], kind="문서")
+        if estimate["status"] == "success":
+            section["item"] = {"top": str(estimate["top_item"]), "summary": estimate["summary"]}
+        else:
+            failed_count += 1
+    return [f"구간 {failed_count}개는 호수를 추정하지 못했습니다."] if failed_count else []
+
+
+# SectionError → HTTP 오류
+def _raise_section_error(error:section_view.SectionError):
+    raise HTTPException(status_code=error.status, detail=str(error))
+
+
+#----------------------------------------------------------------------
+# GET /results/{request_id}/sections — 구간별 등급 (US1)
+# -option : estimate_items:bool = True 면 C · S 구간마다 참고 호수 (원본을 다시 읽고 VLM 을 부름)
+# -out: SectionsResponse (404 없음 · 409 구간 결과 없음 · 503 꺼짐)
+#----------------------------------------------------------------------
+@app.get("/results/{request_id}/sections", response_model=SectionsResponse)
+def get_result_sections(request_id:str, estimate_items:bool = False):
+    settings, _view_settings, row = _open_sections(request_id)
+    try:
+        view = section_view.build_sections(row=row, raise_min_p=text_chunk_judge.load_doc_chunk_settings(settings)["RAISE_MIN_P"])
+        warnings:list = []
+        if view["is_manual_grade"]:
+            warnings.append(f"문서 등급은 검토로 {view['final_grade']} 로 확정됐습니다. 구간 등급은 AI 판정 그대로입니다.")
+        if estimate_items:
+            warnings += _add_section_items(view=view, text=_read_judged_text(row=row, view=view, settings=settings))
+    except section_view.SectionError as e:
+        _raise_section_error(e)
+    blocked_reason = _copy_blocked_reason(row=row, settings=settings)
+    return SectionsResponse(request_id=request_id, can_copy=not blocked_reason, copy_blocked_reason=blocked_reason, warnings=warnings, **view)
+
+
+#------------------------------------------------------------------
+# 조기 종료 · 구간 상한 · 쪽 상한 없이 끝까지 다시 판정해 새 결과로 저장한다.
+# -out: row:dict = 새 결과
+#------------------------------------------------------------------
+def _rejudge_all_sections(row:dict, settings:dict) -> dict:
+    if not text_chunk_judge.load_doc_chunk_settings(settings)["ENABLED"]:
+        raise section_view.SectionError(409, "PARTIAL_COVERAGE", "구간 판정(DOC_CHUNK.ENABLED)이 꺼져 있어 다시 판정할 수 없습니다.")
+    options = row.get("options") or {}
+    if isinstance(options, str):
+        options = json.loads(options)
+    request = ClassifyRequest(source_type=SourceType.DOCUMENT, path=row["input_path"], options=ClassifyOptions(**options))
+    token = _g_chunk_overrides.set({"EARLY_STOP_ON_C": False, "MAX_CHUNKS": 0, "MAX_PAGES": 0})
+    try:
+        response = _classify_and_save(request=request, doc_id=row.get("doc_id"))
+    finally:
+        _g_chunk_overrides.reset(token)
+    if response.status != Status.SUCCESS:
+        raise section_view.SectionError(502, "REJUDGE_FAILED", f"다시 판정하지 못했습니다 ({response.error.code}).")
+    new_row = get_result_store().get_result(response.request_id)
+    if new_row is None:
+        raise section_view.SectionError(502, "REJUDGE_FAILED", "다시 판정한 결과를 저장하지 못했습니다.")
+    return new_row
+
+
+#----------------------------------------------------------------------
+# POST /results/{request_id}/redacted-copy — 부분공개 가림 사본 (US2)
+# -out: RedactedCopyResponse
+#       400 : 형식 · 출력 폴더 · 만든 사람 / 409 : 원본이 바뀜 · 없음 · 끝까지 판정 안 함 · 가릴 구간을 못 찾음 / 503 : 꺼짐
+#----------------------------------------------------------------------
+@app.post("/results/{request_id}/redacted-copy", response_model=RedactedCopyResponse)
+def make_redacted_copy(request_id:str, request:RedactedCopyRequest, x_reviewer:Optional[str] = Header(default=None)):
+    settings, view_settings, row = _open_sections(request_id)
+    if request.format != "txt":
+        raise HTTPException(status_code=400, detail="FORMAT_NOT_SUPPORTED: 지금은 txt 사본만 만들 수 있습니다.")
+    actor = _resolve_actor(body_value=request.actor, header_value=x_reviewer, field_name="actor")
+    output_dir = str(view_settings["OUTPUT_DIR"])
+    dir_ok, dir_message = is_output_dir_allowed(output_dir=output_dir, settings=settings)
+    if not dir_ok:
+        raise HTTPException(status_code=400, detail=f"OUTPUT_DIR_NOT_ALLOWED: {dir_message}")
+
+    raise_min_p = text_chunk_judge.load_doc_chunk_settings(settings)["RAISE_MIN_P"]
+    rejudged_request_id = None
+    try:
+        # 1) 끝까지 판정했는지 (아니면 거절하거나 다시 판정)
+        view = section_view.build_sections(row=row, raise_min_p=raise_min_p)
+        text = _read_judged_text(row=row, view=view, settings=settings)
+        if view["coverage"] != "full":
+            if not request.rejudge_all or not view_settings["ALLOW_REJUDGE"]:
+                raise section_view.SectionError(409, "PARTIAL_COVERAGE", "끝까지 판정하지 않은 문서입니다. rejudge_all=true 로 전부 다시 판정한 뒤 만드세요.")
+            row = _rejudge_all_sections(row=row, settings=settings)
+            rejudged_request_id = row["request_id"]
+            view = section_view.build_sections(row=row, raise_min_p=raise_min_p)
+            text = _read_judged_text(row=row, view=view, settings=settings)
+            if view["coverage"] != "full":
+                raise section_view.SectionError(409, "PARTIAL_COVERAGE", "다시 판정했지만 끝까지 보지 못했습니다.")
+
+        # 2) 가릴 자리 (비밀값 탐지가 켜져 있으면 공개 구간의 비밀값도)
+        warnings:list = []
+        if request.estimate_items:
+            warnings += _add_section_items(view=view, text=text)
+        secret_scan = _scan_secrets(text=text) or {"findings": [], "note": None}
+        if secret_scan["note"]:
+            warnings.append("비밀값을 끝까지 찾아보지 못했습니다. 사본을 직접 확인하세요.")
+        spans, redacted_count, span_warnings = section_view.redaction_spans(text=text, view=view, view_settings=view_settings,
+                                                                             secrets=secret_scan["findings"])
+        warnings += span_warnings
+        if not spans and view["final_grade"] != "O":
+            raise section_view.SectionError(409, "NOTHING_TO_REDACT", f"문서는 {view['final_grade']} 등급인데 가릴 구간을 찾지 못했습니다. 그대로 내보내면 안 되므로 사본을 만들지 않았습니다.")
+
+        # 3) 쓰기 · 이력
+        body = section_view.redact_text(text=text, spans=spans, view_settings=view_settings)
+        output_path = section_view.write_copy_file(output_dir=output_dir, source_path=row["input_path"], body=body,
+                                                   policy_version=row.get("policy_version"))
+    except section_view.SectionError as e:
+        _raise_section_error(e)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"사본을 쓰지 못했습니다: {type(e).__name__}")
+    note = json.dumps({"format": "txt", "redacted": redacted_count, "file": os.path.basename(output_path)}, ensure_ascii=False)
+    history_id = get_result_store().add_review_history(request_id=row["request_id"], action=section_view.ACTION_REDACTED_COPY, actor=actor, reason=note)
+    if history_id < 0:
+        warnings.append("사본은 만들었지만 이력을 남기지 못했습니다.")
+    has_items = any(span["items"] for span in spans)
+    return RedactedCopyResponse(request_id=row["request_id"], output_path=output_path, redacted_sections=redacted_count,
+                                placeholder_kind="item" if has_items else "grade", rejudged_request_id=rejudged_request_id, warnings=warnings)
 
 
 #----------------------------------------------------------------------
@@ -4394,6 +4803,9 @@ def reload_business_grades():
     # [bong][2026-12-21] MD-024 : 보존 규칙도 다시 읽음 (택소노미 뒤, 오류면 이전 규칙 유지 → 아래에서 409)
     retention_reload_error = _g_retention.reload()
 
+    # [bong][2026-12-29] MD-044 : 비밀값 유형 · 등급 · 예외도 다시 읽음 (오류면 이전 규칙 유지 → 아래에서 409)
+    secret_reload_error = _reload_secret_rules(settings=_load_settings())
+
     # [bong][2026-12-22] MD-027 : 원본 지문 DB · 공통 문구도 다시 읽음 (오류면 이 기능만 꺼지고 /fingerprints 가 503 으로 이유를 알림)
     _g_fingerprint.load()
 
@@ -4415,6 +4827,9 @@ def reload_business_grades():
     # [bong][2026-12-21] MD-024 : 보존 규칙 오류면 409 (다른 정책은 새로 읽었고, 보존 규칙은 이전 것을 그대로 씀)
     if retention_reload_error:
         raise HTTPException(status_code=409, detail=f"보존 규칙 다시 읽기 실패 (이전 규칙 유지): {retention_reload_error}")
+    # [bong][2026-12-29] MD-044 : 비밀값 규칙 오류면 409 (다른 정책은 새로 읽었고, 비밀값 규칙은 이전 것을 그대로 씀)
+    if secret_reload_error:
+        raise HTTPException(status_code=409, detail=f"비밀값 규칙 다시 읽기 실패 (이전 규칙 유지): {secret_reload_error}")
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "taxonomies": sorted(_g_taxonomy_classifiers.keys()),   # [bong][2026-12-18] MD-021 : 다시 읽은 분류체계 이름
@@ -5057,6 +5472,10 @@ def _register_triage_component(settings:dict):
     # [bong][2026-12-28] MD-039 : 같은 이유로 기본값(true)이면 뺌
     if triage_settings.get("REVIEW_LABEL_MISMATCH") is True:
         triage_settings.pop("REVIEW_LABEL_MISMATCH")
+    # [bong][2026-12-29] MD-041 · 043 · 044 : 같은 이유로 기본값(true)이면 뺌
+    for key in ("REVIEW_MARKING_MISMATCH", "REVIEW_ZONE_VIOLATION", "REVIEW_SECRET_DETECTED"):
+        if triage_settings.get(key) is True:
+            triage_settings.pop(key)
     _g_policy_registry.register_settings(name="triage", values=triage_settings, section="settings.yaml TRIAGE")
 
 
@@ -5175,6 +5594,8 @@ def _stamp_policy_and_models(request:ClassifyRequest, response:ClassifyResponse,
 
         # 1) 구성 요소 · 묶음 지문
         used_names = _used_component_names(response=response, review=review, business_used=business_used)
+        if response.result.secrets is not None:   # [bong][2026-12-29] MD-044 : 비밀값을 훑은 결과면 그 규칙 지문도
+            used_names = list(used_names) + ["secret_rules"]
         snapshot = _g_policy_registry.snapshot()
 
         # 2) 실제로 부른 모델 (LLM 을 불렀으면 그 서버의 LoRA 어댑터도)
@@ -5435,6 +5856,17 @@ def _marking_review_grade(response:ClassifyResponse) -> Optional[str]:
     if review_grade in ("C", "S"):
         return review_grade
     return None
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-041 : 문서에 적힌 등급 표시가 가리키는 등급 (review=true 낱말만) — 트리아지 marking_mismatch_over | under
+# -out: grade:str|None = 'C' | 'S' | 'O' | None (꺼짐 · 표시 없음)
+#------------------------------------------------------------------
+def _text_marking_review_grade(response:ClassifyResponse) -> Optional[str]:
+    processing = response.result.processing if response.result is not None else None
+    if processing is None or processing.text_markings is None:
+        return None
+    return processing.text_markings.get("review_grade")
 
 
 #######################################################################################################
@@ -5720,6 +6152,10 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
                 child[key] = first_child[key]
             if "doc_type" in first_child:   # [bong][2026-12-21] MD-023 : 같은 내용이면 문서유형도 재사용
                 child["doc_type"] = first_child["doc_type"]
+            if "text_markings" in first_child:   # [bong][2026-12-29] MD-041
+                child["text_markings"] = first_child["text_markings"]
+            if "secrets" in first_child:   # [bong][2026-12-29] MD-044
+                child["secrets"], child["secrets_note"] = first_child["secrets"], first_child["secrets_note"]
             if "document" in first_child:   # [bong][2026-12-22] MD-026 : 구간 요약도 재사용
                 child["document"] = first_child["document"]
             if "fingerprint" in first_child:   # [bong][2026-12-22] MD-027 : 같은 내용이면 원본 지문 일치도 재사용
@@ -5786,7 +6222,9 @@ def _classify_container_children(request:ClassifyRequest, request_id:str, expand
                                                     marking_grade=_marking_review_grade(child_response),
                                                     audio_truncated=child_audio_flags["truncated"],   # [bong][2026-12-17] MD-017
                                                     no_speech=child_audio_flags["no_speech"],         # [bong][2026-12-17] MD-017
-                                                    doc_chunks_truncated=text_chunk_judge.is_document_truncated(child_response.result))   # [bong][2026-12-22] MD-026
+                                                    doc_chunks_truncated=text_chunk_judge.is_document_truncated(child_response.result),   # [bong][2026-12-22] MD-026
+                                                    text_marking_grade=_text_marking_review_grade(child_response),   # [bong][2026-12-29] MD-041
+                                                    secret_grade=highest_grade(child_response.result.secrets))      # [bong][2026-12-29] MD-044
                 child["review_status"] = child_review["review_status"]
                 child["review_reason"] = child_review["review_reason"]
                 child["provisional_grade"] = child_review["provisional_grade"]
@@ -5827,6 +6265,12 @@ def _fill_child_from_response(child:dict, child_response:ClassifyResponse):
     # [bong][2026-12-21] MD-023 : 하위 항목마다 문서유형 (꺼져 있으면 칸을 만들지 않음 — 예전 children 모양 그대로)
     if result.doc_type is not None:
         child["doc_type"] = result.doc_type
+    # [bong][2026-12-29] MD-041 : 하위 문서에 적힌 등급 표시 (없으면 칸 없음)
+    if result.processing is not None and result.processing.text_markings is not None:
+        child["text_markings"] = result.processing.text_markings
+    # [bong][2026-12-29] MD-044 : 하위 문서의 비밀값 유형 · 건수 (꺼져 있으면 칸 없음). 등급 상향은 겉 결과에서 한 번
+    if result.secrets is not None:
+        child["secrets"], child["secrets_note"] = result.secrets, result.secrets_note
     # [bong][2026-12-22] MD-026 : 하위 문서의 구간 판정 요약 (꺼져 있으면 칸 없음, 구간 목록 · 발췌는 뺌)
     if result.document is not None:
         child["document"] = text_chunk_judge.child_document_info(result.document)
@@ -5972,7 +6416,7 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         embedding_matched_docs=0,
     )
 
-    return ClassifyResponse(
+    container_response = ClassifyResponse(
         request_id=request_id,
         source_type=request.source_type,
         input_path=request.path,
@@ -5992,6 +6436,13 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
         error=None,
         elapsed_ms=int((time.time() - start_time) * 1000),
     )
+    # [bong][2026-12-29] MD-044 : 하위 문서들의 비밀값을 유형별로 합침 (같은 내용의 파일은 한 번만). 상향은 _apply_secret_grade 가
+    scanned_children = [child for child in children if child.get("secrets") is not None and not child["dedup_of"]]
+    if scanned_children:
+        notes_found = [child["secrets_note"] for child in scanned_children if child["secrets_note"]]
+        container_response.result.secrets = merge_summaries([child["secrets"] for child in scanned_children])
+        container_response.result.secrets_note = NOTE_ERROR if NOTE_ERROR in notes_found else (notes_found[0] if notes_found else None)
+    return container_response
 
 
 #######################################################################################################
@@ -6161,7 +6612,8 @@ def _text_error(request_id:str, start_time:float, code:str, message:str, detail:
 # -in : text_settings:dict = TEXT_API 설정 (APPLY_TRIAGE_HINT)
 # -out: (review_status:str|None, review_reason:str|None) — 꺼져 있거나 실패하면 (None, None)
 #------------------------------------------------------------------
-def _text_triage_hint(code:str, probs:dict, request_id:str, text_settings:dict):
+def _text_triage_hint(code:str, probs:dict, request_id:str, text_settings:dict, final_code:Optional[str] = None,
+                      secret_grade:Optional[str] = None):   # [bong][2026-12-29] MD-044 : final_code · secret_grade
     if not text_settings.get("APPLY_TRIAGE_HINT", True):
         return None, None
     try:
@@ -6172,7 +6624,8 @@ def _text_triage_hint(code:str, probs:dict, request_id:str, text_settings:dict):
         hint_settings = dict(triage_settings)
         hint_settings["SAMPLE_RATE"] = 0.0     # 표본 점검 끔 (위 설명)
         hint_settings["SAMPLE_RATES"] = {}
-        decided = decide_review_status(code=code, probs=probs, request_id=request_id, triage_settings=hint_settings)
+        decided = decide_review_status(code=code, probs=probs, request_id=request_id, triage_settings=hint_settings,
+                                       final_code=final_code, secret_grade=secret_grade)
         return decided.get("review_status"), decided.get("review_reason")
     except Exception as e:
         print(f"[error]_text_triage_hint=>{type(e).__name__}")   # 원문이 섞일 수 없지만 예외 문구도 남기지 않음
@@ -6208,8 +6661,14 @@ def _text_cache_value(classify_result:dict, review:tuple, model_ms:int) -> dict:
 # -in : judge_max_chars:int = 1500, want_spans:bool = span 을 돌려줄지
 # -out: result:TextClassifyResult
 #------------------------------------------------------------------
+# [bong][2026-12-29] MD-044 : secret_scan(_scan_secrets 결과) 이 있으면 secrets · final_grade · grade_source 칸을 채움
 def _build_text_result(cache_value:dict, original_text:str, normalized_text:str, judge_max_chars:int,
-                       want_spans:bool) -> TextClassifyResult:
+                       want_spans:bool, secret_scan:Optional[dict] = None) -> TextClassifyResult:
+    secret_fields:dict = {}
+    if secret_scan is not None:
+        final_code = _text_final_grade(code=cache_value["code"], secret_scan=secret_scan)
+        secret_fields = {"secrets": secret_scan["summary"], "secrets_note": secret_scan["note"], "final_grade": final_code,
+                         "grade_source": SOURCE_SECRET if final_code != cache_value["code"] else "content"}
     # 1) 잘림 여부 · 판정 글자 수
     is_truncated = len(normalized_text) > judge_max_chars
     judged_chars = len(normalized_text)
@@ -6217,6 +6676,8 @@ def _build_text_result(cache_value:dict, original_text:str, normalized_text:str,
         judged_chars = judge_max_chars
 
     detail = cache_value.get("detail", "")
+    if secret_scan is not None and secret_scan["summary"]:   # [bong][2026-12-29] MD-044
+        detail = f"{detail} | {describe(secret_scan['summary'])}".lstrip(" |")
     if is_truncated:
         detail = detail + f" | 텍스트가 길어 앞 {judged_chars}자만 보고 판정함"   # 문서 경로의 표시와 같은 취지 (US1 시나리오 4)
 
@@ -6250,7 +6711,18 @@ def _build_text_result(cache_value:dict, original_text:str, normalized_text:str,
         review_status=cache_value.get("review_status"),
         review_reason=cache_value.get("review_reason"),
         display=_display_of(cache_value["code"]),   # [bong][2026-12-24] MD-028
+        **secret_fields,
     )
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-044 : 짧은 글의 최종 등급 = 내용 판정과 비밀값 등급 중 높은 쪽 (APPLY_GRADE 가 꺼져 있으면 내용 판정)
+#------------------------------------------------------------------
+def _text_final_grade(code:str, secret_scan:Optional[dict]) -> str:
+    secret_grade = highest_grade(secret_scan["summary"]) if secret_scan is not None else None
+    if secret_grade is None or not merge_secret_settings(_load_settings())["APPLY_GRADE"]:
+        return code
+    return secret_grade if GRADE_RANK[secret_grade] > GRADE_RANK[code] else code
 
 
 #------------------------------------------------------------------
@@ -6264,7 +6736,8 @@ def _save_text_result(response:TextClassifyResponse, normalized_text:str):
         response_dict = {
             "request_id": response.request_id,
             "source_type": SOURCE_TYPE_TEXT,
-            "input_path": "text:sha256:" + text_sha256(normalized_text),
+            # [bong][2026-12-29] MD-044 : 비밀값이 든 글은 해시도 남기지 않음 (짧은 비밀번호는 해시로 되찾을 수 있음)
+            "input_path": f"text:secret:{response.request_id}" if result.secrets else "text:sha256:" + text_sha256(normalized_text),
             "status": "success",
             "result": {
                 "label": result.label,
@@ -6274,8 +6747,10 @@ def _save_text_result(response:TextClassifyResponse, normalized_text:str):
                 "rationale": {"primary_reason": result.primary_reason, "detail": result.detail,
                               "policy_item": result.policy_item, "keywords": result.keywords},
                 "processing": {"extracted_text_length": result.judged_chars,
-                               "policy_version": response.policy_version, "models": _current_models()},
-                "final_grade": result.code,
+                               "policy_version": response.policy_version, "models": _current_models(),
+                               **({"secrets": result.secrets} if result.secrets else {})},   # [bong][2026-12-29] MD-044
+                "final_grade": result.final_grade or result.code,
+                **({"grade_source": result.grade_source} if result.grade_source else {}),
             },
             "error": None,
             "elapsed_ms": response.elapsed_ms,
@@ -6327,10 +6802,12 @@ def _classify_text(request:TextClassifyRequest, request_id:str, start_time:float
         model_name = str(getattr(_g_classifier, "model", "") or "")
     key = cache_key(normalized_text=normalized_text, policy_version=policy_version or "", model=model_name,
                     lora=_g_lora_label, judge_max_chars=judge_max_chars)
+    # [bong][2026-12-29] MD-044 : 비밀값은 요청마다 원문에서 다시 훑음 (위치가 원문 기준이고, 캐시에는 값을 넣지 않으려고)
+    secret_scan = _scan_secrets(text=original_text) if merge_secret_settings(settings)["TEXT_API"] else None
     cached_value = cache.get(key)
     if cached_value is not None:
         result = _build_text_result(cache_value=cached_value, original_text=original_text, normalized_text=normalized_text,
-                                    judge_max_chars=judge_max_chars, want_spans=want_spans)
+                                    judge_max_chars=judge_max_chars, want_spans=want_spans, secret_scan=secret_scan)
         response = TextClassifyResponse(request_id=request_id, status=Status.SUCCESS, result=result, cached=True,
                                         policy_version=policy_version, model_ms=0,
                                         elapsed_ms=int((time.time() - start_time) * 1000))
@@ -6379,13 +6856,18 @@ def _classify_text(request:TextClassifyRequest, request_id:str, start_time:float
 
     # 6) 트리아지 신호 · 캐시 저장 (span 은 캐시하지 않음)
     review = _text_triage_hint(code=classify_result["code"], probs=classify_result["probs"], request_id=request_id,
-                               text_settings=text_settings)
+                               text_settings=text_settings,
+                               final_code=_text_final_grade(code=classify_result["code"], secret_scan=secret_scan),   # [bong][2026-12-29] MD-044
+                               secret_grade=highest_grade(secret_scan["summary"]) if secret_scan is not None else None)
     cache_value = _text_cache_value(classify_result=classify_result, review=review, model_ms=model_ms)
+    if secret_scan is not None:   # [bong][2026-12-29] MD-044 : 근거에 섞인 값을 가린 뒤 캐시에 넣음
+        for name in ("primary_reason", "detail", "keywords"):
+            cache_value[name] = mask_values(cache_value[name], secret_scan["findings"])
     cache.put(key, cache_value)
 
     # 7) 응답 조립
     result = _build_text_result(cache_value=cache_value, original_text=original_text, normalized_text=normalized_text,
-                                judge_max_chars=judge_max_chars, want_spans=want_spans)
+                                judge_max_chars=judge_max_chars, want_spans=want_spans, secret_scan=secret_scan)
     response = TextClassifyResponse(request_id=request_id, status=Status.SUCCESS, result=result, cached=False,
                                     policy_version=policy_version, model_ms=model_ms,
                                     elapsed_ms=int((time.time() - start_time) * 1000))
@@ -6441,7 +6923,7 @@ def _apply_agent_guard(request:TextClassifyRequest, response:TextClassifyRespons
     code = None
     confidence = None
     if response.result is not None:
-        code = response.result.code
+        code = response.result.final_grade or response.result.code   # [bong][2026-12-29] MD-044 : 비밀값으로 올라간 등급으로 판단
         confidence = response.result.confidence
     guard = decide_guard(code=code, status=status_for_error(error_code), guard_settings=guard_settings)
     response.guard = GuardDecision(**guard)
@@ -6461,6 +6943,8 @@ def _apply_agent_guard(request:TextClassifyRequest, response:TextClassifyRespons
     event["request_id"] = response.request_id
     event["client_ref"] = safe_client_ref(request.client_ref)
     event["elapsed_ms"] = response.elapsed_ms
+    if response.result is not None and response.result.secrets:   # [bong][2026-12-29] MD-044 : 유형 · 건수만
+        event["secrets"] = json.dumps([{"type": item["type"], "count": item["count"]} for item in response.result.secrets])
     store.save_event(event)
 
 
@@ -6510,6 +6994,8 @@ def classify_text(request:TextClassifyRequest):
     hash_prefix = "-"
     if normalized_text:
         hash_prefix = text_sha256(normalized_text)[:12]
+    if response.result is not None and response.result.secrets:   # [bong][2026-12-29] MD-044 : 비밀값이 든 글은 해시도 남기지 않음
+        hash_prefix = "-"
     grade_text = error_code
     if response.result is not None:
         grade_text = response.result.code
@@ -6565,6 +7051,8 @@ def list_agent_guard_events(since:Optional[str] = None, until:Optional[str] = No
 
     events = store.list_events(limit=limit, since=since_time, until=until_time, agent=agent, tool_name=tool_name,
                                code=code, would_block=would_block)
+    for event in events:   # [bong][2026-12-29] MD-044 : JSON 글 → 목록
+        event["secrets"] = json.loads(event["secrets"]) if event.get("secrets") else None
     items = [AgentGuardEvent(**event) for event in events]   # DB 행 → 응답 모양
     return AgentGuardEventsResponse(count=len(items), items=items)
 
@@ -6682,7 +7170,9 @@ def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = N
         scope = make_scope(report_settings=report_settings, system_id=system_id, repository=repository,
                            since=since or "", until=until or "")
         document_rows = store.get_document_rows(**scope)
-        csv_text, handling_grade = render_csv(document_rows=document_rows,
+        # [bong][2026-12-29] MD-043 : 점검이 켜져 있으면 허용 등급 · 위반 칸을 끝에 더함
+        zone_rules = build_zone_rules(_load_settings()) if merge_zone_settings(_load_settings())["ENABLED"] else None
+        csv_text, handling_grade = render_csv(document_rows=document_rows, zone_rules=zone_rules, system_id=system_id,
                                               mask_c=bool(report_settings.get("MASK_C_SAMPLES")))
         print(f"*[n2sf] csv system_id={system_id} rows={len(document_rows)} handling={handling_grade}")
         return Response(content=csv_text.encode("utf-8"), media_type="text/csv; charset=utf-8",
@@ -6693,7 +7183,9 @@ def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = N
     # 5) JSON · HTML : 집계 + 표본 + 이력 + 정책 · 모델 + 취급 등급
     #==============================================================
     report = build_full_report(store=store, report_settings=report_settings, system_id=system_id, repository=repository,
-                               since=since or "", until=until or "", sample_limit=samples)
+                               since=since or "", until=until or "", sample_limit=samples,
+                               zone_builder=lambda scope, mask_c: build_report_section(store=store, settings=_load_settings(),   # [bong][2026-12-29] MD-043
+                                                                                       scope=scope, mask_c=mask_c))
     print(f"*[n2sf] system_id={system_id} repository={repository or '-'} format={format} total={report['summary']['total']} "
           f"candidate={report['summary']['candidate_grade']} pending={report['summary']['pending']} "
           f"lowering={len(report['lowering'])} handling={report['handling_grade']}")
@@ -6703,6 +7195,26 @@ def get_n2sf_report(system_id:Optional[str] = None, repository:Optional[str] = N
                         headers=_report_file_headers(system_id=system_id, extension=REPORT_FORMAT_HTML,
                                                      handling_grade=report["handling_grade"]))
     return N2sfReportResponse(**report)
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : GET /reports/zone-violations — 저장소에 둘 수 있는 등급보다 높은 문서 목록
+# -option : system_id · repository:str = 이 저장소만, limit:int = 1~1000 (default=100), offset:int
+# -out: ZoneViolationReportResponse
+#       => 503 : ZONE_CHECK.ENABLED=false / 422 : 태그 · 쪽 형식 / 401 : API 키
+#------------------------------------------------------------------
+@app.get("/reports/zone-violations", response_model=ZoneViolationReportResponse)
+def get_zone_violations(system_id:Optional[str] = None, repository:Optional[str] = None, limit:int = 100, offset:int = 0):
+    settings = _load_settings()
+    if not merge_zone_settings(settings)["ENABLED"]:
+        raise HTTPException(status_code=503, detail="망 등급 점검이 꺼져 있습니다 (settings.yaml ZONE_CHECK.ENABLED).")
+    for name, value in (("system_id", system_id), ("repository", repository)):
+        if value is not None and not is_valid_tag_query(value=value):
+            raise HTTPException(status_code=422, detail=f"{name} 형식이 틀렸습니다 (영문 · 숫자 · 한글 · . _ : / - 1~100자).")
+    if not 1 <= limit <= 1000 or offset < 0:
+        raise HTTPException(status_code=422, detail="limit 은 1~1000, offset 은 0 이상이어야 합니다.")
+    systems, files = collect_violations(store=get_result_store(), settings=settings, system_id=system_id, repository=repository)
+    return ZoneViolationReportResponse(enabled=True, systems=systems, files=files[offset:offset + limit], total=len(files))
 
 
 #------------------------------------------------------------------

@@ -313,7 +313,8 @@ class RedactionPass:
             return self.redact_text(text=value, where=where)
         #-------------------------------------------------------------------
         if isinstance(value, dict):
-            place = {"titleblock_reading": "표제란", "markings": "도면 표시"}.get(key, where)
+            place = {"titleblock_reading": "표제란", "markings": "도면 표시",
+                     "text_markings": "문서 표시"}.get(key, where)   # [bong][2026-12-29] MD-041
             return {child_key: self.walk(value=child, where=place, key=str(child_key)) for child_key, child in value.items()}
         #-------------------------------------------------------------------
         if isinstance(value, list):

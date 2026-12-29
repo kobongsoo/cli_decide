@@ -34,7 +34,7 @@ import io
 import json
 import re
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from src.server.grades import effective_grade, PENDING_REVIEW_STATUSES, GRADE_RANK
 from src.server.schemas import TAG_PATTERN, TAG_MAX_LENGTH
@@ -81,6 +81,7 @@ PENDING_POLICY_LABELS = {PENDING_PROVISIONAL: "잠정 등급으로 포함 (provi
 # CSV 머리글 (고정 — plan API 계약 순서 + 마지막에 status : 실패 문서를 grade 빈칸과 구분하려고 덧붙임)
 CSV_HEADER = ["doc_key", "input_path", "repository", "grade", "review_status", "confidence", "primary_reason",
               "keywords", "estimated_item", "policy_version", "created_at", "status"]
+ZONE_CSV_HEADER = ["zone_max_grade", "zone_violation"]   # [bong][2026-12-29] MD-043 망 등급 점검이 켜져 있을 때만 끝에 더하는 칸
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")   # 엑셀이 수식으로 읽는 첫 글자
 # 단일 파일 HTML 인라인 CSS (외부 글꼴 · 그림 없음)
 REPORT_CSS = (
@@ -838,6 +839,19 @@ def render_html(report:dict) -> str:
     parts.append(_table(headers=["정책 묶음 지문", "문서 수"], rows=policy_rows))
     parts.append(_table(headers=["모델", "문서 수"], rows=model_rows))
 
+    # [bong][2026-12-29] MD-043 7) ⑤ 망 등급 상한 위반 (점검이 켜져 있고 허용 등급이 있을 때만)
+    zone_section = report.get("zone_violations")
+    if zone_section:
+        grade_text = " · ".join(f"{grade} {count}건" for grade, count in sorted(zone_section["by_grade"].items())) or "없음"
+        parts.append("<h2>⑤ 망 등급 상한 위반 (이 저장소에 둘 수 있는 등급보다 높은 문서)</h2>")
+        parts.append(f'<p class="note">위반 {zone_section["count"]}건 ({escape(grade_text)}). 검토 중인 문서는 잠정 등급까지 봅니다.</p>')
+        system_rows = [[group["repository"] or "-", group["max_grade"], group["count"], group["failed_unchecked"]] for group in zone_section["systems"]]
+        parts.append(_table(headers=["저장소", "허용 최고 등급", "위반", "판정 실패(점검 못 함)"], rows=system_rows))
+        file_rows = [[file["doc_id"] or "-", file["path"], file["repository"] or "-", f'{file["grade"]} (허용 {file["max_grade"]})',
+                      REVIEW_STATUS_LABELS.get(file["review_status"] or UNTRIAGED_LABEL, file["review_status"]), file["judged_at"]]
+                     for file in zone_section["files"]]
+        parts.append(_table(headers=["문서 ID", "경로", "저장소", "등급", "검토 상태", "분류 시각"], rows=file_rows))
+
     parts.append(f'<p class="foot">moai_decide 자동 생성 · {escape(CANDIDATE_NOTE)}</p>')
     parts.append("</body></html>\n")
     return "".join(parts)
@@ -867,11 +881,12 @@ def _csv_value(value) -> str:
 # -out: csv_text:str = '﻿doc_key,input_path,…\r\n…'
 # -out: handling_grade:str = CSV 에 그대로 실린 문서 중 가장 높은 등급 (응답 머리 X-Report-Handling-Grade 용)
 #------------------------------------------------------------------
-def render_csv(document_rows:list, mask_c:bool):
+# [bong][2026-12-29] MD-043 : zone_rules(허용 등급 규칙) · system_id 가 있으면 끝에 '허용 등급' · '망 등급 위반' 칸을 더함
+def render_csv(document_rows:list, mask_c:bool, zone_rules:Optional[dict] = None, system_id:str = ""):
     assert document_rows is not None, f'document_rows is empty'
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\r\n")
-    writer.writerow(CSV_HEADER)
+    writer.writerow(CSV_HEADER + (ZONE_CSV_HEADER if zone_rules else []))
     exposed_rank = GRADE_RANK["O"]
 
     for document_row in document_rows:
@@ -905,7 +920,7 @@ def render_csv(document_rows:list, mask_c:bool):
             _csv_value(document_row.get("review_status")), "" if confidence is None else confidence,
             _csv_value(primary_reason), _csv_value(keywords), _csv_value(rationale.get("estimated_item") or ""),
             _csv_value(document_row.get("policy_version")), _csv_value(document_row.get("created_at")), _csv_value(status),
-        ])
+        ] + _zone_cells(document_row=document_row, zone_rules=zone_rules, system_id=system_id))
 
     handling_grade = "O"
     for grade_name, rank in GRADE_RANK.items():
@@ -922,7 +937,9 @@ def render_csv(document_rows:list, mask_c:bool):
 # -out: report:dict = N2sfReportResponse 모양
 #------------------------------------------------------------------
 def build_full_report(store, report_settings:dict, system_id:str, repository:Optional[str] = None,
-                      since:str = "", until:str = "", sample_limit:Optional[int] = None) -> dict:
+                      since:str = "", until:str = "", sample_limit:Optional[int] = None,
+                      zone_builder:Optional[Callable] = None) -> dict:
+    # [bong][2026-12-29] MD-043 : zone_builder(scope, mask_c) → 망 등급 위반 절 또는 None
     assert system_id, f'system_id is empty'
 
     # 1) 집계 (US2)
@@ -937,7 +954,33 @@ def build_full_report(store, report_settings:dict, system_id:str, repository:Opt
     # 3) 같은 범위로 표본 · 이력 · 모델
     scope = make_scope(report_settings=report_settings, system_id=system_id, repository=repository, since=since, until=until)
     attach_report_sections(store=store, report_settings=report_settings, report=report, scope=scope, sample_limit=sample_limit)
+
+    # [bong][2026-12-29] MD-043 4) 망 등급 위반 절 (위반 파일 경로가 실리므로 리포트 취급 등급도 그만큼 올림)
+    if zone_builder is not None:
+        mask_c = bool(report_settings.get("MASK_C_SAMPLES"))
+        zone_section = zone_builder(scope, mask_c)
+        if zone_section is not None:
+            report["zone_violations"] = zone_section
+            for file in zone_section["files"]:
+                if not file["masked"] and GRADE_RANK[file["grade"]] > GRADE_RANK[report["handling_grade"]]:
+                    report["handling_grade"] = file["grade"]
+            report["handling_note"] = handling_note_of(handling_grade=report["handling_grade"], mask_c=mask_c)
     return report
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-29] MD-043 : CSV 의 '허용 등급' · '망 등급 위반' 칸 (점검하지 않으면 빈 목록 → 예전 CSV 와 같음)
+#------------------------------------------------------------------
+def _zone_cells(document_row:dict, zone_rules:Optional[dict], system_id:str) -> list:
+    if not zone_rules:
+        return []
+    from src.server.zone_check import check_row   # 점검을 켰을 때만 필요
+    zone = None
+    if document_row.get("status") == "success":
+        zone = check_row(row=document_row, system_id=system_id, repository=document_row.get("repository"), rules=zone_rules)
+    if zone is None:
+        return ["", ""]
+    return [zone["max_grade"], "위반" if zone["violated"] else ""]
 
 
 #------------------------------------------------------------------
