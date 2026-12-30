@@ -55,7 +55,7 @@ F. 해당 없음 — 위 어느 분류에도 속하지 않는 문서
 ```
 - **응답 예시**: `"taxonomy_result":{"taxonomy":"empower","dc_id":"DC_002_003","path":["DC_002","DC_002_003"],"prob":0.74,"levels":[{"parent":null,"probs":{"DC_002":0.91,…,"NONE":0.02},"chosen":"DC_002","permutations":2},{"parent":"DC_002","probs":{"DC_002_003":0.81,…},"chosen":"DC_002_003","permutations":1}],"second":{"dc_id":"DC_002_002","prob":0.12},"stopped_at_level":null,"unassigned":false}`
 - **평가 보고서 표**: 규칙 단독 / VLM 단독 / 규칙+VLM × (최상위 적중, 잎 top-1, top-2, 경로 적중, 판정 기준 정밀도, unassigned 재현율·오버림, 문서당 지연), dc_id별 적중·혼동표(이름 없이 id)
-- **quickstart**: settings `TAXONOMY.SETS.empower` 경로 지정 → 서버 재시작 → `GET /taxonomies/empower`로 생성된 설명 확인 → curl 분류(taxonomy 옵션) → `python tools/taxonomy_eval.py --export <실제 JSON> --xlsx <정답지> --synonyms <사전 폴더> --out doc/택소노미PoC_평가보고서_202612xx.md`
+- **quickstart**: settings `TAXONOMY.SETS.empower` 경로 지정 → 서버 재시작 → `GET /taxonomies/empower`로 생성된 설명 확인 → curl 분류(taxonomy 옵션) → `python tools/taxonomy_eval.py --export <실제 JSON> --xlsx <정답지> --synonyms <사전 폴더> --out 택소노미PoC_평가보고서_202612xx.md`
 
 ## Complexity Tracking
 해당 없음.

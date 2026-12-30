@@ -531,6 +531,19 @@ class ServerRouteTest(unittest.TestCase):
 #######################################################################################################
 class RealCardSourceTest(unittest.TestCase):
 
+    def test_report_in_spec_folder(self):   # 스펙 폴더로 옮긴 보고서도 찾고, 이름이 스펙 모양이 아닌 폴더는 보지 않음
+        with tempfile.TemporaryDirectory() as base:
+            for folder, name in (("doc", "가_평가보고서_20260101.md"), ("specs/MD-001-a", "나_평가보고서_20260101.md"),
+                                 ("specs/MD-002-b", "나_평가보고서_20260201.md"), ("specs/wiki", "다_평가보고서_20260101.md")):
+                os.makedirs(os.path.join(base, folder), exist_ok=True)
+                open(os.path.join(base, folder, name), "w").close()
+            doc_dir = os.path.join(base, "doc")
+            path, problem, newer_name = resolve_report_file(doc_dir, "나_평가보고서_20260101.md")
+            self.assertEqual((os.path.join(base, "specs/MD-001-a", "나_평가보고서_20260101.md"), "", "나_평가보고서_20260201.md"), (path, problem, newer_name))
+            self.assertTrue(resolve_report_file(doc_dir, "나_평가보고서")[0].endswith("20260201.md"))
+            self.assertTrue(resolve_report_file(doc_dir, "다_평가보고서_20260101.md")[1])
+            self.assertTrue(resolve_report_file(doc_dir, "가_평가보고서_20260101.md")[0])
+
     def test_real_card_evidence(self):
         source_path = os.path.join(ROOT_DIR, "config", "model_card.yaml")
         doc_dir = os.path.normpath(os.path.join(ROOT_DIR, "..", "doc"))

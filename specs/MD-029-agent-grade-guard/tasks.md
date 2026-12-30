@@ -46,10 +46,10 @@
 
 ## Phase 8: Polish · 실측
 - [x] T024 부하 · 일치 도구: MCP 경로 동시 1·2·4·8 × 200건, 직접 API 와 등급 일치(159문항) — tools/mcp_guard_loadtest.py
-- [x] T025 실서버 측정: SC-001(p95 차이 ≤ 50ms) · SC-002(159/159) · SC-004(busy 비율 · 재시도 성공률) — doc/에이전트등급가드_평가보고서_2026MMDD.md
-- [ ] T026 [P] 클라이언트 실기: Claude Code(또는 MCP Inspector) · deepagent 설정 한 줄로 도구 목록 · 호출 재현(SC-006) — doc/에이전트등급가드_사용설명서_2026MMDD.md
+- [x] T025 실서버 측정: SC-001(p95 차이 ≤ 50ms) · SC-002(159/159) · SC-004(busy 비율 · 재시도 성공률) — 에이전트등급가드_평가보고서_2026MMDD.md
+- [ ] T026 [P] 클라이언트 실기: Claude Code(또는 MCP Inspector) · deepagent 설정 한 줄로 도구 목록 · 호출 재현(SC-006) — 에이전트등급가드_사용설명서_2026MMDD.md
 - [x] T027 [P] 모델 카드 바깥 주소 점검에 MCP 섹션 주소 포함 확인 — src/server/model_card.py
-- [x] T028 사용설명서: 연결 예(Claude Code · deepagent), 설정 표, 기록 조회, 문제 해결(BUSY · 키 · 서버 꺼짐은 어댑터 로그에만) — doc/에이전트등급가드_사용설명서_2026MMDD.md
+- [x] T028 사용설명서: 연결 예(Claude Code · deepagent), 설정 표, 기록 조회, 문제 해결(BUSY · 키 · 서버 꺼짐은 어댑터 로그에만) — 에이전트등급가드_사용설명서_2026MMDD.md
 - [ ] T029 2단계 메모: LiteLLM 훅 · mask(keywords span) · block 설계 메모와 observe 기록으로 본 would_block 비율 — specs/MD-029-agent-grade-guard/plan.md
 
 ## 의존 관계

@@ -16,7 +16,7 @@ moai_decide 판정 서버는 그대로 두고, 그 앞에 **MCP 어댑터 프로
 - **문서 등급**: `POST /grades/lookup` → `GradesResponse{items:[GradeEntry{doc_id, status, grade, ai_allowed, review_status, …}]}`(MD-007, `src/server/grades.py`).
 - **인증**: 앱 전역 `_verify_api_key`(헤더 `X-API-Key`, `SECURITY.API_KEY` 가 비면 검사 안 함). 어댑터는 `MOAI_API_KEY` 환경변수를 붙인다.
 - **저장**: SQLite `data/moai_decide_results.db`. 새 표는 `result_store.py` 의 `_init_db` 와 같은 방식(CREATE IF NOT EXISTS). `classify_results` 의 `source_type` 에는 넣지 않는다 — `TEXT_API.SAVE_RESULTS=false`(12-17 사용자 결정)를 존중하고, `REPORT_N2SF.EXCLUDE_SOURCE_TYPES` 를 건드리지 않기 위해서다.
-- **실측 한계**: 성공 처리량 초당 약 4건, 동시 1건 p95 0.41초 · 동시 4건 p95 1.31초 · 동시 8건 BUSY 7.5%(채택 설정, `doc/텍스트판정API_평가보고서_20261217.md` 2.1절).
+- **실측 한계**: 성공 처리량 초당 약 4건, 동시 1건 p95 0.41초 · 동시 4건 p95 1.31초 · 동시 8건 BUSY 7.5%(채택 설정, `specs/MD-014-text-classify-api/텍스트판정API_평가보고서_20261217.md` 2.1절).
 - **시험**: pytest(모델 없이 — 기존 `tests/fake_llm_server.py` 재사용), MCP 클라이언트는 SDK 의 `ClientSession` + stdio 로 시험 안에서 띄움.
 
 ## Constitution Check (moai_decide 원칙)

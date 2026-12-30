@@ -45,8 +45,8 @@ moai_decide/
 ├── tests/
 │   ├── test_backends.py                 # (신규) 프로파일별 요청 본문, 상한 자르기, 기본 mlx
 │   └── test_label_tokens.py             # (신규) 토큰 번호 대조 실패 시 차단
-└── ../doc/추론백엔드_vLLM_사용설명서_2026MMDD.md   # (신규)
-report/백엔드일치_평가보고서_2026MMDD.md            # (신규, cli_decide/report)
+└── 추론백엔드_vLLM_사용설명서_2026MMDD.md   # (신규)
+백엔드일치_평가보고서_2026MMDD.md            # (신규, 이 스펙 폴더)
 ```
 
 ## Phase 0 — Research (결정 · 근거 · 대안)
@@ -88,7 +88,7 @@ vllm serve /models/Qwen3.5-4B --enable-lora --lora-modules mc=/models/qwen35-4b-
 ```bash
 python tools/convert_lora_mlx_to_peft.py --mlx finetune/out/qwen35-4b-mc-lora --base Qwen/Qwen3.5-4B --out out/qwen35-4b-mc-lora-peft
 python tools/backend_parity.py --a http://localhost:8082 --b http://gpu-srv:8000 --model-b mc \
-  --samples tests/samples --out ../report/백엔드일치_평가보고서_2026MMDD.md
+  --samples tests/samples --out ../specs/MD-019-inference-backend-vllm/백엔드일치_평가보고서_2026MMDD.md
 ```
 
 ### quickstart (검증 절차)

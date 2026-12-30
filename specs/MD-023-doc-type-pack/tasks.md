@@ -24,7 +24,7 @@
 - [ ] T011 [US1] 응답 모델 `doc_type`, 문서 · CAD · 컨테이너 하위 항목 조립 — moai_decide/src/server/schemas.py · app.py
 - [ ] T012 [US1] 지문 등록 확인(SETS 자동 등록 아니면 `register_file`)(FR-008) — moai_decide/src/server/app.py · tests/test_policy_version.py
 - [ ] T013 [P] [US1] 평가 스크립트(top-1 · 묶음 적중 · 2위 포함 적중 · 혼동표 · 문서당 시간) — moai_decide/tools/eval_doc_type.py
-- [ ] T014 [US1] 실서버 측정 → 설명 보강 1회 → 재측정, 보고서(SC-001 · SC-003) — ../doc/문서유형판별_평가보고서_2026MMDD.md
+- [ ] T014 [US1] 실서버 측정 → 설명 보강 1회 → 재측정, 보고서(SC-001 · SC-003) — 문서유형판별_평가보고서_2026MMDD.md
 
 ## Phase 4: User Story 2 — 등급 힌트 (P2)
 - [ ] T015 [US2] 시험 먼저: 힌트 충돌 시 최종 등급 불변 · `grade_hint` · `hint_conflict`, `HINT_TO_REVIEW=true` 면 검토 사유 — moai_decide/tests/test_doc_type.py
@@ -33,7 +33,7 @@
 
 ## Phase 5: User Story 3 — 조회 · 고객 확장 (P3)
 - [ ] T018 [US3] 고객 파일로 유형 추가 · 끄기 → reload → 보기 · 지문 변경 시험 — moai_decide/tests/test_doc_type.py
-- [ ] T019 [US3] 사용설명서(유형 추가 방법 · reference 의미 · 파트너 안내 문구) — ../doc/문서유형판별_사용설명서_2026MMDD.md
+- [ ] T019 [US3] 사용설명서(유형 추가 방법 · reference 의미 · 파트너 안내 문구) — 문서유형판별_사용설명서_2026MMDD.md
 
 ## Phase 6: Polish
 - [ ] T020 design.md 응답 필드 표에 doc_type — ../doc/design.md

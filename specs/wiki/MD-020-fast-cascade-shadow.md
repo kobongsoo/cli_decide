@@ -51,7 +51,7 @@ tags:
 * [spec](<../MD-020-fast-cascade-shadow/spec.md>) - 원래 목표와 후보 비교 결과 · 보류 결정
 * [plan](<../MD-020-fast-cascade-shadow/plan.md>) - 만들지 않은 그림자 모드 설계
 * [tasks](<../MD-020-fast-cascade-shadow/tasks.md>) - 만들지 않은 작업 목록
-* [경량판정기 후보비교 평가보고서](<../../doc/경량판정기_후보비교_평가보고서_20261224.md>) - 정확도 · 시간 비교와 권고
+* [경량판정기 후보비교 평가보고서](<../MD-020-fast-cascade-shadow/경량판정기_후보비교_평가보고서_20261224.md>) - 정확도 · 시간 비교와 권고
 
 # 관련 스펙
 

@@ -19,7 +19,7 @@
 | 새 의존성 | 없음 (표준 라이브러리 `re` · `secrets` · `hashlib` · `threading` · `collections.OrderedDict`) |
 | 저장 | 복원 맵: 프로세스 메모리만. 기록: 기존 SQLite 파일의 새 표 `pseudonym_events` (원래 값 없음, `agent_guard.py` 의 `AgentGuardStore` 방식) |
 | 테스트 | `pytest` — `tests/test_sensitive_types.py` · `tests/test_pseudonym.py`(새), `tests/test_text_api.py` · `tests/test_mcp_server.py` 형식을 따름. 가짜 LLM 서버 `tests/fake_llm_server.py` 재사용 |
-| 평가 | `tools/pseudonym_eval.py`(새) — 합성 평가셋으로 SC-001~005, 결과 `doc/가역가명화_평가보고서_YYYYMMDD.md` |
+| 평가 | `tools/pseudonym_eval.py`(새) — 합성 평가셋으로 SC-001~005, 결과 `가역가명화_평가보고서_YYYYMMDD.md` |
 | 대상 환경 | 맥(MLX) · 리눅스(vLLM, MD-019) 동일. 판정 서버 단일 프로세스 |
 | 성능 목표 | 가명화 추가 지연 p95 ≤ 50ms (SC-004) |
 | 제약 | 원래 값은 응답(복원 결과)과 메모리 외 어디에도 쓰지 않음. stdio MCP 에서 print 금지(MD-029 규칙) |
@@ -53,8 +53,8 @@ moai_decide/
 │   ├── test_mcp_server.py               # (고침, 시험 추가) 두 도구
 │   └── make_pseudonym_samples.py        # (새) 합성 평가셋 생성
 └── tools/pseudonym_eval.py              # (새) SC-001~005 측정
-doc/가역가명화_평가보고서_YYYYMMDD.md     # (새) 평가 결과
-doc/가역가명화_사용설명서_YYYYMMDD.md     # (새) 게이트웨이 연동 예
+가역가명화_평가보고서_YYYYMMDD.md     # (새) 평가 결과
+가역가명화_사용설명서_YYYYMMDD.md     # (새) 게이트웨이 연동 예
 specs/wiki/MD-036-reversible-pseudonym.md # (새) 카드
 ```
 

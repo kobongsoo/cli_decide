@@ -8,7 +8,7 @@
 - **검토 반영(2026-12-21)**: 개발 권장, 3~4MD.
   - 업무 기본등급(MD-005)은 `config/business_grades.yaml` 의 **BY_CODE > BY_DC_ID > BY_FOLDER** 순서로 이미 상속된다(`src/policy/business_grades.py` `resolve_business`). 보존기간도 **같은 찾기 규칙**을 쓴다.
   - 등록부 점검(MD-012, `src/server/registry_audit.py`)은 행마다 불일치 유형 하나(`TYPE_*`)를 매긴다 → 보존기간은 이 유형을 바꾸지 않고 **별도 칸(`retention_check`)** 으로 더한다.
-  - AI 업무 추정은 택소노미 PoC에서 업무 정확도 0.689(기본) · 0.761(보강)로 목표 0.95에 닿는 문턱이 없어 `BUSINESS_GRADE.INFER=false` 를 유지했다(doc/택소노미PoC_평가보고서_20261216.md 6.4). → **1단계는 업무 코드 · dc_id · 폴더가 주어진 문서만** 보존기간을 내고, AI 추정 업무에서는 내지 않는다.
+  - AI 업무 추정은 택소노미 PoC에서 업무 정확도 0.689(기본) · 0.761(보강)로 목표 0.95에 닿는 문턱이 없어 `BUSINESS_GRADE.INFER=false` 를 유지했다(specs/MD-004-taxonomy-classify-poc/택소노미PoC_평가보고서_20261216.md 6.4). → **1단계는 업무 코드 · dc_id · 폴더가 주어진 문서만** 보존기간을 내고, AI 추정 업무에서는 내지 않는다.
 
 ## User Scenarios & Testing
 

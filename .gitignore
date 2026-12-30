@@ -30,3 +30,10 @@ moai_decide/data/ui_uploads/
 
 # [bong][2026-12-29] MD-042 부분공개 가림 사본 (고객 문서 글이 들어 있음) — 저장소에 넣지 않음
 moai_decide/data/section_copy/
+
+# [bong][2026-12-29] MD-047 기준 관리 화면의 초안 · 이력 · 승인한 판 (기관 문서 글이 들어 있음) — 저장소에 넣지 않음
+moai_decide/data/criteria_admin/
+# [bong][2026-12-30] MD-045 시뮬레이션 기록 (문서 이름 · 경로) · 후보 정책 파일
+moai_decide/data/simulations.db*
+moai_decide/config/candidates/*
+!moai_decide/config/candidates/README.md

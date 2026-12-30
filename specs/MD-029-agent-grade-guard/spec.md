@@ -1,13 +1,13 @@
 # Feature Specification: 에이전트 런타임 등급 가드 — MCP 서버 (1단계)
 
 - **Feature ID**: MD-029 · **폴더**: `specs/MD-029-agent-grade-guard/`
-- **작성일**: 2026-12-23 · **상태**: 1단계 구현됨 (observe) — `doc/에이전트등급가드_평가보고서_20261223.md`
+- **작성일**: 2026-12-23 · **상태**: 1단계 구현됨 (observe) — `에이전트등급가드_평가보고서_20261223.md`
 - **기준 커밋**: c66c19b (cli_decide, 맥북 로컬 — 커밋 안 된 작업 포함해 확인)
 - **백로그 ID**: MD-029
 - **입력(백로그 원문 요약)**: moai_decide 판정 기능을 MCP 서버 도구(classify_text · classify_file · get_grade)와 LiteLLM 등 게이트웨이의 사전 호출 가드레일로 제공해, AI 에이전트가 도구를 부르거나 외부 모델로 보내기 직전에 C/S/O를 검사한다. observe(기록만) → mask → block 단계로 운영하고 모든 판정을 감사 기록으로 남긴다. 근거: Bedrock Data Agent DLP(2026-11-23 GA, MCP 도구 호출 검사 · observe 모드), Concentric Semantic DLP Agent(12-17), Palo Alto 프롬프트 주제 탐지(12-22). 난이도 하 · 우선순위 상 · 4~6MD. 선행: MD-014 텍스트 판정 API, MCP SDK · LiteLLM 라이선스(MIT), 지연 p95 측정.
 - **검토 반영(2026-12-23)** — 개발 권장, 4~6MD → **1단계 3MD**
   1. 판정 핵심은 이미 있다: `POST /classify/text`(`src/server/app.py`, MD-014), `GET /classify/text/stats`, `GET /grades` · `POST /grades/lookup`(MD-007). 새 기능은 이것을 **MCP 도구로 감싸는 얇은 어댑터**다. 판정 로직은 바꾸지 않는다.
-  2. 실측 지연: 캐시 미적중 · 동시 1건 서버 p95 0.41초, 동시 4건 p95 1.31초, 성공 처리량은 설정과 상관없이 **초당 약 4건**(`doc/텍스트판정API_평가보고서_20261217.md` 2.1절). 에이전트 호출이 몰리면 `BUSY`(503)가 난다 → 재시도 · 실패 시 동작(fail-open/closed)을 설정으로 정해야 한다.
+  2. 실측 지연: 캐시 미적중 · 동시 1건 서버 p95 0.41초, 동시 4건 p95 1.31초, 성공 처리량은 설정과 상관없이 **초당 약 4건**(`specs/MD-014-text-classify-api/텍스트판정API_평가보고서_20261217.md` 2.1절). 에이전트 호출이 몰리면 `BUSY`(503)가 난다 → 재시도 · 실패 시 동작(fail-open/closed)을 설정으로 정해야 한다.
   3. 1단계 범위: MCP 도구 `classify_text` · `get_grade`(+ 선택 `classify_file`), 운영 모드는 **observe(기록만)** 하나, 판정마다 에이전트 · 도구 이름을 감사 기록에 남김. **LiteLLM 가드레일(`tools/litellm_guardrail.py`) · mask · block 은 2단계.**
   4. `TEXT_API.SAVE_RESULTS` 는 사용자 결정(12-17)으로 기본 저장 안 함이다. 에이전트 가드 기록은 이것과 따로, **원문 없이** 별도 표에 남긴다(N2SF 집계 · 분류 결과와 섞지 않음).
   5. 소비자: deepagent **DA-015(백로그 DP-013, 저장 전 보안 등급 검사)** 가 이 텍스트 API(또는 이 MCP 서버)를 불러 저장 승인 창에 예상 등급을 보여 준다. 두 스펙의 요청 · 응답 계약은 plan.md "계약" 절을 함께 따른다.

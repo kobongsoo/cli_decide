@@ -58,7 +58,7 @@ tags:
 * [spec](<../MD-005-business-grade-inherit/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-005-business-grade-inherit/plan.md>) - 설계 결정과 매핑 예시
 * [tasks](<../MD-005-business-grade-inherit/tasks.md>) - 작업 목록
-* [업무기본등급 사용설명서](<../../doc/업무기본등급_사용설명서_20261216.md>) - 매핑 쓰는 법, 결과 보는 법
+* [업무기본등급 사용설명서](<../MD-005-business-grade-inherit/업무기본등급_사용설명서_20261216.md>) - 매핑 쓰는 법, 결과 보는 법
 * [규칙적용순서 설명서](<../../report/규칙적용순서_설명서_20261217.md>) - 다른 규칙과 겹칠 때 누가 이기나
 
 # 관련 스펙

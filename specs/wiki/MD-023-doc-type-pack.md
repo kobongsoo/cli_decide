@@ -58,7 +58,7 @@ tags:
 * [plan](<../MD-023-doc-type-pack/plan.md>) - 처음 설계
 * [tasks-v2](<../MD-023-doc-type-pack/tasks-v2.md>) - 작업 목록
 * [spec](<../MD-023-doc-type-pack/spec.md>) · [tasks](<../MD-023-doc-type-pack/tasks.md>) - 앞 판
-* [사용설명서](<../../doc/문서유형판별_사용설명서_20261221.md>) · [평가보고서](<../../doc/문서유형판별_평가보고서_20261221.md>)
+* [사용설명서](<../MD-023-doc-type-pack/문서유형판별_사용설명서_20261221.md>) · [평가보고서](<../MD-023-doc-type-pack/문서유형판별_평가보고서_20261221.md>)
 
 # 관련 스펙
 

@@ -31,6 +31,6 @@
 - [ ] T015 [US3] 판정기 판별 통계 — src/server/result_store.py · src/server/app.py
 
 ## Phase 6: Polish
-- [ ] T016 그림자 측정과 2단계 여부 판단(SC-002 ~ SC-004) — doc/경량판정기_그림자평가보고서_YYYYMMDD.md
-- [ ] T017 [P] 사용설명서(자료 모으기 · 학습 · 통계 읽기) — doc/경량판정기_사용설명서_YYYYMMDD.md
+- [ ] T016 그림자 측정과 2단계 여부 판단(SC-002 ~ SC-004) — 경량판정기_그림자평가보고서_YYYYMMDD.md
+- [ ] T017 [P] 사용설명서(자료 모으기 · 학습 · 통계 읽기) — 경량판정기_사용설명서_YYYYMMDD.md
 - [ ] T018 전체 시험 회귀, spec.md 상태 — tests/ · specs/MD-020-fast-cascade-shadow/spec.md

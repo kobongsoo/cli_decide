@@ -42,7 +42,7 @@ moai_decide/
 ├── config/cso_policy.yaml                   # 고침 : SECRET_RULES 예시 (주석 처리된 기본값)
 ├── tests/make_secret_samples.py             # 새로 만듦 : 합성 양성 · 음성 평가셋 생성 (실행 때 무작위 값)
 ├── tests/test_secret_detector.py            # 새로 만듦 : 규칙 · 예외 · 가림 · 상향 · 트리아지 · 텍스트 API · 값 누출 검사
-└── ../report/비밀값탐지_평가보고서_YYYYMMDD.md   # 새로 만듦 (Polish)
+└── 비밀값탐지_평가보고서_YYYYMMDD.md   # 새로 만듦 (Polish)
 ```
 
 ## Phase 0 Research

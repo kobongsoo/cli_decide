@@ -118,7 +118,7 @@ kill <PID>
 | `POST` | `/reports/tags` | [bong][2026-12-17] MD-015 기존 결과에 정보시스템 · 저장소 태그 일괄 지정 (미리보기 기본) · `/reports/tags/{batch_id}/undo` 되돌리기 · `GET /reports/tags` 기록 |
 
 > 이 표는 기본 엔드포인트만 담는다. 전체 목록(검토 · 재분류 · 등급 조회 · 점검 등)은 [design.md](design.md) 8-1 표를 본다.
-> 정보시스템 태그(`options.system_id` · `options.repository`) · 리포트 · 일괄 지정의 따라 하기는 [시스템등급집계_사용설명서_20261217.md](시스템등급집계_사용설명서_20261217.md) 3 · 8 · 9장.
+> 정보시스템 태그(`options.system_id` · `options.repository`) · 리포트 · 일괄 지정의 따라 하기는 [시스템등급집계_사용설명서_20261217.md](../specs/MD-015-n2sf-system-report/시스템등급집계_사용설명서_20261217.md) 3 · 8 · 9장.
 
 ---
 

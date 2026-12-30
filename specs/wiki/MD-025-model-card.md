@@ -57,7 +57,7 @@ tags:
 * [plan-v2](<../MD-025-model-card/plan-v2.md>) - 카드 구성 · 주소 찾는 규칙 · 응답 모양
 * [tasks](<../MD-025-model-card/tasks.md>) - 작업 목록
 * [spec](<../MD-025-model-card/spec.md>) · [plan](<../MD-025-model-card/plan.md>) - 앞 판
-* [사용설명서](<../../doc/모델카드_사용설명서_20261221.md>)
+* [사용설명서](<../MD-025-model-card/모델카드_사용설명서_20261221.md>)
 
 # 관련 스펙
 

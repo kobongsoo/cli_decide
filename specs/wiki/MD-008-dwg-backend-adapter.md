@@ -58,7 +58,7 @@ tags:
 * [spec](<../MD-008-dwg-backend-adapter/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-008-dwg-backend-adapter/plan.md>) - 설계와 결정 근거
 * [tasks](<../MD-008-dwg-backend-adapter/tasks.md>) - 작업 목록과 구현 때 달라진 점
-* [DWG백엔드 사용설명서](<../../doc/DWG백엔드_사용설명서_20261216.md>) - 백엔드별 설정과 한계
+* [DWG백엔드 사용설명서](<../MD-008-dwg-backend-adapter/DWG백엔드_사용설명서_20261216.md>) - 백엔드별 설정과 한계
 * [CAD분류 사용설명서](<../../doc/CAD분류_사용설명서_20261215.md>) - CAD 분류 전체
 
 # 관련 스펙

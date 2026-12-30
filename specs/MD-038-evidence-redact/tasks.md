@@ -24,7 +24,7 @@
 - [x] T010 [P] [US1] 테스트: 서버 통합 — 가짜 LLM 으로 `/classify` 응답 JSON 전체에 원래 값 문자열 0건 (문서 · 이미지 · 음성 · CAD · 컨테이너) — tests/test_evidence_redact.py
 - [x] T011 [US1] `redact_rationale()` · `redact_response_dict()`(컨테이너 `items[]` · 구간 재귀) · `where` 만들기 구현 — src/server/evidence_redact.py
 - [x] T012 [US1] `_classify_and_save()` 저장 뒤 · 응답 직전에 `response` 채널 가림 연결, 시작 시 설정 검사 로그(원문 없음) — src/server/app.py
-- [x] T013 [US1] 실측: SC-001 · SC-002 · SC-004 표 — tools/measure_redact.py, report/근거가림_평가보고서_2026MMDD.md
+- [x] T013 [US1] 실측: SC-001 · SC-002 · SC-004 표 — tools/measure_redact.py, 근거가림_평가보고서_2026MMDD.md
 
 ## Phase 4: User Story 2 — 나가는 길마다 가림 여부 (P2)
 - [x] T014 [P] [US2] 테스트: 채널별 redact/raw — `/jobs/{id}` · 콜백 본문 · `/results` · `/results/{id}` · `/ui` 작업 보기 — tests/test_async_jobs.py, tests/test_web_ui.py
@@ -40,8 +40,8 @@
 
 ## Phase 6: Polish
 - [x] T022 [P] 인명 규칙 놓침 · 오탐 측정 (SC-005) — tools/measure_redact.py — **2026-12-28: 이름칸 · 직함 옆 기준 충족, 문장 속까지 넣으면 놓침 15% 로 미달**
-- [ ] T023 [P] 검토 담당자 3명 사람 시험 기록 (SC-003) — report/근거가림_평가보고서_2026MMDD.md — **남음: 사람이 필요**
-- [x] T024 [P] 운영 설명: `INCLUDE_EXCERPT: false` 함께 권고, 비밀값 env:, 옛 결과 DB 주의 — report/근거가림_사용설명서_2026MMDD.md
+- [ ] T023 [P] 검토 담당자 3명 사람 시험 기록 (SC-003) — 근거가림_평가보고서_2026MMDD.md — **남음: 사람이 필요**
+- [x] T024 [P] 운영 설명: `INCLUDE_EXCERPT: false` 함께 권고, 비밀값 env:, 옛 결과 DB 주의 — 근거가림_사용설명서_2026MMDD.md
 - [x] T025 wiki 카드 · 색인 한 줄 (CLAUDE.md 규칙, 진행 상태는 적지 않음) — specs/wiki/MD-038-evidence-redact.md, specs/index.md
 
 ## 의존 관계

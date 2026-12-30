@@ -59,8 +59,8 @@ tags:
 * [plan](<../MD-014-text-classify-api/plan.md>) - 설계와 결정 근거
 * [tasks](<../MD-014-text-classify-api/tasks.md>) - 작업 목록과 구현 때 달라진 점
 * [quickstart](<../MD-014-text-classify-api/quickstart.md>) - curl 예, 오류 코드 표, BUSY 때 권장 처리
-* [텍스트판정API 사용설명서](<../../doc/텍스트판정API_사용설명서_20261217.md>) - 설정과 사용법
-* [텍스트판정API 평가보고서](<../../doc/텍스트판정API_평가보고서_20261217.md>) - 정확도와 부하 시험
+* [텍스트판정API 사용설명서](<../MD-014-text-classify-api/텍스트판정API_사용설명서_20261217.md>) - 설정과 사용법
+* [텍스트판정API 평가보고서](<../MD-014-text-classify-api/텍스트판정API_평가보고서_20261217.md>) - 정확도와 부하 시험
 
 # 관련 스펙
 

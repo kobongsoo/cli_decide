@@ -40,6 +40,7 @@ from src.server.url_fetch import UrlFetchError, fetch_url, normalize_youtube_url
 SERVER_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # moai_decide
 WEB_DIR = os.path.join(SERVER_ROOT, "src", "web")
 STATIC_FILES = {"/ui": ("index.html", "text/html"), "/ui/app.js": ("app.js", "text/javascript"),
+                "/ui/criteria.js": ("criteria.js", "text/javascript"),      # [bong][2026-12-29] MD-047 [기준] 탭 (켰을 때만 화면이 부름)
                 "/ui/style.css": ("style.css", "text/css")}
 CONFIG_PATH = "/ui/config"
 OPEN_PATHS = list(STATIC_FILES) + [CONFIG_PATH]     # API 키 없이 열리는 주소 (화면 틀뿐, 자료는 없음)
@@ -117,6 +118,7 @@ class WebUiService:
         self.result_store_fn = result_store_fn
         self.policy_fn = policy_fn
         self.redact_fn = redact_fn
+        self.criteria_admin_fn = None          # [bong][2026-12-29] MD-047 : [기준] 탭을 보일지 (criteria_admin.py 가 넣음)
         self.lock = threading.Lock()
         self.jobs:dict = {}                    # 접수 번호 → 접수 (파이썬 dict 는 넣은 순서를 지킴)
         self.fast_queue = queue.Queue()        # 주소 받기 · 문서 · 이미지 · CAD
@@ -145,7 +147,9 @@ class WebUiService:
         kinds = {}
         for kind, extensions in self.groups().items():
             kinds[kind] = {"extensions": extensions, "max_mb": self.max_bytes(kind) // (1024 * 1024)}
-        return {"kinds": kinds, "url_input": bool(settings["URL_INPUT"]),
+        # [bong][2026-12-29] MD-047 : 켰을 때만 칸을 더함 (끄면 응답이 전과 같음)
+        extra = {"criteria_admin": True} if self.criteria_admin_fn is not None and self.criteria_admin_fn() else {}
+        return {**extra, "kinds": kinds, "url_input": bool(settings["URL_INPUT"]),
                 "youtube": profile is None, "needs_key": bool(self.api_key()),
                 # [bong][2026-12-29] MD-042 : 구간 띠 · 사본 단추를 보일지
                 "section_view": bool((self.settings_fn().get("SECTION_VIEW") or {}).get("ENABLED")),

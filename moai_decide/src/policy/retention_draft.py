@@ -360,15 +360,30 @@ def check_with_loader(yaml_text:str, allowed_periods:list, dispositions:list) ->
 def write_review(path:str, rows:list, draft_sha256:str):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "x", encoding="utf-8-sig", newline="") as review_file:      # utf-8-sig : 엑셀에서 한글이 깨지지 않게
-        table_writer = csv.DictWriter(review_file, fieldnames=REVIEW_COLUMNS)
-        table_writer.writeheader()
-        for row in rows:
-            values = {"action": "", "status": " ".join(row.status), "business_code": row.code, "dc_id": "", "folder": "", "name": row.name,
-                      "period": row.period, "disposition": row.disposition, "note": row.note, "source_period": row.source_period,
-                      "dept": row.dept, "description": row.description, "reason": row.reason, "cid": row.cid, "page": row.page,
-                      "block": row.block, "row": row.row, "origin_sha12": origin_sha12(code=row.code, period=row.period),
-                      "text_sha256": row.text_sha256(), "draft_sha12": draft_sha256[:12]}
-            table_writer.writerow({key: escape_cell(value) for key, value in values.items()})
+        write_review_rows(review_file=review_file, rows=review_rows(rows=rows, draft_sha256=draft_sha256))
+
+
+#------------------------------------------------------------------
+# 검토표 줄 목록  [bong][2026-12-29] MD-047 : 웹 화면도 같은 줄을 쓰도록 write_review 에서 나눔
+# -out: rows:list = [{REVIEW_COLUMNS 의 값}, …]
+#------------------------------------------------------------------
+def review_rows(rows:list, draft_sha256:str) -> list:
+    result:list = []
+    for row in rows:
+        result.append({"action": "", "status": " ".join(row.status), "business_code": row.code, "dc_id": "", "folder": "", "name": row.name,
+                       "period": row.period, "disposition": row.disposition, "note": row.note, "source_period": row.source_period,
+                       "dept": row.dept, "description": row.description, "reason": row.reason, "cid": row.cid, "page": row.page,
+                       "block": row.block, "row": row.row, "origin_sha12": origin_sha12(code=row.code, period=row.period),
+                       "text_sha256": row.text_sha256(), "draft_sha12": draft_sha256[:12]})
+    return result
+
+
+# 검토표 줄들을 열린 파일에 쓴다 (엑셀 수식으로 읽힐 글은 앞에 ' 를 붙임)
+def write_review_rows(review_file, rows:list):
+    table_writer = csv.DictWriter(review_file, fieldnames=REVIEW_COLUMNS, extrasaction="ignore")
+    table_writer.writeheader()
+    for row in rows:
+        table_writer.writerow({key: escape_cell(value) for key, value in row.items()})
 
 
 def read_review(path:str) -> list:
@@ -486,8 +501,7 @@ def load_for_compare(path:str) -> list:
     entries:list = []
 
     def add(code:str, name:str, dept:str, period:str):
-        entries.append({"code": code, "name": name, "name_key": _name_key(name), "dept": _squeeze(dept),
-                        "period": normalize_period(period), "is_ending": ENDING_MARK.search(name) is not None})
+        entries.append(_compare_entry(code=code, name=name, dept=dept, period=period))
 
     if path.endswith((".yaml", ".yml")):
         with open(path, encoding="utf-8") as rule_file:
@@ -503,11 +517,22 @@ def load_for_compare(path:str) -> list:
             seen.add(origin)
             add(code=str(key) if kind == "code" else "", name=str(rule.get("name") or ""), dept="", period=rule.get("period"))
         return entries
-    for row in read_review(path):
+    return entries_of_rows(read_review(path))
+
+
+# 검토표 줄 → 비교에 쓸 줄  [bong][2026-12-29] MD-047 : 웹 화면은 파일 없이 줄 목록을 바로 줌
+def entries_of_rows(rows:list) -> list:
+    entries:list = []
+    for row in rows:
         if row["action"].strip().lower() == "drop" or row["status"] == STATUS_UNREAD:
             continue
-        add(code=row["business_code"].strip(), name=row["name"], dept=row["dept"], period=row["period"])
+        entries.append(_compare_entry(code=row["business_code"].strip(), name=row["name"], dept=row["dept"], period=row["period"]))
     return entries
+
+
+def _compare_entry(code:str, name:str, dept:str, period:str) -> dict:
+    return {"code": code, "name": name, "name_key": _name_key(name), "dept": _squeeze(dept),
+            "period": normalize_period(period), "is_ending": ENDING_MARK.search(name) is not None}
 
 
 #------------------------------------------------------------------
@@ -637,3 +662,183 @@ def approved_head(draft_name:str, draft_sha256:str, source_line:str, disposition
             f"- 처리 : {disposition_line}",
             f"- 규칙 {counts['rules']}개 · 키가 없어 뺀 줄 {counts['no_key']} · 지운 줄 {counts['dropped']} · 원문 값을 고친 줄 {counts['changed']}",
             "- 처리(이관 · 폐기)는 권고일 뿐이며 시스템은 파일을 지우거나 옮기지 않음"]
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-047 초안 · 승인 알맹이 (명령줄 tools/retention_draft.py 와 웹 화면이 함께 씀, 파일은 쓰지 않음)
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 기준표 문서 → 초안
+# -in : doc:dict = 파서 결과, info:dict = {name, edition, source_file, source_sha256}
+# -in : periods · dispositions:list = 허용 값
+# -option : disposition_rule = 'archive30' (빈 처리를 원칙으로 채움, default='' 안 채움)
+# -out: result:dict = {rows, stats, table_rows, filled, rules, yaml_text, error}
+#------------------------------------------------------------------
+def build_draft(doc:dict, info:dict, periods:list, dispositions:list, disposition_rule:str="") -> dict:
+    # 1) 표 읽기 → 처리 원칙 → 상태
+    rows, stats = read_rows(doc=doc, allowed_periods=periods, dispositions=dispositions)
+    if not rows:
+        raise ReviewError("기준표를 찾지 못했습니다 ('단위과제' 와 '보존기간' 열이 있는 표가 없음)")
+    filled_count = apply_disposition_rule(rows=rows, rule=disposition_rule)
+    mark_status(rows=rows)
+    table_rows = [row for row in rows if not row.is_unread]
+
+    # 2) 규칙 YAML → 로더 검사
+    rules = draft_rules(rows=rows)
+    source = {"name": info["name"], "edition": info["edition"], "file": info["source_file"], "source_sha256": info["source_sha256"],
+              "disposition_rule": disposition_rule or "none"}
+    head_lines = draft_head(info=info, row_count=len(table_rows), rule_count=len(rules["BY_CODE"]), disposition_rule=disposition_rule)
+    yaml_text = render_yaml(head_lines=head_lines, source=source, rules=rules)
+    error = check_with_loader(yaml_text=yaml_text, allowed_periods=periods, dispositions=dispositions)
+    return {"rows": rows, "stats": stats, "table_rows": table_rows, "filled": filled_count, "rules": rules, "yaml_text": yaml_text, "error": error}
+
+
+#------------------------------------------------------------------
+# 검토표 → 승인본 글
+# -in : rows:list = 검토표 줄들, draft_yaml:str = 초안 글, draft_sha256:str = 초안 지문, draft_name:str = 'kma.draft.yaml'
+# -option : has_rule_values = 처리 원칙으로 채운 값이 있는지 (default=None → 초안에 적힌 대로)
+# -out: result:dict = {yaml_text, rules, counts, changed_lines, error}
+#------------------------------------------------------------------
+def build_approved(rows:list, draft_yaml:str, draft_sha256:str, draft_name:str, periods:list, dispositions:list, has_rule_values=None) -> dict:
+    rules, counts, changed_lines = approved_rules(rows=rows, draft_sha256=draft_sha256, allowed_periods=periods, dispositions=dispositions)
+    source = yaml.safe_load(draft_yaml)["SOURCE"]
+    if has_rule_values is not None:
+        source["disposition_rule"] = "archive30" if has_rule_values else "none"
+    source["draft_sha256"] = draft_sha256
+    disposition_line = "30년 이상 = 이관, 그 밖 = 폐기 원칙(archive30)으로 채운 값이 있음" if source["disposition_rule"] == "archive30" else "원문 또는 담당자가 적은 값"
+    head_lines = approved_head(draft_name=draft_name, draft_sha256=draft_sha256, source_line=f"{source['file']} (sha256 {source['source_sha256']})",
+                               disposition_line=disposition_line, counts=counts)
+    yaml_text = render_yaml(head_lines=head_lines, source=source, rules=rules)
+    return {"yaml_text": yaml_text, "rules": rules, "counts": counts, "changed_lines": changed_lines,
+            "error": check_with_loader(yaml_text=yaml_text, allowed_periods=periods, dispositions=dispositions)}
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-047 빈칸 한꺼번에 채우기 (웹 화면) — 이미 값이 있는 칸은 바꾸지 않는다
+#   => rows 는 검토표 줄(dict). 채운 칸은 changes 로 돌려주고, 저장은 부르는 쪽이 한다
+#   => 뺀 줄 · 표로 읽히지 않은 글 줄은 건드리지 않는다
+#######################################################################################################
+KEY_COLUMNS:tuple = ("business_code", "dc_id", "folder")
+CODE_NAME_WORDS:tuple = ("업무명", "업무이름", "업무", "이름")            # 업무 코드 표의 머리행 낱말 (기준표 낱말에 더해서 봄)
+CODE_CODE_WORDS:tuple = ("코드", "업무코드번호")
+
+
+def _is_fillable(row:dict) -> bool:
+    return row["action"].strip().lower() != "drop" and STATUS_UNREAD not in row["status"].split()
+
+
+#------------------------------------------------------------------
+# 처리 원칙으로 채우기 (30년 · 준영구 · 영구 = 이관, 그 밖 = 폐기). 보존기간을 못 읽은 줄은 그대로
+# -out: changes:dict = {줄 자리: {'disposition': '폐기'}}
+#------------------------------------------------------------------
+def fill_by_rule(rows:list) -> dict:
+    changes:dict = {}
+    for index, row in enumerate(rows):
+        period = normalize_period(row["period"])
+        if _is_fillable(row) and period and not row["disposition"].strip():
+            changes[index] = {"disposition": "이관" if period in LONG_PERIODS else "폐기"}
+    return changes
+
+
+#------------------------------------------------------------------
+# 업무 이름 · 코드가 있는 표에서 짝 뽑기
+# -in : tables:list = [[['업무명','코드'], ['예산','A01'], …], …]
+# -out: pairs:list = [('예산', 'A01'), …]. 머리행을 못 찾으면 ReviewError
+#------------------------------------------------------------------
+def read_code_pairs(tables:list) -> list:
+    name_words = ROLE_WORDS["task"] + list(CODE_NAME_WORDS)
+    code_words = ROLE_WORDS["code"] + list(CODE_CODE_WORDS)
+    pairs:list = []
+    has_header = False
+    for table_rows in tables:
+        name_index, code_index = None, None
+        for row in table_rows:
+            words = [PARENTHESIS.sub("", _squeeze(cell)).lower() for cell in row]
+            found_name = next((index for index, word in enumerate(words) if word in name_words), None)
+            found_code = next((index for index, word in enumerate(words) if word in code_words), None)
+            if found_name is not None and found_code is not None:
+                name_index, code_index, has_header = found_name, found_code, True
+                continue
+            if name_index is None or max(name_index, code_index) >= len(row):
+                continue
+            name, code = _tidy(row[name_index]), _tidy(row[code_index])
+            if name and code:
+                pairs.append((name, code))
+    if not has_header:
+        raise ReviewError("업무 코드 표에서 '업무명' 과 '업무코드' 열을 찾지 못했습니다. 첫 줄에 두 이름을 적어 주세요")
+    return pairs
+
+
+#------------------------------------------------------------------
+# 업무 코드 표로 채우기 : 이름이 똑같고, 양쪽에 하나뿐인 줄만
+# -out: changes:dict, counts:dict = {filled, ambiguous(여럿과 맞음), missing(코드 표에 없음)}
+#------------------------------------------------------------------
+def fill_by_codes(rows:list, pairs:list):
+    codes_by_name:dict = defaultdict(set)
+    for name, code in pairs:
+        codes_by_name[_tidy(name)].add(code)
+    rows_by_name:dict = defaultdict(list)
+    for index, row in enumerate(rows):
+        if _is_fillable(row):
+            rows_by_name[_tidy(row["name"])].append(index)
+
+    changes:dict = {}
+    counts = {"filled": 0, "ambiguous": 0, "missing": 0}
+    for name, indexes in rows_by_name.items():
+        blank_indexes = [index for index in indexes if not rows[index]["business_code"].strip()]
+        codes = codes_by_name.get(name, set())
+        if not codes:
+            counts["missing"] += len(blank_indexes)
+        elif len(codes) > 1 or len(indexes) > 1:
+            counts["ambiguous"] += len(blank_indexes)
+        elif blank_indexes:
+            changes[blank_indexes[0]] = {"business_code": next(iter(codes))}
+            counts["filled"] += 1
+    return changes, counts
+
+
+#------------------------------------------------------------------
+# 지난 판에서 이어받기 : 업무 이름과 보존기간이 모두 같은 줄만
+#   => 같은 이름 · 기간이 여럿이면 부서까지 같고 하나뿐일 때만. 그래도 여럿이면 이어받지 않음
+# -in : rows:list = 새 판 줄, old_rows:list = 지난 판 줄
+# -out: changes:dict, counts:dict = {filled, ambiguous, different(이름이나 기간이 다름)}
+#------------------------------------------------------------------
+def fill_by_carry(rows:list, old_rows:list):
+    def group(source_rows:list) -> dict:
+        grouped:dict = defaultdict(list)
+        for index, row in enumerate(source_rows):
+            period = normalize_period(row["period"])
+            if _is_fillable(row) and period:
+                grouped[(_tidy(row["name"]), period)].append(index)
+        return grouped
+
+    old_groups, new_groups = group(old_rows), group(rows)
+    changes:dict = {}
+    counts = {"filled": 0, "ambiguous": 0, "different": 0}
+    for key, new_indexes in new_groups.items():
+        old_indexes = old_groups.get(key, [])
+        if not old_indexes:
+            counts["different"] += len(new_indexes)
+            continue
+        for new_index in new_indexes:
+            matched = old_indexes
+            if len(old_indexes) > 1 or len(new_indexes) > 1:
+                dept = _squeeze(rows[new_index]["dept"])
+                same_dept_new = [index for index in new_indexes if _squeeze(rows[index]["dept"]) == dept]
+                matched = [index for index in old_indexes if _squeeze(old_rows[index]["dept"]) == dept]
+                if len(matched) != 1 or len(same_dept_new) != 1:
+                    counts["ambiguous"] += 1
+                    continue
+            old_row, new_row = old_rows[matched[0]], rows[new_index]
+            values:dict = {}
+            has_own_key = any(new_row[column].strip() for column in KEY_COLUMNS)
+            for column in KEY_COLUMNS + ("disposition",):
+                if column in KEY_COLUMNS and has_own_key:
+                    continue                                      # 이미 업무를 이은 줄에 다른 키를 섞지 않음
+                if old_row[column].strip() and not new_row[column].strip():
+                    values[column] = old_row[column].strip()
+            if values:
+                changes[new_index] = values
+                counts["filled"] += 1
+    return changes, counts

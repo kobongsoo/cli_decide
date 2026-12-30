@@ -44,7 +44,7 @@ moai_decide/
 │   └── fast_head_train.py                # 새로: 학습 · 측정
 ├── models/fast_head/                     # 새로: 판정기 파일 (git 에 올릴지는 자료 출처를 보고 정함)
 └── tests/test_fast_classifier.py         # 새로
-doc/경량판정기_사용설명서_YYYYMMDD.md · 경량판정기_그림자평가보고서_YYYYMMDD.md
+경량판정기_사용설명서_YYYYMMDD.md · 경량판정기_그림자평가보고서_YYYYMMDD.md
 ```
 
 ## Phase 0: Research

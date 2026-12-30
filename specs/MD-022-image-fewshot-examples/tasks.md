@@ -1,7 +1,7 @@
 # Tasks: MD-022 고객 이미지 유형 few-shot 등록 (1단계 — 사진)
 
 - 기준 커밋: `9cbfe52` · 입력: `spec.md`, `plan.md`
-- **진행(12-18, 브랜치 `md022-image-fewshot`)**: GPU 없이 되는 작업(가짜 임베더 thumb8 · 가짜 VLM) 끝. `[x]` 끝 · `[~]` 코드 끝 · 실모델/실서버 남음 · `[ ]` GPU 사용 가능해지면 실행. 설명서 `doc/이미지유형예시_사용설명서_20261218.md`. 계획과 다른 점: 캐시는 `.npz` 대신 JSON(`data/image_examples_cache.json`, 기본 .venv 에 numpy 없음), 시험은 pytest 대신 unittest(.venv 에 pytest 없음), 시험 전용 `MODEL: thumb8` 추가. 사용자 결정 2 · 3 · 5(research.md 8절)는 열림.
+- **진행(12-18, 브랜치 `md022-image-fewshot`)**: GPU 없이 되는 작업(가짜 임베더 thumb8 · 가짜 VLM) 끝. `[x]` 끝 · `[~]` 코드 끝 · 실모델/실서버 남음 · `[ ]` GPU 사용 가능해지면 실행. 설명서 `이미지유형예시_사용설명서_20261218.md`. 계획과 다른 점: 캐시는 `.npz` 대신 JSON(`data/image_examples_cache.json`, 기본 .venv 에 numpy 없음), 시험은 pytest 대신 unittest(.venv 에 pytest 없음), 시험 전용 `MODEL: thumb8` 추가. 사용자 결정 2 · 3 · 5(research.md 8절)는 열림.
 - 형식: `- [ ] T번호 [P] [US#] 설명 — 파일 경로` (경로는 `moai_decide/` 기준, [P] = 다른 파일이라 병렬 가능). 테스트를 구현보다 먼저 쓰고 실패를 확인한다.
 - **MVP 범위**: Phase 1~3 (US1) — 가짜 임베딩 시험 + 시험 예시 폴더로 힌트 적용을 독립 검증.
 
@@ -45,8 +45,8 @@
 
 ## Phase 6 — Polish
 
-- [ ] T017 [P] — **GPU 사용 가능해지면 실행** 평가: 고객 유형 시험 표본(양성 평가 10장+) · 무관 사진 표본으로 켬/끔 적중 · 오탐 · 시간 비교 보고서(SC-001 · SC-002) — ../report/이미지유형예시_평가보고서_2026MMDD.md
-- [x] T018 [P] 사용설명서(폴더 만들기 · 장수 권장 · 음성 예시 · 개인정보 주의 · 켜기) — ../doc/이미지유형예시_사용설명서_2026MMDD.md
+- [ ] T017 [P] — **GPU 사용 가능해지면 실행** 평가: 고객 유형 시험 표본(양성 평가 10장+) · 무관 사진 표본으로 켬/끔 적중 · 오탐 · 시간 비교 보고서(SC-001 · SC-002) — 이미지유형예시_평가보고서_2026MMDD.md
+- [x] T018 [P] 사용설명서(폴더 만들기 · 장수 권장 · 음성 예시 · 개인정보 주의 · 켜기) — 이미지유형예시_사용설명서_2026MMDD.md
 - [~] T019 [P] 서드파티 라이선스: torch(BSD-3) · transformers(Apache-2.0) · safetensors(Apache-2.0) · DINOv2 · SigLIP2 가중치(Apache-2.0, NOTICE · 출처 URL · 커밋 해시) — THIRD_PARTY_LICENSES.md
   - 12-18 : 6-2절 추가(패키지 · 가중치 라이선스). **커밋 해시 · 실제 설치 판은 T002a 반입 때 기입**
 - [~] T020 기능 끔 회귀 `tests/image_e2e_test.py` · `pytest tests/`(SC-003) — tests/

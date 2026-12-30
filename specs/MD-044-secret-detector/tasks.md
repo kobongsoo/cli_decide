@@ -43,8 +43,8 @@
 - [x] T022 [US3] 유형별 등급 · 켜기 · `ALLOW_PATTERNS`를 탐지에 반영하고 다시 읽기 때 갱신 — src/classifier/secret_detector.py, src/server/app.py
 
 ## Phase 6: Polish
-- [x] T023 [P] 평가 실행 후 보고서 작성: 재현율 · 오탐 · 시간 · 누출 0건, 유형별 표, 오탐 사례(값 없이 유형 · 이유만) — ../report/비밀값탐지_평가보고서_YYYYMMDD.md
-- [x] T024 [P] 사용설명서 작성: 켜는 법, 유형별 등급, 예외, 켤 때 재분류 안내(MD-006), detect-secrets 참고 표기 — ../report/비밀값탐지_사용설명서_YYYYMMDD.md, THIRD_PARTY_LICENSES.md(참고 한 줄)
+- [x] T023 [P] 평가 실행 후 보고서 작성: 재현율 · 오탐 · 시간 · 누출 0건, 유형별 표, 오탐 사례(값 없이 유형 · 이유만) — 비밀값탐지_평가보고서_YYYYMMDD.md
+- [x] T024 [P] 사용설명서 작성: 켜는 법, 유형별 등급, 예외, 켤 때 재분류 안내(MD-006), detect-secrets 참고 표기 — 비밀값탐지_사용설명서_YYYYMMDD.md, THIRD_PARTY_LICENSES.md(참고 한 줄)
 
 ## 의존 관계
 - T001 → T004 · T011 · T012 · T023

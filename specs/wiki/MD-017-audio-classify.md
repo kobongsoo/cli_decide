@@ -53,7 +53,7 @@ tags:
 * [spec](<../MD-017-audio-classify/spec.md>) - 요구사항 · 지원 형식 표 · 사용자 결정 4건
 * [plan](<../MD-017-audio-classify/plan.md>) - 설계와 설정 · 검증 절차
 * [tasks](<../MD-017-audio-classify/tasks.md>) - 작업 목록과 구현 중 정한 것
-* [음성분류 사용설명서](<../../doc/음성분류_사용설명서_20261218.md>) - 설정 · 검토 사유 · 제한
+* [음성분류 사용설명서](<../MD-017-audio-classify/음성분류_사용설명서_20261218.md>) - 설정 · 검토 사유 · 제한
 
 # 관련 스펙
 

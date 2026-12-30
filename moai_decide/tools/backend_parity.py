@@ -5,7 +5,7 @@
 #            --a http://localhost:8082 --backend-a mlx \
 #            --b http://gpu-srv:8000 --backend-b vllm --model-b mc \
 #            --samples tests/samples/short_text_eval.jsonl \
-#            --out ../report/백엔드일치_평가보고서_20261218.md
+#            --out ../specs/MD-019-inference-backend-vllm/백엔드일치_평가보고서_20261218.md
 # - 출처 : specs/MD-019-inference-backend-vllm (US2, FR-006, SC-002, tasks T013 · T014 · T015)
 #----------------------------------------------------------------------
 # 표본 형식 (--samples) :

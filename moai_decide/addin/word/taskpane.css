@@ -1,0 +1,27 @@
+/* MD-046 Word 작업창 모양 (폭 320px 기준) */
+:root { --ink: #1f2933; --soft: #5a6672; --line: #cfd6dd; --blue: #1a5fb4; --c: #b3261e; --s: #9a6200; --o: #2e7031; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: var(--ink); background: #fff; font: 14px/1.5 "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+main { padding: 16px; }
+h1 { margin: 0 0 4px; font-size: 18px; }
+p { margin: 0 0 8px; }
+section { margin: 0 0 16px; padding: 0 0 16px; border-bottom: 1px solid var(--line); }
+#result { border-bottom: 0; }
+.hint { color: var(--soft); font-size: 12px; }
+.warn { color: var(--c); }
+ul.warn { margin: 0 0 8px; padding-left: 18px; }
+ul.warn:empty { display: none; }
+#message { padding: 8px 10px; background: #eef2f6; }
+#message.error { color: var(--c); background: #fdeeed; }
+.grade-C { color: var(--c); } .grade-S { color: var(--s); } .grade-O { color: var(--o); }
+dl { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 8px; align-items: center; margin: 12px 0; }
+dt, dd { margin: 0; }
+progress { width: 100%; height: 10px; }
+fieldset { margin: 12px 0; padding: 8px 10px; border: 1px solid var(--line); }
+fieldset label { display: block; padding: 3px 0; }
+input[type="text"], input[type="password"] { display: block; width: 100%; margin: 2px 0 10px; padding: 6px 8px; border: 1px solid #8592a0; font: inherit; }
+button { min-height: 34px; padding: 6px 14px; border: 1px solid var(--blue); background: #fff; color: var(--blue); font: inherit; cursor: pointer; }
+button.primary { width: 100%; background: var(--blue); color: #fff; margin-bottom: 8px; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

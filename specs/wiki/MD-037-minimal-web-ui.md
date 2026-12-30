@@ -54,7 +54,7 @@ tags:
 
 * [spec](<../MD-037-minimal-web-ui/spec.md>) - 화면 · 요구사항 · 한계 · 구현 기록 (plan · tasks 는 없음)
 * [mockup.html](<../MD-037-minimal-web-ui/mockup.html>) - 눌러 보는 시안 (지어낸 자료)
-* [사용설명서](<../../report/웹화면_사용설명서_20261224.md>) - 켜는 법 · 쓰는 법 · 측정 결과
+* [사용설명서](<../MD-037-minimal-web-ui/웹화면_사용설명서_20261224.md>) - 켜는 법 · 쓰는 법 · 측정 결과
 
 # 관련 스펙
 

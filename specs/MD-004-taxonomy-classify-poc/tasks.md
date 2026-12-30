@@ -9,7 +9,7 @@
 - [x] T003 [P] 평가 스크립트용 openpyxl 개발 의존 추가(서버 의존 아님) — moai_decide/requirements-dev.txt
 
 ## Phase 2: Foundational
-- [x] T004 MpowerClassify 로더의 폐지 처리(부모째 폐지 갈래) 확인 → 결정 6 확정 — 메모: doc/택소노미PoC_평가보고서_20261216.md
+- [x] T004 MpowerClassify 로더의 폐지 처리(부모째 폐지 갈래) 확인 → 결정 6 확정 — 메모: 택소노미PoC_평가보고서_20261216.md
 - [x] T005 시험 먼저: export JSON 검증(node_count 불일치·dc_id 중복·부모 없음·순환), 폐지 노드 제외, 단계 보기 상한(10, NONE 포함), 1차 YAML 계속 로드 — moai_decide/tests/test_taxonomy.py
 - [x] T006 taxonomy_loader 구현(트리, 활성 자식, path) — moai_decide/src/policy/taxonomy_loader.py
 
@@ -27,11 +27,11 @@
 - [x] T013 [US3] 시험 먼저: 작은 가짜 xlsx(10행)로 채점 규칙(정답1·정답2, 중간 노드 경로 적중, 분류대상아님·체계에없음 → unassigned, ref_현행엔진 파싱) — moai_decide/tests/test_taxonomy.py
 - [x] T014 [US3] taxonomy_eval.py: 정답지 읽기 → VLM 판정 → 규칙 단독·VLM 단독·규칙+VLM 비교표, dc_id별 혼동표, 지연(이름 없이 dc_id) — moai_decide/tools/taxonomy_eval.py
 - [x] T015 [US3] 업종 예시 8종 로드·설명·판정 견고성 시험(SC-006) — moai_decide/tests/test_taxonomy.py
-- [x] T016 [US3] 실측 1차(발췌 기준, 8085 단독) → 평가 보고서(SC-001~005, 문턱 STOP_PROB·MIN_PROB 조정 기록) — doc/택소노미PoC_평가보고서_20261216.md
+- [x] T016 [US3] 실측 1차(발췌 기준, 8085 단독) → 평가 보고서(SC-001~005, 문턱 STOP_PROB·MIN_PROB 조정 기록) — 택소노미PoC_평가보고서_20261216.md
 
 ## Phase 6: User Story 4 — C/S/O 동시 (P2)
 - [x] T017 [US4] 추출 1회 재사용으로 등급·노드 함께 반환 — moai_decide/src/server/app.py
 
 ## Phase 7: Polish
-- [ ] T018 (미실시 — 원문 폴더 없음, 보고서 6.2) 원문 폴더 확보 시 `--docs-root` 2차 측정 — doc/택소노미PoC_평가보고서_20261216.md
-- [x] T019 2단계 결정 메모(규칙 점수 융합·빔 2·잎 수백 개 임베딩 후보 축소·descriptions.yaml 보강 목록) — doc/택소노미PoC_평가보고서_20261216.md
+- [ ] T018 (미실시 — 원문 폴더 없음, 보고서 6.2) 원문 폴더 확보 시 `--docs-root` 2차 측정 — 택소노미PoC_평가보고서_20261216.md
+- [x] T019 2단계 결정 메모(규칙 점수 융합·빔 2·잎 수백 개 임베딩 후보 축소·descriptions.yaml 보강 목록) — 택소노미PoC_평가보고서_20261216.md

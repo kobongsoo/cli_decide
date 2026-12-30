@@ -152,7 +152,7 @@ moai_decide/
 - **메일 인라인 이미지** : 본문이 `cid:` 로 참조하거나 inline 인 그림이 `INLINE_IMAGE_MIN_KB`(20) 미만이면 `skipped: inline_small` (서명 로고).
 - **라벨** : 겉 파일 결과 하나만 저장하므로 라벨도 겉 파일에만 (꼬리표 ADS · 사이드카). 압축 안을 고쳐 다시 묶지 않는다.
 - **동기 상한** : 바깥 항목 수가 `SYNC_MAX_ITEMS`(10)를 넘고 `ASYNC.ENABLED` 면 `/classify` 가 202 + `/classify/async` 안내. 비동기가 꺼져 있으면 `MAX_ITEMS` 까지 동기 처리.
-- 사용법 · 응답 예시는 `doc/압축메일분류_사용설명서_20261216.md`.
+- 사용법 · 응답 예시는 `specs/MD-011-container-recursive/압축메일분류_사용설명서_20261216.md`.
 
 ---
 
@@ -620,7 +620,7 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `POST` | `/policy/reload` | (MD-005) 업무 기본등급 매핑 파일 다시 읽기 (오류면 409, 이전 매핑 유지). **[MD-006]** 응답에 새 `policy_version` · `business_grades_fingerprint` |
 | `GET` | `/policy/retention` | (2026-12-21, MD-024) 보존 규칙 수 · 경고 · 오류 · 출처 머리 · 지문. `POST /policy/reload` 가 `retention_rules.yaml` 도 다시 읽음(오류면 이전 규칙 유지 · 409), 정책 지문 구성 요소 `retention_rules` |
 | `GET` | `/policy/version` | (MD-006) 정책 묶음 지문 · 구성 요소별 지문(경로 · 적재 시각) · 모델 · 엔진 판 · 등록 안 된 정책 파일 |
-| `GET` | `/models/card?format=json\|html\|md` | (2026-12-21, MD-025) AI 모델 카드 — 모델 · 지문(`/policy/version` 과 같음) · 정책 지문 · 엔진 판 · 평가 수치(`config/model_card.yaml`, 측정 종류 · 출처 보고서 구절 검사) · 학습 데이터(법무 검토 표시) · 데이터 처리 고지(settings.yaml 나가는 주소 loopback · 사설 · 공인 점검, 공인 주소 있으면 자동 고지 안 씀 + 경고) · 갱신 이력. HTML 은 외부 자원 없는 인쇄용 단일 파일. `MODEL_CARD.ENABLED=false` 면 503, 모르는 format 400. 규격은 `doc/모델카드_사용설명서_20261221.md` |
+| `GET` | `/models/card?format=json\|html\|md` | (2026-12-21, MD-025) AI 모델 카드 — 모델 · 지문(`/policy/version` 과 같음) · 정책 지문 · 엔진 판 · 평가 수치(`config/model_card.yaml`, 측정 종류 · 출처 보고서 구절 검사) · 학습 데이터(법무 검토 표시) · 데이터 처리 고지(settings.yaml 나가는 주소 loopback · 사설 · 공인 점검, 공인 주소 있으면 자동 고지 안 씀 + 경고) · 갱신 이력. HTML 은 외부 자원 없는 인쇄용 단일 파일. `MODEL_CARD.ENABLED=false` 면 503, 모르는 format 400. 규격은 `specs/MD-025-model-card/모델카드_사용설명서_20261221.md` |
 | `GET` | `/policy/agency-criteria` | (2026-12-17, MD-016) 적재된 기관 세부기준 — 쓰는 기관 · 호별 세부항목 수 · 지문 · 오류 · 경고 (`?items=true` 면 세부항목 목록). `POST /policy/reload` 가 기관 파일도 다시 읽음(오류면 이전 기준 유지 · 409) |
 | `GET` | `/reclassify/preview` | (MD-006) 재분류 대상 수만 계산 (`policy_version_not` · `component_changed` · `model_changed` · `since` · `until` · `grades` · `doc_ids`, 목록은 쉼표) |
 | `POST` | `/reclassify` | (MD-006) 조건으로 고른 결과를 비동기 작업(우선순위 `RECLASSIFY.PRIORITY`)으로 다시 분류 → `{batch_id, total, queued, missing}` (ASYNC.ENABLED 필요) |
@@ -639,14 +639,14 @@ CAD 오류 대응 (추가 - 2026-12-15):
 | `POST` | `/audit/batch` | (2026-12-17, MD-012) 기록물 등록부 공개구분 점검 — 본문 JSON 에 `registry_path`(서버의 CSV 경로) · `csv_text` · `rows` 중 하나. 행마다 판정(또는 같은 본문 · 같은 정책 지문 결과 재사용)과 비교해 불일치 유형(일치 · 과소 공개구분 의심 · 호수 불일치 · 과대 비공개 의심 · 부분공개(호수 미기재) · 해석 불가 · 판정 불가). 동기, 최대 `AUDIT.MAX_ROWS`(=100)행. 등급 · 검토 상태는 바꾸지 않음 |
 | `GET` | `/audit/{audit_id}` · `/audit/{audit_id}/report?format=csv\|html` | (MD-012) 점검 결과 다시 조회 · 리포트(CSV 는 등록부 행 순서 · UTF-8 BOM, HTML 은 유형별 건수(과소 의심 먼저) · 등록부 × 판정 교차표 · 호수 분포 · 행별 근거) |
 
-> 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `doc/비동기분류API_사용설명서_20261216.md`.
-> 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `doc/등급라벨_사용설명서_20261216.md`.
-> 등급 조회는 `GRADES_API.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 규격은 `doc/등급조회API_사용설명서_20261217.md`, 인덱서 · AI 프록시 계약은 `doc/MD-007_등급조회_연동계약.md`.
-> 텍스트 판정은 `TEXT_API.ENABLED: true`(기본) 일 때 열린다 (아니면 404). 규격은 `doc/텍스트판정API_사용설명서_20261217.md`, 지연 측정은 `doc/텍스트판정API_평가보고서_20261217.md`.
-> 시스템 등급 집계는 `REPORT_N2SF.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 현재 등급 규칙은 MD-007 과 같다(final_grade → code, 검토 대기면 잠정 등급과 비교해 높은 쪽). 규격은 `doc/시스템등급집계_사용설명서_20261217.md`.
-> 기관 비공개 세부기준은 `AGENCY_CRITERIA.ENABLED: true` 일 때만(기본 끔) 세부 호수 추정 뒤 기관 세부항목을 한 번 더 골라 근거에 남긴다 (등급 · 확률 불변, 기관은 설정 `DEFAULT` 하나). 세부항목 기본 등급이 판정과 다르면 트리아지 사유 `agency_criteria_mismatch`. 규격은 `doc/기관세부기준_사용설명서_20261217.md`, 측정은 `doc/기관세부기준_평가보고서_20261217.md`.
-> 등록부 점검은 `AUDIT.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 점검 결과는 같은 DB 의 `audits` · `audit_items` 테이블에 따로 저장하고, 점검 때문에 새로 판정한 결과는 `classify_results.batch_id='audit-…'` 로 남는다(점검 출처). 대응 규칙(공개구분 → 정규 값, 호수 → 등급, 호수 빈칸 처리)은 `AUDIT.DISCLOSURE_MAP` · `ITEM_TO_GRADE` · `PRIVATE_WITHOUT_ITEM` · `PARTIAL_WITHOUT_ITEM`. 코드는 `src/server/registry_audit.py` · `audit_store.py` · `audit_report.py` · `audit_api.py`. 규격은 `doc/등록부점검_사용설명서_20261217.md`, 서울 99행 측정은 `doc/등록부점검_평가보고서_20261217.md`.
-> 트리아지는 `TRIAGE.ENABLED: true`(기본) 면 분류 결과에 `review_status` 등을 붙인다. 규격은 `doc/트리아지검토_사용설명서_20261216.md`, 문턱 근거는 `doc/트리아지_보정_20261216.md`.
+> 비동기 분류는 `settings.yaml` 의 `ASYNC.ENABLED: true` 일 때만 열린다 (아니면 503). 연동 규격은 `specs/MD-001-async-classify-api/비동기분류API_사용설명서_20261216.md`.
+> 등급 라벨은 `LABEL.ENABLED: true` 와 서명 키가 있을 때만 열린다 (아니면 503). 규격은 `specs/MD-002-label-writeback/등급라벨_사용설명서_20261216.md`.
+> 등급 조회는 `GRADES_API.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 규격은 `specs/MD-007-grades-lookup-api/등급조회API_사용설명서_20261217.md`, 인덱서 · AI 프록시 계약은 `specs/MD-007-grades-lookup-api/MD-007_등급조회_연동계약.md`.
+> 텍스트 판정은 `TEXT_API.ENABLED: true`(기본) 일 때 열린다 (아니면 404). 규격은 `specs/MD-014-text-classify-api/텍스트판정API_사용설명서_20261217.md`, 지연 측정은 `specs/MD-014-text-classify-api/텍스트판정API_평가보고서_20261217.md`.
+> 시스템 등급 집계는 `REPORT_N2SF.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 현재 등급 규칙은 MD-007 과 같다(final_grade → code, 검토 대기면 잠정 등급과 비교해 높은 쪽). 규격은 `specs/MD-015-n2sf-system-report/시스템등급집계_사용설명서_20261217.md`.
+> 기관 비공개 세부기준은 `AGENCY_CRITERIA.ENABLED: true` 일 때만(기본 끔) 세부 호수 추정 뒤 기관 세부항목을 한 번 더 골라 근거에 남긴다 (등급 · 확률 불변, 기관은 설정 `DEFAULT` 하나). 세부항목 기본 등급이 판정과 다르면 트리아지 사유 `agency_criteria_mismatch`. 규격은 `specs/MD-016-agency-criteria-overlay/기관세부기준_사용설명서_20261217.md`, 측정은 `specs/MD-016-agency-criteria-overlay/기관세부기준_평가보고서_20261217.md`.
+> 등록부 점검은 `AUDIT.ENABLED: true`(기본) 일 때 열린다 (아니면 503). 점검 결과는 같은 DB 의 `audits` · `audit_items` 테이블에 따로 저장하고, 점검 때문에 새로 판정한 결과는 `classify_results.batch_id='audit-…'` 로 남는다(점검 출처). 대응 규칙(공개구분 → 정규 값, 호수 → 등급, 호수 빈칸 처리)은 `AUDIT.DISCLOSURE_MAP` · `ITEM_TO_GRADE` · `PRIVATE_WITHOUT_ITEM` · `PARTIAL_WITHOUT_ITEM`. 코드는 `src/server/registry_audit.py` · `audit_store.py` · `audit_report.py` · `audit_api.py`. 규격은 `specs/MD-012-registry-audit/등록부점검_사용설명서_20261217.md`, 서울 99행 측정은 `specs/MD-012-registry-audit/등록부점검_평가보고서_20261217.md`.
+> 트리아지는 `TRIAGE.ENABLED: true`(기본) 면 분류 결과에 `review_status` 등을 붙인다. 규격은 `specs/MD-003-triage-review/트리아지검토_사용설명서_20261216.md`, 문턱 근거는 `specs/MD-003-triage-review/트리아지_보정_20261216.md`.
 
 ### 8-2. POST /classify 요청·응답 예시
 
@@ -695,7 +695,7 @@ curl -X POST http://localhost:9100/classify \
 | 역할 | 모델 | 실행 환경 | 비고 |
 |------|------|-----------|------|
 | 텍스트 분류 (LLM) | Qwen3.5-4B-MLX-4bit + C/S/O LoRA | 로컬 mlx_vlm 서버 (포트 8082) | logits 기반 판별 |
-| 텍스트 분류 (LLM) — 리눅스 | Qwen3.5-4B 원본 + C/S/O LoRA(PEFT 변환) | vLLM 서버 (리눅스 GPU, 예: 포트 8000) — `MODELS.LLM_BACKEND: vllm` | 2026-12-18 MD-019 1단계. 같은 logits 판별, 프로파일 `BACKENDS.vllm`(top_logprobs≤20 · /tokenize 대조). 문서 · 텍스트만 — 음성 · 동영상 · 이미지(VLM 없을 때)는 `BACKEND_UNSUPPORTED`. 실서버 미검증 — `doc/추론백엔드_vLLM_사용설명서_20261218.md` |
+| 텍스트 분류 (LLM) — 리눅스 | Qwen3.5-4B 원본 + C/S/O LoRA(PEFT 변환) | vLLM 서버 (리눅스 GPU, 예: 포트 8000) — `MODELS.LLM_BACKEND: vllm` | 2026-12-18 MD-019 1단계. 같은 logits 판별, 프로파일 `BACKENDS.vllm`(top_logprobs≤20 · /tokenize 대조). 문서 · 텍스트만 — 음성 · 동영상 · 이미지(VLM 없을 때)는 `BACKEND_UNSUPPORTED`. 실서버 미검증 — `specs/MD-019-inference-backend-vllm/추론백엔드_vLLM_사용설명서_20261218.md` |
 | 이미지·장면 이해 (VLM) | Qwen4.0 | 로컬 서버 (포트 8085) | 장면 설명 생성 |
 | 음성 전사 (STT) | whisper-large-v3-turbo | 로컬 GPU (mlx-whisper) | `Decide/models/` 참조 |
 | 텍스트 임베딩 | BAAI/bge-m3 | 로컬 sentence-transformers | 유사 문서 검색 |

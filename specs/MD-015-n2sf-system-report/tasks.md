@@ -29,7 +29,7 @@
 - [x] T014 [US3] `get_grade_samples(system_id, grade, limit)`, `get_lowering_history(system_id, since, until, limit)` — `moai_decide/src/server/result_store.py` (12-17 : + `get_document_rows`(CSV) · `get_model_counts`, 범위 조건은 `_system_scope_where` 하나로 모음)
 - [x] T015 [US3] `render_html(report)`(단일 파일·인라인 CSS·`html.escape`·"시스템 등급 후보(사람 확정 필요)" 문구), `render_csv(rows)` — `moai_decide/src/server/report_n2sf.py` (12-17 : 머리에 '이 리포트의 취급 등급', CSV 수식 주입 막기, 머리글 끝에 `status`)
 - [x] T016 [US3] `format=html|csv` 응답(Content-Type·Content-Disposition 파일명) — `moai_decide/src/server/app.py` (12-17 : + `X-Report-Handling-Grade`, `samples` 인자, system_id 없는 html/csv 는 400)
-- [x] T017 [US3] 성능 시험: 10만 건 합성 DB로 JSON p95 ≤ 2초, HTML ≤ 5초 측정 기록 — `moai_decide/tests/test_n2sf_report.py`(마커 `slow`) (12-17 : unittest 라 마커 대신 `MOAI_SLOW_TESTS=1` 일 때만. HTTP p95 JSON 0.50초 · HTML 0.50초 — `doc/시스템등급리포트_성능평가보고서_20261217.md`)
+- [x] T017 [US3] 성능 시험: 10만 건 합성 DB로 JSON p95 ≤ 2초, HTML ≤ 5초 측정 기록 — `moai_decide/tests/test_n2sf_report.py`(마커 `slow`) (12-17 : unittest 라 마커 대신 `MOAI_SLOW_TESTS=1` 일 때만. HTTP p95 JSON 0.50초 · HTML 0.50초 — `시스템등급리포트_성능평가보고서_20261217.md`)
 
 ## Phase 6: User Story 4 — 기존 결과 태그 일괄 지정 (P3)
 - [x] T018 [P] [US4] 테스트: path_prefix·doc_ids 매칭, dry_run, 등급·grade_history 불변 — `moai_decide/tests/test_n2sf_report.py` (12-17 : 5개 — 안전 장치 · 되돌리기 · 재분류 뒤 태그 유지 포함)
@@ -46,7 +46,7 @@
 - 범위 밖: hwpx 제출 양식 렌더러(실제 보안성검토 산출물 양식 확보 후 별도 항목).
 
 ## 진행 기록
-- 2026-12-17 Phase 1~4(US1 · US2, MVP) 구현 · 커밋 전. 시험 `tests/test_n2sf_report.py` 27개, 전체 484 OK (skipped 6). 실서버 9115 검증 · 사용설명서 `doc/시스템등급집계_사용설명서_20261217.md`.
+- 2026-12-17 Phase 1~4(US1 · US2, MVP) 구현 · 커밋 전. 시험 `tests/test_n2sf_report.py` 27개, 전체 484 OK (skipped 6). 실서버 9115 검증 · 사용설명서 `시스템등급집계_사용설명서_20261217.md`.
   - 결정 : 다중 태그 없음(최신 결과의 태그 하나), 식별자 체계 검사 안 함(형식만), `MASK_C_SAMPLES` 기본 false(plan 값).
   - 남은 것 : Phase 5(US3 HTML/CSV · 표본 · 하향 이력 · T017 성능), Phase 6(US4 일괄 태그), Phase 7(T020 일부는 design.md 8-1 · 설명서로 함, T021 spec-v2, T022).
 - 2026-12-17 Phase 5(US3) 구현 · 커밋 전 (US1 · US2 는 05e44de). 시험 38개(느린 성능 1 건너뜀), 전체 495 OK (skipped 7). 실서버 9115 에서 JSON · HTML · CSV · MASK_C_SAMPLES=true 확인, 설명서 8장 · 성능 평가 보고서.

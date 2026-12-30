@@ -38,7 +38,7 @@ moai_decide/
 │   ├── app.py                 # GET /models/card, _unregistered_policy_files 제외 목록
 │   └── schemas.py             # ModelCardResponse(JSON)
 └── tests/test_model_card.py   # 새
-../doc/모델카드_사용설명서_20261221.md
+모델카드_사용설명서_20261221.md
 ```
 
 ## Phase 0: Research

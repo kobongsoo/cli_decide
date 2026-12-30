@@ -28,7 +28,7 @@
 - [x] T011 design.md 7장 출력 스키마 갱신 — doc/design.md
 
 ## 구현 메모 (2026-12-16)
-- 전부 구현 · 시험 끝: tests/test_policy_version.py(17) · tests/test_reclassify.py(16), 전체 260 OK. 사용설명서 `doc/정책버전재분류_사용설명서_20261216.md`.
+- 전부 구현 · 시험 끝: tests/test_policy_version.py(17) · tests/test_reclassify.py(16), 전체 260 OK. 사용설명서 `정책버전재분류_사용설명서_20261216.md`.
 - T003: cso_policy 는 policy_loader 가 아니라 app.py startup 에서 등록부에 등록 (load_policy 시그니처 유지).
 - T006a: business_grades(_load_business_grades) · taxonomy:<이름> · synonyms(_load_taxonomies) 등록, 라벨 · 콜백 policy_version = 묶음 지문, 비동기 접수 멱등 키(policy_hash)에도 묶음 지문.
 - 미확인: SC-002 1,000건 규모 (큐 기반 재시작 시험 5건으로만 확인).

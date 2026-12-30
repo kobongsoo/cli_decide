@@ -40,7 +40,7 @@
 - [x] T019 [US2] 오프라인 채점 도구 — tools/criteria_draft_eval.py
 - [x] T020 [US2] 채점 실행(SC-001 · 002 · 003) — data/criteria_draft/eval/
 - [x] T021 [US2] 초안 승인본으로 시험 서버(9116) `agency_criteria_eval.py --tag draft` vs 손작업본 `--tag on` 비교, C/S/O 41/41 동일 확인 (SC-004) — tools/agency_criteria_eval.py(그대로)
-- [x] T022 [US2] 평가보고서(조건 · 수치 · 잠정 여부 · 한계 · 다음 단계) — ../doc/규정초안생성_평가보고서_2026MMDD.md
+- [x] T022 [US2] 평가보고서(조건 · 수치 · 잠정 여부 · 한계 · 다음 단계) — 규정초안생성_평가보고서_2026MMDD.md
 
 ## Phase 5: US3 — 담당자 검토 · 승인 (P2)
 - [x] T023 [US3] 테스트: `--approve` 가 검토표 drop · 수정 반영, 다시 검사, 승인본 있으면 거부 + `_v2` 제안, 머리 주석에 승인 일시 · 초안 지문 (FR-009) — tests/test_criteria_draft.py
@@ -52,6 +52,6 @@
 
 ## Phase 7: Polish
 - [x] T027 [P] README에 초안 파일 · 승인 방법 절 — config/agency_criteria/README.md
-- [x] T028 [P] 사용설명서(설치 · 실행 · 검토표 보는 법 · 승인 · 문제 해결) — ../doc/규정초안생성_사용설명서_2026MMDD.md
+- [x] T028 [P] 사용설명서(설치 · 실행 · 검토표 보는 법 · 승인 · 문제 해결) — 규정초안생성_사용설명서_2026MMDD.md
 - [x] T029 회귀: 기존 단위 테스트 전체 통과(`tests/test_agency_criteria.py` · `tests/test_unit.py`), 판정 경로 결과 불변 — tests/
 - [x] T030 `.gitignore` 에 `data/criteria_draft/` 확인(원문 인용 · 검토표가 저장소에 들어가지 않게) — ../.gitignore

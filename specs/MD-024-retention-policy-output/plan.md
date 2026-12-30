@@ -46,7 +46,7 @@ moai_decide/
 └── tests/
     ├── test_retention_rules.py       # 새
     └── samples/retention/registry_retention.csv   # 등록부 20행
-../doc/보존기간권고_사용설명서_20261221.md
+보존기간권고_사용설명서_20261221.md
 ```
 
 ## Phase 0: Research

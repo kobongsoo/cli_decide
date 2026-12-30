@@ -434,3 +434,101 @@ def validate_zone_settings(settings:dict) -> str:
         raise ValueError(f"ZONE_CHECK.ALERT_MAX_PER_MIN 은 0 이상의 정수여야 합니다: {max_per_min}")
     _is_ok, message = check_zone_alert_target(settings)
     return message
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-047 기준 관리 화면의 관리자 키
+#   => 사람마다 다른 키로 누구인지 정한다 (화면에 적은 이름을 믿지 않음). 설정에는 키의 sha256 만 적는다
+#   => 키는 tools/make_manager_key.py 가 만드는 256비트 무작위 글이라 짐작할 수 없으므로 느린 해시를 쓰지 않는다
+#######################################################################################################
+MANAGER_KEY_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+#------------------------------------------------------------------
+# 설정의 관리자 목록 검사
+# -in : settings:dict = settings.yaml 전체 (CRITERIA_ADMIN.MANAGERS = [{NAME, KEY_SHA256}, …])
+# -out: managers:list = [(이름, 지문), …], error:str = '' 이면 정상 (틀리면 목록은 비움 → 기능이 꺼짐)
+#------------------------------------------------------------------
+def load_managers(settings:dict) -> Tuple[list, str]:
+    entries = (settings.get("CRITERIA_ADMIN") or {}).get("MANAGERS") or []
+    managers:list = []
+    if not isinstance(entries, list):
+        return [], "MANAGERS 는 목록이어야 합니다"
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return [], "MANAGERS 의 한 칸은 {NAME, KEY_SHA256} 이어야 합니다"
+        name = unicodedata.normalize("NFC", str(entry.get("NAME") or "")).strip()
+        key_sha256 = str(entry.get("KEY_SHA256") or "").strip().lower()
+        if not name or len(name) > 40:
+            return [], "관리자 이름이 비었거나 너무 깁니다"
+        if not MANAGER_KEY_SHA256.match(key_sha256):
+            return [], f"관리자 '{name}' 의 KEY_SHA256 이 sha256(64자)이 아닙니다"
+        if any(name == other_name for other_name, _ in managers):
+            return [], f"관리자 이름이 겹칩니다: {name}"
+        if any(key_sha256 == other_key for _, other_key in managers):
+            return [], f"관리자 '{name}' 의 키가 다른 관리자와 같습니다"
+        managers.append((name, key_sha256))
+    return managers, ""
+
+
+#------------------------------------------------------------------
+# 키 → 관리자 이름 (없으면 ''). 모든 관리자와 끝까지 견주어 걸리는 시간이 같게 함
+#------------------------------------------------------------------
+def manager_of_key(given_key:str, managers:list) -> str:
+    import hmac
+    given_sha256 = hashlib.sha256(str(given_key or "").encode("utf-8")).hexdigest()
+    found = ""
+    for name, key_sha256 in managers:
+        if hmac.compare_digest(given_sha256, key_sha256):
+            found = name
+    return found
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : Word 애드인 설정 검사 (틀리면 애드인만 끔)
+# -in : addin_settings:dict = 기본값을 채운 ADDIN 절, settings:dict = settings.yaml 전체
+# -out: message:str = '' 이면 정상
+#------------------------------------------------------------------
+def validate_addin_settings(addin_settings:dict, settings:dict) -> str:
+    # 1) 주소 : Office 는 HTTPS 작업창만 엶 (개발용 localhost 만 예외)
+    for name in ("PUBLIC_BASE_URL", "OFFICE_JS_URL"):
+        try:
+            parts = urllib.parse.urlsplit(str(addin_settings[name] or ""))
+            is_local = parts.hostname in ("localhost", "127.0.0.1")
+            is_plain = bool(parts.hostname) and parts.username is None and not re.search(r"[\s;,'\"<>]", parts.netloc)
+        except ValueError:
+            return f"ADDIN.{name} 주소 형식이 틀립니다."
+        if not is_plain or not (parts.scheme == "https" or (parts.scheme == "http" and is_local)):
+            return f"ADDIN.{name} 은 https:// 주소여야 합니다."
+        if name == "PUBLIC_BASE_URL" and (parts.path not in ("", "/") or parts.query or parts.fragment):
+            return "ADDIN.PUBLIC_BASE_URL 은 'https://서버이름:포트' 까지만 적습니다."
+
+    # 2) manifest 의 Id (GUID)
+    if not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", str(addin_settings["ADDIN_ID"] or "")):
+        return "ADDIN.ADDIN_ID 에 GUID 를 넣어야 합니다 (python -c 'import uuid; print(uuid.uuid4())' 로 한 번 만들어 계속 씀)."
+
+    # 3) 숫자
+    for name, minimum in (("MAX_SEND_CHARS", 1), ("RECOMMENDATION_TTL_SEC", 1), ("MAX_RECOMMENDATIONS", 1), ("KEEP_DAYS", 0), ("LIST_LIMIT", 1)):
+        value = addin_settings[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            return f"ADDIN.{name} 은 {minimum} 이상의 정수여야 합니다."
+    max_input_chars = int((settings.get("TEXT_API") or {}).get("MAX_INPUT_CHARS", 20000))
+    if addin_settings["MAX_SEND_CHARS"] > max_input_chars:
+        return f"ADDIN.MAX_SEND_CHARS 는 TEXT_API.MAX_INPUT_CHARS({max_input_chars}) 이하여야 합니다."
+    return ""
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : 확정 요청 검사 (앞뒤 공백을 뗀 값)
+# -out: message:str = '' 이면 정상
+#------------------------------------------------------------------
+def validate_addin_confirm(grade:str, reason:str, author:str) -> str:
+    if grade not in ("C", "S", "O"):
+        return "등급은 C · S · O 중 하나여야 합니다."
+    if len(reason) > 200:
+        return "사유는 200자까지 적을 수 있습니다."
+    if len(author) > 64:
+        return "이름은 64자까지 적을 수 있습니다."
+    if not (reason + author).isprintable():   # 줄바꿈 · 제어 문자 · 깨진 글자
+        return "사유와 이름에 줄바꿈이나 특수 제어 문자를 넣을 수 없습니다."
+    return ""

@@ -123,6 +123,16 @@ def free_draft_name(agency:str, out_dir:str, work_dir:str) -> str:
 # 검토표 쓰기 (모든 원문 행이 남음. 두 호에 걸친 행은 호마다 한 줄)
 #------------------------------------------------------------------
 def write_review(path:str, items:list, candidates:list, draft_sha256:str):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "x", encoding="utf-8-sig", newline="") as review_file:      # utf-8-sig : 엑셀에서 한글이 깨지지 않게
+        write_review_rows(review_file=review_file, rows=review_rows(items=items, candidates=candidates, draft_sha256=draft_sha256))
+
+
+#------------------------------------------------------------------
+# 검토표 줄 목록 만들기  [bong][2026-12-29] MD-047 : 웹 화면도 같은 줄을 쓰도록 write_review 에서 나눔
+# -out: rows:list = [{REVIEW_COLUMNS 의 일부}, …] (세부항목 줄 다음에 그 항목의 원문 행들, 맨 뒤에 미배정 행)
+#------------------------------------------------------------------
+def review_rows(items:list, candidates:list, draft_sha256:str) -> list:
     rows:list = []
     draft_sha12 = draft_sha256[:12]
     for item in items:
@@ -137,14 +147,17 @@ def write_review(path:str, items:list, candidates:list, draft_sha256:str):
     for candidate in candidates:
         if not candidate.numbers:
             rows.append(_review_row(candidate=candidate, item_id="", probability="", example=clean_example(candidate.target_text)))
+    for row in rows:
+        row["draft_sha12"] = draft_sha12
+    return rows
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "x", encoding="utf-8-sig", newline="") as review_file:      # utf-8-sig : 엑셀에서 한글이 깨지지 않게
-        table_writer = csv.DictWriter(review_file, fieldnames=REVIEW_COLUMNS, restval="")
-        table_writer.writeheader()
-        for row in rows:
-            row["draft_sha12"] = draft_sha12
-            table_writer.writerow({key: escape_cell(value) for key, value in row.items()})
+
+# 검토표 줄들을 열린 파일에 쓴다 (엑셀 수식으로 읽힐 글은 앞에 ' 를 붙임)
+def write_review_rows(review_file, rows:list):
+    table_writer = csv.DictWriter(review_file, fieldnames=REVIEW_COLUMNS, restval="", extrasaction="ignore")
+    table_writer.writeheader()
+    for row in rows:
+        table_writer.writerow({key: escape_cell(value) for key, value in row.items()})
 
 
 def _review_row(candidate, item_id:str, probability, example:str) -> dict:
@@ -155,6 +168,14 @@ def _review_row(candidate, item_id:str, probability, example:str) -> dict:
 
 
 def read_review(path:str) -> list:
+    # [bong][2026-12-29] MD-047 : 엑셀에서 그냥 'CSV' 로 저장하면 글자가 달라져 읽을 수 없음 → 무엇을 하면 되는지 알림
+    try:
+        return _read_review(path)
+    except UnicodeDecodeError:
+        raise ReviewError("검토표 글자가 UTF-8 이 아닙니다. 엑셀에서 'CSV UTF-8(쉼표로 분리)' 로 다시 저장하세요")
+
+
+def _read_review(path:str) -> list:
     with open(path, encoding="utf-8-sig", newline="") as review_file:
         rows = list(csv.DictReader(review_file))
     if not rows or any(column not in rows[0] for column in ("action", "kind", "item_id", "draft_sha12")):

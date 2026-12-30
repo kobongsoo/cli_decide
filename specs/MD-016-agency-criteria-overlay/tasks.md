@@ -23,12 +23,12 @@
 - [x] T012 [US1] 문서·이미지·동영상·CAD 분류 경로에서 세부 호수 추정 뒤 `estimate_criteria()` 호출, `apply_item_estimate` 근거 문장에 기관 세부항목 덧붙임, 적용 결과 `policy_components`에 기관 지문 포함 — moai_decide/src/server/app.py, moai_decide/src/classifier/item_estimator.py — (estimate() 안에서 매칭 → CAD 경로도 자동, Rationale 4곳 `**criteria_rationale_fields`)
 - [x] T013 [P] [US1] agency·criteria_id 컬럼(_add_missing_columns), `/statistics`에 criteria_id 집계 — moai_decide/src/server/result_store.py — (INSERT 는 그대로, 같은 트랜잭션 UPDATE — MD-015 INSERT 와 겹치지 않게)
 - [x] T014 [US1] 시험 먼저 → 구현: 세부항목 DEFAULT_GRADE ≠ 판정 등급이면 review_reason `agency_criteria_mismatch`(등급 불변) — moai_decide/tests/test_triage.py, moai_decide/src/server/triage.py — (시험은 test_agency_criteria.py `CriteriaTriageTest`, 규칙 4c, 등급 · 잠정 등급 불변, DEFAULT_TRIAGE_SETTINGS 는 안 바꿈 → triage 지문 그대로)
-- [x] T015 [US1] 검증셋 30건(담당자 세부항목 정답)으로 정답률·지연 측정(SC-001·SC-003) — moai_decide/doc/기관세부기준_평가보고서_2026MMDD.md — (잠정 — Claude 작성 41건: INJECT_ITEM 끔 0.629 · 켬 0.857, 사람 정답 없음)
+- [x] T015 [US1] 검증셋 30건(담당자 세부항목 정답)으로 정답률·지연 측정(SC-001·SC-003) — moai_decide/기관세부기준_평가보고서_2026MMDD.md — (잠정 — Claude 작성 41건: INJECT_ITEM 끔 0.629 · 켬 0.857, 사람 정답 없음)
 
 ## Phase 4: User Story 2 — 본 판정 주입 (P2, 측정 후 켬)
 - [x] T016 [US2] 시험 먼저: INJECT_CSO 켬 시 보기 B/A 설명에 요약이 붙고 CSO_MAX_CHARS 초과 시 예시 제거→자르기·경고, 끔이면 메시지 문자열 동일 — moai_decide/tests/test_agency_criteria.py
 - [x] T017 [US2] `build_cso_messages(…, agency_summary=None)`와 `LlmClassifier` 호출부 연결 — moai_decide/src/classifier/llm_classifier.py, moai_decide/src/server/app.py — (모듈 `set_cso_agency_summary()` — 문서 · 이미지 · 동영상 · 텍스트 모두 build_cso_messages 를 씀)
-- [x] T018 [US2] 평가셋 켬/끔 비교(정확도 쌍대 95% 구간·ECE·과잉 분류율, SC-004) 보고서 — moai_decide/doc/기관세부기준_평가보고서_2026MMDD.md — (짧은 텍스트 −0.025, 하한 −0.050, O 과잉 +3.8%p → SC-004 미달, INJECT_CSO 끔 유지)
+- [x] T018 [US2] 평가셋 켬/끔 비교(정확도 쌍대 95% 구간·ECE·과잉 분류율, SC-004) 보고서 — moai_decide/기관세부기준_평가보고서_2026MMDD.md — (짧은 텍스트 −0.025, 하한 −0.050, O 과잉 +3.8%p → SC-004 미달, INJECT_CSO 끔 유지)
 
 ## Phase 5: User Story 3 — 기관 선택·조회·다시 읽기 (P3)
 - [x] T019 [US3] 시험 먼저: options.agency 정상·미적재·경로 문자열 400 `UNKNOWN_AGENCY`, reload 오류 시 이전 유지 409 — moai_decide/tests/test_agency_criteria.py — reload 409 이전 유지만 (12-17 결정 3: options.agency 시험은 **하지 않음 — 요청별 기관 선택 뺌**, DEFAULT 에 경로 문자열을 넣어도 경로로 안 씀은 시험함)
@@ -37,7 +37,7 @@
 
 ## Phase 6: Polish
 - [x] T022 [P] 재분류 조건 `component_changed=agency_criteria:seoul` 동작 확인 시험(SC-005) — moai_decide/tests/test_reclassify.py — (실서버 preview 35건 확인 + 지문 시험은 test_agency_criteria.py, test_reclassify.py 는 고치지 않음)
-- [x] T023 [P] 설계서·운영 문서에 세부기준 절 추가 — moai_decide/doc/ (기존 design 문서에 새 절, 새 파일이면 agency_criteria 안내) — (doc/design.md · doc/기관세부기준_사용설명서_20261217.md · 평가보고서)
+- [x] T023 [P] 설계서·운영 문서에 세부기준 절 추가 — moai_decide/doc/ (기존 design 문서에 새 절, 새 파일이면 agency_criteria 안내) — (doc/design.md · 기관세부기준_사용설명서_20261217.md · 평가보고서)
 - [x] T024 전체 회귀 `pytest moai_decide/tests -q`, quickstart 1~5 수행 — (524 OK skipped 7, 실서버 9116)
 
 ## 의존 관계

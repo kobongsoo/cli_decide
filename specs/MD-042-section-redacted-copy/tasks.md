@@ -38,13 +38,13 @@
 ## Phase 5: User Story 3 — 웹 화면 (P3)
 
 - [x] T018 [US3] 결과 상세 구간 띠(C 빨강 · S 주황 · O 회색 · 판정 안 함 빗금) · 요약 · 사본 단추(원본 없으면 비활성) — moai_decide/src/web/app.js · moai_decide/src/web/style.css
-- [x] T019 [US3] 웹 화면 수동 확인(합성 3건) 결과를 보고서에 기록 — report/구간보기_평가보고서_<날짜>.md
+- [x] T019 [US3] 웹 화면 수동 확인(합성 3건) 결과를 보고서에 기록 — 구간보기_평가보고서_<날짜>.md
 
 ## Phase 6: Polish
 
 - [x] T020 [P] 로그 · 이력 · 응답에 구간 글이 없는지 자동 검사(SC-005), 기존 시험 묶음 회귀(test_doc_chunks · test_evidence_redact · test_triage) — moai_decide/tests/test_section_view.py
-- [x] T021 [P] 평가 보고서(SC-001~006, 과다 가림률, 남는 글자 수) — report/구간보기_평가보고서_<날짜>.md
-- [x] T022 [P] 사용설명서(켜는 법 · 두 API · 사본은 초안이라는 안내 · 2단계 docx · hwpx 계획) — report/구간보기_사용설명서_<날짜>.md
+- [x] T021 [P] 평가 보고서(SC-001~006, 과다 가림률, 남는 글자 수) — 구간보기_평가보고서_<날짜>.md
+- [x] T022 [P] 사용설명서(켜는 법 · 두 API · 사본은 초안이라는 안내 · 2단계 docx · hwpx 계획) — 구간보기_사용설명서_<날짜>.md
 
 ## 의존 관계
 

@@ -44,7 +44,7 @@ moai_decide/
 └── tests/
     ├── test_policy_profile.py            # 새로
     └── samples/trade_secret/             # 새로: 조정용 · 측정용, SOURCES.md
-doc/영업비밀정책팩_PoC평가보고서_YYYYMMDD.md
+영업비밀정책팩_PoC평가보고서_YYYYMMDD.md
 ```
 
 ## Phase 0: Research

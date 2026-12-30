@@ -44,7 +44,7 @@ moai_decide/
 ├── tests/
 │   ├── test_detectors.py             # (신규)
 │   └── samples/detectors/            # (신규) 원문 없는 시험 문서 3건
-└── ../doc/사용자정의탐지기_사용설명서_2026MMDD.md   # (신규)
+└── 사용자정의탐지기_사용설명서_2026MMDD.md   # (신규)
 ```
 
 ## Phase 0 — Research (결정 · 근거 · 대안)

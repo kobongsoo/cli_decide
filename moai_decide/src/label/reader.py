@@ -29,7 +29,7 @@ from xml.etree import ElementTree
 from src.label.bundle import GRADE_CODES, file_sha256, verify_bundle
 from src.label.tag import read_tag
 from src.label.writer import (CUSTOM_PROPS_NS, MOAI_PROPERTY_PREFIX, OFFICE_EXTENSIONS, _find_custom_part, build_copy_properties,
-                              detect_protected)
+                              detect_protected, join_long_properties)   # [bong][2026-12-30] MD-046 join_long_properties
 
 #----------------------------------------------------------------------
 # 전역 변수들 선언
@@ -210,6 +210,20 @@ def _moai_label(source:str, bundle, label_keys:dict, properties:Optional[dict] =
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : Moai* 속성 묶음을 읽고 서명을 확인한다. (파일에서 읽은 것 · Word 작업창이 보낸 것 모두)
+#   => Word 애드인은 긴 값을 나눠 쓰므로 먼저 이어 붙인다
+# -out: label:dict = _moai_label 결과
+#------------------------------------------------------------------
+def read_moai_properties(properties:dict, label_keys:dict) -> dict:
+    joined = join_long_properties(properties)
+    try:
+        bundle = json.loads(joined.get("MoaiLabelJson", ""))
+    except (ValueError, RecursionError):
+        bundle = {}                                      # 묶음이 깨졌으면 서명 확인에서 invalid 가 됨
+    return _moai_label(source=SOURCE_MOAI, bundle=bundle, label_keys=label_keys, properties=joined)
+
+
+#------------------------------------------------------------------
 # 파일에 이미 붙은 라벨을 읽는다. => 실패해도 예외를 내지 않는다 (분류를 막지 않음, FR-012)
 # -in : path:str = '/a/계약서.docx'
 # -in : label_settings:dict = merge_existing_label_settings 결과
@@ -249,11 +263,7 @@ def read_existing_labels(path:str, label_settings:dict, label_keys:dict, tag_set
 
         has_moai = any(name.startswith(MOAI_PROPERTY_PREFIX) for name in properties)
         if label_settings["READ_MOAI"] and has_moai:
-            try:
-                bundle = json.loads(properties.get("MoaiLabelJson", ""))
-            except ValueError:
-                bundle = {}                              # 묶음이 깨졌으면 서명 확인에서 invalid 가 됨
-            labels.append(_moai_label(source=SOURCE_MOAI, bundle=bundle, label_keys=label_keys, properties=properties))
+            labels.append(read_moai_properties(properties=properties, label_keys=label_keys))   # [bong][2026-12-30] MD-046 함수로 뺌
     except LabelPartError as e:
         note = e.note
     except ElementTree.ParseError:

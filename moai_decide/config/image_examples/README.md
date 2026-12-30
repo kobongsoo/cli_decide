@@ -3,7 +3,7 @@
 기관 고유 장비 · 시설 · 양식 사진을 **유형별 예시 묶음**으로 넣어 두면, 새 사진이 그 유형과 충분히 비슷할 때
 VLM 사진 판정 규칙(IMAGE_RULES) 끝에 힌트 한 줄이 붙습니다. 판정 방식(첫 토큰 A/B/C 확률)은 그대로입니다.
 
-설정 : `config/settings.yaml` 의 `FEWSHOT` (기본 꺼짐). 자세한 사용법은 `doc/이미지유형예시_사용설명서_*.md`.
+설정 : `config/settings.yaml` 의 `FEWSHOT` (기본 꺼짐). 자세한 사용법은 `specs/MD-022-image-fewshot-examples/이미지유형예시_사용설명서_*.md`.
 
 ## 폴더 규칙
 

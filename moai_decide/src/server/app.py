@@ -47,6 +47,10 @@
 #   GET  /reclassify/preview            — 재분류 대상 수만 계산 (작업은 만들지 않음)
 #   POST /reclassify                    — 조건으로 고른 결과를 비동기 작업으로 다시 분류 (ASYNC.ENABLED 필요)
 #   GET  /reclassify/{batch_id}         — 재분류 배치 진행률
+#   [bong][2026-12-30] MD-045 등급 이동 미리보기 (RECLASSIFY_SIMULATE.ENABLED, 본체 src/server/simulate_api.py — 결과 DB 에는 쓰지 않음)
+#   POST /reclassify/simulate           — 후보 정책 · 모델로 표본을 다시 판정해 봄 (ASYNC.ENABLED 필요)
+#   GET  /reclassify/simulate           — 최근 시뮬레이션 목록
+#   GET  /reclassify/simulate/{id}      — 이동 행렬 · 하향 목록 (?format=md 면 md 리포트), POST …/cancel 은 취소
 #   GET  /statistics/changes            — 기간별 등급 변경 리포트
 #   [bong][2026-12-22] MD-013 유사 문서 군집 · 대표 확정 등급 전파 (CLUSTER, 본체는 src/server/cluster.py)
 #   POST /clusters/build · GET /clusters · GET /clusters/{id} · POST /clusters/{id}/confirm · /revert
@@ -69,6 +73,9 @@
 #   GET  /grades?doc_ids=D1,D2          — 문서마다 지금 유효 등급 · 정책 버전 · 검토 상태 · 외부 AI 전송 허용 여부
 #   POST /grades/lookup                 — 같은 조회를 본문 {"doc_ids": [...]} 로 (ID 가 많을 때)
 #   [bong][2026-12-17] MD-014 짧은 텍스트 실시간 판정 (TEXT_API.ENABLED, 꺼져 있으면 404)
+#   [bong][2026-12-30] MD-046 Word 작업창 애드인 (ADDIN.ENABLED, 꺼져 있으면 404 — 본체 src/server/addin_api.py, 화면 addin/word/)
+#   GET  /addin/word/taskpane.html · manifest.xml — 작업창 · 설치 파일,  POST /addin/classify — 등급 권고 (근거 가림)
+#   POST /addin/confirm                 — 작성자 확정 → 문서에 쓸 서명된 속성 + 원문 없는 확정 기록 (GET /addin/confirmations · /stats)
 #   POST /classify/text                 — 파일 없이 텍스트로 C/S/O · 확률 · 근거 키워드 위치 (LLM 8082 만, 캐시 · 동시 한도)
 #   GET  /classify/text/stats           — 요청 수 · 캐시 적중률 · BUSY 거절 · 지연 p50 · p95
 #   [bong][2026-12-23] MD-029 에이전트 등급 가드 (AGENT_GUARD.ENABLED, 꺼져 있으면 503. MCP 어댑터는 src/server/mcp_server.py)
@@ -195,7 +202,10 @@ from src.server.result_store import get_result_store
 from src.server.result_store import use_profile_db   # [bong][2026-12-24] MD-028 정책 프로파일이면 결과 DB 를 나눔
 # [bong][2026-12-09] 보안 검사 (입력 경로 제한 · API 키)
 from src.server.security import validate_source_path, is_api_key_valid
+from src.policy.active_criteria import overlay_settings, SECTIONS as CRITERIA_SECTIONS   # [bong][2026-12-29] MD-047
+from src.server.criteria_admin import CriteriaAdminService, register_criteria_admin_routes   # [bong][2026-12-29] MD-047
 from src.server.web_ui import WebUiService, register_web_ui_routes, OPEN_PATHS as WEB_UI_OPEN_PATHS   # [bong][2026-12-24] MD-037
+from src.server.addin_api import AddinService, register_addin_routes, ADDIN_OPEN_PATHS   # [bong][2026-12-30] MD-046 Word 작업창 애드인
 # [bong][2026-12-16] MD-001 비동기 분류 : 작업 큐 · 콜백 · 콜백 주소 검사
 from src.server.security import is_callback_url_allowed
 from src.server.job_queue import JobStore, JobWorker, compute_source_hash
@@ -233,6 +243,9 @@ from src import ENGINE_VERSION
 from src.policy.policy_version import (PolicyRegistry, lora_label, short_model_name, start_call_trace,
                                        finish_call_trace, models_from_calls)
 from src.server.reclassify import (validate_criteria, select_targets, enqueue_targets, split_reclassify_mark)
+# [bong][2026-12-30] MD-045 정책 · 모델 변경 영향 시뮬레이션
+from src.server.reclassify import split_simulate_mark
+from src.server.simulate_api import SimulationService, register_simulate_routes
 from src.server.result_store import CAUSE_RECLASSIFY
 from src.server.schemas import ReclassifyRequest
 # [bong][2026-12-18] MD-021 사용자 정의 문서유형 탐지기
@@ -301,6 +314,7 @@ from src.server.result_store import (TAG_ERROR_EXPECTED_MISMATCH, TAG_ERROR_TOO_
 # ──────────────────────────────────────────────────────────────────────
 # 설정 파일 경로
 SETTINGS_PATH = os.path.join(os.path.dirname(__file__), "../../config/settings.yaml")
+MOAI_DECIDE_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), ".."))   # [bong][2026-12-29] MD-047
 
 #------------------------------------------------------------------
 # 모든 요청의 API 키를 확인한다. (FastAPI 전역 의존성)
@@ -314,7 +328,7 @@ def _verify_api_key(request:Request):
     if request.url.path == "/health":
         return   # 상태 확인은 키 없이 허용
     # [bong][2026-12-24] MD-037 : 웹 화면 틀(HTML · JS · CSS · 종류 목록)은 키 없이 열림 — 화면에서 키를 넣어야 자료가 보임
-    if request.url.path in WEB_UI_OPEN_PATHS:
+    if request.url.path in WEB_UI_OPEN_PATHS or request.url.path in ADDIN_OPEN_PATHS:   # [bong][2026-12-30] MD-046
         return
 
     given_key = request.headers.get("X-API-Key", "")
@@ -376,6 +390,8 @@ async def _lifespan(fastapi_app:FastAPI):
     startup_event()       # 설정 · 정책 · 분류기 준비
     start_async_jobs()    # [bong][2026-12-16] 비동기 분류 작업 큐 · 워커 시작 (ASYNC.ENABLED 일 때만)
     _g_web_ui.start()     # [bong][2026-12-24] MD-037 웹 화면 (WEB_UI.ENABLED 일 때만, 남은 임시 파일 정리)
+    _g_criteria_admin.start()   # [bong][2026-12-29] MD-047 기준 관리 화면 (CRITERIA_ADMIN.ENABLED 일 때만, 도중에 꺼진 초안 정리)
+    _g_addin.start()      # [bong][2026-12-30] MD-046 Word 애드인 (ADDIN.ENABLED 일 때만 로그 한 줄)
     _g_repo_scan.start()  # [bong][2026-12-23] MD-031 공유폴더 스캔 준비 (REPO_SCAN.ENABLED 일 때만, 작업 큐 다음)
     yield
     _g_repo_scan.stop()   # [bong][2026-12-23] MD-031 도는 스캔 멈춤 (작업 큐보다 먼저)
@@ -411,6 +427,10 @@ _g_llm_profile = None
 _g_item_estimator:Optional[ItemEstimator] = None
 # [bong][2026-12-29] MD-042 : 이 요청에서만 바꿔 쓸 DOC_CHUNK 값 (전 구간 다시 판정 때 조기 종료 · 상한을 끔)
 _g_chunk_overrides:contextvars.ContextVar = contextvars.ContextVar("chunk_overrides", default=None)
+
+# [bong][2026-12-30] MD-045 : 시뮬레이션 작업 하나 동안만 쓸 후보 판정기 {"simulation_id", "classifier", "is_new_model"} (아니면 None)
+#   => 전역 _g_classifier 를 바꾸면 같은 때 들어온 실시간 요청이 후보 기준으로 판정되므로 이 요청(스레드)에서만 바꾼다
+_g_simulation:contextvars.ContextVar = contextvars.ContextVar("simulation", default=None)
 
 _g_secret_rules:Optional[dict] = None   # [bong][2026-12-29] MD-044 비밀값 탐지 규칙 (SECRET_DETECT 가 꺼져 있으면 None)
 
@@ -522,6 +542,11 @@ def _load_settings() -> dict:
     if str((_g_settings.get("POLICY") or {}).get("PROFILE") or "").strip():
         for section in PUBLIC_ONLY_SECTIONS:
             _g_settings[section] = {**(_g_settings.get(section) or {}), "ENABLED": False}
+    # [bong][2026-12-29] MD-047 : 기준 관리 화면에서 승인한 판이 있으면 세부기준 · 보존기간 절에 덮어씀
+    #   => CRITERIA_ADMIN.ENABLED 가 false 면 설정을 바꾸지 않는다. 정책 프로파일(영업비밀 등)에서는 쓰지 않음
+    else:
+        for message in overlay_settings(settings=_g_settings, base_dir=MOAI_DECIDE_DIR):
+            print(message)
 
     return _g_settings
 
@@ -845,9 +870,45 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
                        doc_id:Optional[str]=None, job_id:Optional[str]=None,
                        content_sha256:Optional[str]=None, history_cause:Optional[str]=None,
                        reclassify_batch_id:Optional[str]=None) -> ClassifyResponse:
-    # 요청 시간 기록, request_id 생성
-    start_time = time.time()
+    # [bong][2026-12-30] MD-045 : 저장 앞까지를 _classify_pipeline 으로 나눔 (시뮬레이션은 저장 없이 판정만)
     request_id = str(uuid4())
+    response, response_dict, review, override_source, saved_content_sha256 = _classify_pipeline(
+        request=request, request_id=request_id, doc_id=doc_id, content_sha256=content_sha256)
+
+    # 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
+    result_store = get_result_store()
+    result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
+                             content_sha256=saved_content_sha256,
+                             policy_version=_g_policy_registry.version or None,   # [bong][2026-12-16] MD-006 정책 묶음 지문
+                             engine_version=_engine_version(), review=review,
+                             options=request.options.model_dump(mode="json"),     # [bong][2026-12-16] MD-006 재분류 때 같은 옵션으로
+                             history_cause=history_cause, reclassify_batch_id=reclassify_batch_id)
+
+    # [bong][2026-12-16] 사람 확정을 이어받았으면 이력에 남김 (누가 언제 정한 등급인지 추적)
+    if override_source is not None:
+        result_store.add_review_history(
+            request_id=request_id, action="override_kept", actor="system",
+            from_grade=response_dict["result"]["code"], to_grade=review["final_grade"],
+            from_status=None, to_status=review["review_status"],
+            reason=f"같은 문서의 사람 확정 등급 유지 (request_id={override_source['request_id']})",
+        )
+
+    # [bong][2026-12-29] MD-043 : 망 등급 위반이면 경보 (뒤에서 보냄, 실패해도 응답 · 저장은 그대로)
+    _send_zone_alert(response=response, doc_id=doc_id, content_sha256=saved_content_sha256)
+
+    return response
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-045 : 판정만 하고 저장하지 않는다 (입력 검사 → 유형별 분류 → 상향 사슬 → 트리아지 → 정책 · 모델 기록)
+# => 결과 · 이력 · 경보를 쓰는 것은 _classify_and_save 뿐이다. 여기에 쓰기를 더하면 시뮬레이션이 운영 기록을 바꾸게 되니 넣지 말 것
+# -in : request:ClassifyRequest, request_id:str = 요청 ID (표본 검토 추첨에도 씀)
+# -option : doc_id · content_sha256 = 같은 문서의 사람 확정을 찾는 열쇠
+# -out: (response, response_dict, review, override_source, saved_content_sha256)
+#------------------------------------------------------------------
+def _classify_pipeline(request:ClassifyRequest, request_id:str, doc_id:Optional[str]=None, content_sha256:Optional[str]=None):
+    # 요청 시간 기록
+    start_time = time.time()
     response:Optional[ClassifyResponse] = None
     start_call_trace()   # [bong][2026-12-16] MD-006 : 이 요청에서 부른 모델 서버 기록 시작
 
@@ -908,8 +969,7 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     response.system_id = request.options.system_id
     response.repository = request.options.repository
 
-    # 4) 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
-    result_store = get_result_store()
+    # 4) 저장할 dict
     response_dict = response.model_dump(mode="json")   # mode="json" : Enum 을 'success' 같은 문자열로 바꿔서 저장
     #==============================================================
     # [bong][2026-12-16] MD-002 : 분류에 성공한 로컬 파일은 본문 sha256 · 정책 버전 · 엔진 버전을 함께 저장
@@ -960,26 +1020,17 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     if label_info:
         result_dict["processing"] = {**(result_dict.get("processing") or {}), **label_info}
 
-    result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
-                             content_sha256=saved_content_sha256,
-                             policy_version=_g_policy_registry.version or None,   # [bong][2026-12-16] MD-006 정책 묶음 지문
-                             engine_version=_engine_version(), review=review,
-                             options=request.options.model_dump(mode="json"),     # [bong][2026-12-16] MD-006 재분류 때 같은 옵션으로
-                             history_cause=history_cause, reclassify_batch_id=reclassify_batch_id)
+    return response, response_dict, review, override_source, saved_content_sha256
 
-    # [bong][2026-12-16] 사람 확정을 이어받았으면 이력에 남김 (누가 언제 정한 등급인지 추적)
-    if override_source is not None:
-        result_store.add_review_history(
-            request_id=request_id, action="override_kept", actor="system",
-            from_grade=response_dict["result"]["code"], to_grade=review["final_grade"],
-            from_status=None, to_status=review["review_status"],
-            reason=f"같은 문서의 사람 확정 등급 유지 (request_id={override_source['request_id']})",
-        )
 
-    # [bong][2026-12-29] MD-043 : 망 등급 위반이면 경보 (뒤에서 보냄, 실패해도 응답 · 저장은 그대로)
-    _send_zone_alert(response=response, doc_id=doc_id, content_sha256=saved_content_sha256)
-
-    return response
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-045 : 이 요청에서 쓸 문서 판정기 (시뮬레이션 중이면 후보, 아니면 _g_classifier)
+#------------------------------------------------------------------
+def _active_classifier():
+    simulation = _g_simulation.get()
+    if simulation is not None:
+        return simulation["classifier"]
+    return _g_classifier
 
 
 #------------------------------------------------------------------
@@ -1144,7 +1195,7 @@ def _classify_cad(request:ClassifyRequest, request_id:str, start_time:float) -> 
     outcome, error_code, error_message = classify_cad(
         path=request.path,
         settings=settings,
-        llm_classifier=_g_classifier,
+        llm_classifier=_active_classifier(),   # [bong][2026-12-30] MD-045
         vlm_classifier=_g_vlm_classifier,
         llm_ready_check=_check_llm_ready,
         item_estimator=_g_item_estimator,   # [bong][2026-12-15] 세부 호수 추정 (그림이 판정 중에만 있어서 안에서 함)
@@ -1416,7 +1467,8 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
         )
 
     # 2) LLM 분류기 확인
-    if _g_classifier is None:
+    llm_classifier = _active_classifier()   # [bong][2026-12-30] MD-045
+    if llm_classifier is None:
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
             code="MODEL_ERROR",
@@ -1443,11 +1495,11 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
                                                        default_pages=ClassifyOptions.model_fields["max_pages"].default,
                                                        chunk_settings=chunk_settings)
         classify_result, classify_error = text_chunk_judge.judge_document(
-            extraction_stats=extraction_stats, llm_classifier=_g_classifier, chunk_settings=chunk_settings,
+            extraction_stats=extraction_stats, llm_classifier=llm_classifier, chunk_settings=chunk_settings,
             max_doc_chars=int((settings.get("LIMITS") or {}).get("MAX_DOC_CHARS", 1500)), max_pages=max_pages)
         judged_text = classify_result.get("judged_text", doc_text)
     else:
-        classify_result, classify_error = _g_classifier.classify_with_rationale(doc_text)
+        classify_result, classify_error = llm_classifier.classify_with_rationale(doc_text)
     if classify_error != 0:
         return _error_response(
             request=request, request_id=request_id, start_time=start_time,
@@ -1492,7 +1544,8 @@ def _classify_document(request:ClassifyRequest, request_id:str, start_time:float
     )
 
     # [bong][2026-12-22] MD-013 : 판정에 쓴 글의 임베딩 저장 (CLUSTER.EMBED_ENABLED 일 때만, 실패해도 분류는 그대로)
-    _g_cluster.store_embedding(request_id=request_id, text=doc_text)
+    if _g_simulation.get() is None:   # [bong][2026-12-30] MD-045 : 시뮬레이션은 군집 벡터를 남기지 않음
+        _g_cluster.store_embedding(request_id=request_id, text=doc_text)
 
     # [bong][2026-12-24] MD-034 : 기밀 원본(MD-027)과 공표 원문을 한 번에 견줌
     source_match, public_match = _g_fingerprint.match_all(request_id=request_id, full_text=fingerprint_text,
@@ -1656,6 +1709,9 @@ def health():
 # -out: message:str = 점검 결과 설명 (막을 때 오류 상세로 씀)
 #------------------------------------------------------------------
 def _check_llm_ready():
+    simulation = _g_simulation.get()   # [bong][2026-12-30] MD-045 : 후보 모델은 시뮬레이션을 만들 때 따로 점검했음
+    if simulation is not None and simulation["is_new_model"]:
+        return True, ""
     if _g_llm_selfcheck is None or _g_classifier is None:
         return True, ""   # 점검기가 없으면(분류기 초기화 전 등) 기존 흐름대로 — 분류기 없음 오류는 따로 처리
     return _g_llm_selfcheck.ensure_checked(classifier=_selfcheck_classifier())   # [bong][2026-12-24] MD-028
@@ -1665,16 +1721,18 @@ def _check_llm_ready():
 # [bong][2026-12-24] MD-028 : 어댑터 점검에 쓸 판정기. 점검 문장의 정답은 공공 기준이라, 정책 프로파일이면 정책만 공공 기준으로 바꾼 사본을 쓴다.
 # => LoRA 없는 8085 도 이 점검을 통과한다 (2026-12-24 확인: C 1.000 · S 1.000 · O 0.990). 따로 끌 필요 없음
 #------------------------------------------------------------------
-def _selfcheck_classifier():
-    if active_profile(getattr(_g_classifier, "policy", None)) is None:
-        return _g_classifier   # 공공 기준 · 시험용 가짜 판정기는 그대로
+# [bong][2026-12-30] MD-045 : classifier 인자 — 후보 모델도 같은 문장으로 점검
+def _selfcheck_classifier(classifier=None):
+    classifier = classifier or _g_classifier
+    if active_profile(getattr(classifier, "policy", None)) is None:
+        return classifier   # 공공 기준 · 시험용 가짜 판정기는 그대로
     base_path = (_load_settings().get("POLICY") or {}).get("PATH", DEFAULT_POLICY_PATH)
     if not os.path.isabs(base_path):
         base_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(SETTINGS_PATH)), "..", base_path))
     base_policy, error = load_policy(base_path)
     if error != 0:
-        return _g_classifier   # 공공 기준 파일이 없으면 점검이 실패로 끝나 판정을 막음 (안전한 쪽)
-    checker = copy.copy(_g_classifier)
+        return classifier   # 공공 기준 파일이 없으면 점검이 실패로 끝나 판정을 막음 (안전한 쪽)
+    checker = copy.copy(classifier)
     checker.policy = base_policy
     return checker
 
@@ -2755,7 +2813,7 @@ def _classify_audio(request:ClassifyRequest, request_id:str, start_time:float, a
 
     # 4) 구간 판정 (문서와 같은 LLM · 같은 입력 상한)
     max_chars = int((settings.get("LIMITS") or {}).get("MAX_DOC_CHARS", 1500))
-    outcome, classify_error = classify_audio(extract_result=extract_result, llm_classifier=_g_classifier,
+    outcome, classify_error = classify_audio(extract_result=extract_result, llm_classifier=_active_classifier(),
                                              audio_settings=audio_settings, max_chars=max_chars)
     if classify_error != 0:
         return _error_response(request=request, request_id=request_id, start_time=start_time,
@@ -3114,7 +3172,7 @@ def get_statistics():
 # [bong][2026-12-16] MD-001 비동기 분류 API (문서중앙화 연동)
 #   => 접수(POST /classify/async, 바로 202)와 처리(워커 스레드)를 나눈다.
 #   => 워커는 동기 /classify 와 같은 _classify_and_save() 를 불러 결과 형식 · 저장 방식이 똑같다.
-#   => 자세한 규격 : specs/MD-001-async-classify-api, doc/비동기분류API_사용설명서_20261216.md
+#   => 자세한 규격 : specs/MD-001-async-classify-api, specs/MD-001-async-classify-api/비동기분류API_사용설명서_20261216.md
 #######################################################################################################
 
 # 목록 조회의 status 값 (US3 의 'failed' 는 error 와 같은 뜻으로 받음)
@@ -3200,6 +3258,10 @@ def stop_async_jobs():
 def _run_async_job(job:dict) -> ClassifyResponse:
     # [bong][2026-12-16] MD-006 : 재분류 작업이면 options 안의 재분류 표시를 떼어 냄 (분류 옵션에는 넘기지 않음)
     plain_options, reclassify_mark = split_reclassify_mark(job.get("options"))
+    # [bong][2026-12-30] MD-045 : 시뮬레이션 작업이면 판정만 하고 항목에 씀 (결과 저장 없음)
+    plain_options, simulate_mark = split_simulate_mark(plain_options)
+    if simulate_mark:
+        return _g_simulate.run_job(job=job, options=plain_options, mark=simulate_mark)
     options = ClassifyOptions(**plain_options)
     classify_request = ClassifyRequest(source_type=job["source_type"], path=job["path"], options=options)
     # [bong][2026-12-16] MD-002 : 접수 때 계산한 해시('sha256:…')를 넘겨 다시 계산하지 않음
@@ -3430,7 +3492,7 @@ def retry_job_callback(job_id:str):
 #######################################################################################################
 # [bong][2026-12-16] MD-002 등급 라벨 (라벨 묶음 · 해시 조회 · 검증 · 사본/꼬리표 기록)
 #   => 등급의 기준값은 DB(결과 저장소의 request_id · 본문 sha256)다. 파일에 붙이는 것은 모두 '힌트'.
-#   => 원본 본문은 절대 고치지 않는다. 자세한 규격 : specs/MD-002-label-writeback, doc/등급라벨_사용설명서_20261216.md
+#   => 원본 본문은 절대 고치지 않는다. 자세한 규격 : specs/MD-002-label-writeback, specs/MD-002-label-writeback/등급라벨_사용설명서_20261216.md
 #######################################################################################################
 
 SHA256_HEX_PATTERN = "^[0-9a-f]{64}$"   # 본문 해시 형식 (16진수 64자)
@@ -5393,7 +5455,11 @@ def _reload_agency_criteria(settings:dict) -> str:
     previous_summary = llm_classifier_module._g_cso_agency_summary
 
     # 2) 새로 읽기
-    error = _load_agency_criteria(settings=settings)
+    # [bong][2026-12-29] MD-047 : 읽다가 뜻밖의 예외가 나도 아래 3) 으로 가서 이전 기준을 되돌리게 함 (전에는 도중 상태로 남을 수 있었음)
+    try:
+        error = _load_agency_criteria(settings=settings)
+    except Exception as e:
+        error = f"기준을 읽다가 문제가 생겼습니다 ({type(e).__name__})"
     if not error:
         return ""
 
@@ -5769,6 +5835,9 @@ def preview_reclassify(policy_version_not:Optional[str] = None, component_change
 def create_reclassify(request:ReclassifyRequest):
     job_store = _require_job_store()
     criteria = request.model_dump(exclude_none=True)
+    # [bong][2026-12-30] MD-045 : 시뮬레이션 승인 확인 (REQUIRE_FOR_RECLASSIFY 가 꺼져 있으면 아무것도 안 함)
+    simulation_id = criteria.pop("simulation_id", None)
+    _g_simulate.check_approval(simulation_id)
     criteria, selection = _select_reclassify_targets(criteria=criteria)
 
     reclassify_settings = _load_settings().get("RECLASSIFY") or {}
@@ -5791,6 +5860,8 @@ def create_reclassify(request:ReclassifyRequest):
         priority=int(reclassify_settings.get("PRIORITY", 1)),
         max_queue=int(async_settings.get("MAX_QUEUE", 1000)) + max_batch,   # 재분류는 실시간 상한과 별도로 배치 크기만큼 더 허용
     )
+    if simulation_id:   # [bong][2026-12-30] MD-045 : 어떤 시뮬레이션을 보고 시작했는지 배치 기록에 남김
+        criteria = {**criteria, "simulation_id": simulation_id}
     get_result_store().create_reclassify_batch(batch_id=batch_id, criteria=criteria,
                                                policy_version=_g_policy_registry.version or None, items=items)
     if _g_job_worker is not None:
@@ -5803,6 +5874,73 @@ def create_reclassify(request:ReclassifyRequest):
     print(f"*재분류 배치 {batch_id}: 대상 {total} · 작업 {queued_count} · 원본 없음 {total - queued_count}")
     return {"batch_id": batch_id, "total": total, "queued": queued_count, "missing": total - queued_count,
             "summary": selection["summary"]}
+
+
+#######################################################################################################
+# [bong][2026-12-30] MD-045 정책 · 모델 변경 영향 시뮬레이션 (본체는 src/server/simulate_api.py, 여기서는 이어 주기만)
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 후보 판정기 : 정책만 바꾸면 지금 판정기의 사본, 모델도 바꾸면 그 서버로 새로 만듦 (모델마다 토큰 번호가 다를 수 있어서)
+# -in : policy = CsoPolicy, model_entry:dict|None = CANDIDATE_MODELS 의 한 항목
+# -out: classifier (지금 판정기가 없으면 None)
+#------------------------------------------------------------------
+def _simulation_classifier(policy, model_entry:Optional[dict]):
+    if _g_classifier is None:
+        return None
+    if model_entry is None:
+        classifier = copy.copy(_g_classifier)
+        classifier.policy = policy
+        return classifier
+    settings = _load_settings()
+    profile = load_profile({**settings, "MODELS": {**(settings.get("MODELS") or {}), **model_entry}})
+    classifier_settings = settings.get("CLASSIFIER") or {}
+    return LlmClassifier(policy=policy, base_url=model_entry["LLM_BASE_URL"], model=model_entry.get("LLM_MODEL") or None,
+                         bias=float(classifier_settings.get("BIAS", 10.0)), top_logprobs=int(classifier_settings.get("TOP_LOGPROBS", 11)),
+                         profile=profile)
+
+
+# 후보 모델 서버에 어댑터가 제대로 붙었는지 (운영 모델과 같은 점검 문장)  -out: (통과 여부, 설명)
+def _check_simulation_model(classifier):
+    checker = LlmSelfCheck(settings=_load_settings())
+    if not checker.enabled:
+        return True, ""
+    status, message = checker.run(classifier=_selfcheck_classifier(classifier))
+    return status == "ok", message
+
+
+# 후보 모델 이름 (_current_models 와 같은 규칙이라야 '후보를 반영했는지' 를 견줄 수 있음)
+def _simulation_model_names(classifier, model_entry:dict) -> dict:
+    names = {"llm": short_model_name(classifier.model), "lora": lora_label(str(model_entry.get("LLM_ADAPTER_PATH") or ""))}
+    if classifier.backend != "mlx":
+        names["llm_backend"] = classifier.backend
+    return {name: value for name, value in names.items() if value}
+
+
+#------------------------------------------------------------------
+# 저장 없이 판정 (시뮬레이션 표시를 이 작업에서만 켬)
+# -out: response_dict:dict = 저장하지 않은 분류 응답
+#------------------------------------------------------------------
+def _judge_for_simulation(request:ClassifyRequest, request_id:str, doc_id:Optional[str], content_sha256:str, simulation:dict) -> dict:
+    token = _g_simulation.set(simulation)
+    try:
+        return _classify_pipeline(request=request, request_id=request_id, doc_id=doc_id, content_sha256=content_sha256)[1]
+    finally:
+        _g_simulation.reset(token)
+
+
+def _wake_job_worker():
+    if _g_job_worker is not None:
+        _g_job_worker.wake()
+
+
+_g_simulate = SimulationService(
+    settings_fn=lambda: _load_settings(), base_dir=MOAI_DECIDE_DIR, result_store_fn=lambda: get_result_store(),
+    job_store_fn=lambda: _g_job_store, wake_fn=_wake_job_worker, fingerprints_fn=lambda: _g_policy_registry.fingerprints(),
+    models_fn=lambda: _current_models(), policy_fn=lambda: getattr(_g_classifier, "policy", None) or _g_policy,
+    classifier_fn=lambda policy, model_entry: _simulation_classifier(policy, model_entry), check_model_fn=_check_simulation_model,
+    model_names_fn=_simulation_model_names, judge_fn=_judge_for_simulation)
+register_simulate_routes(fastapi_app=app, service=_g_simulate)   # 아래 /reclassify/{batch_id} 보다 먼저
 
 
 #----------------------------------------------------------------------
@@ -6448,7 +6586,7 @@ def _build_container_response(request:ClassifyRequest, request_id:str, start_tim
 #######################################################################################################
 # [bong][2026-12-17] MD-007 문서 ID 기준 등급 조회 (RAG · AI 활용 등급 게이트 1단계)
 #   => 인덱서 · 외부 AI 프록시가 색인 · 전송 직전에 문서 ID 묶음으로 지금 등급을 묻는다 (읽기 전용, 모델 호출 없음).
-#   => 규칙은 src/server/grades.py, 계약은 doc/MD-007_등급조회_연동계약.md
+#   => 규칙은 src/server/grades.py, 계약은 specs/MD-007-grades-lookup-api/MD-007_등급조회_연동계약.md
 #######################################################################################################
 
 #------------------------------------------------------------------
@@ -7436,11 +7574,6 @@ register_discovery_routes(fastapi_app=app, service=_g_discovery, actor_fn=_resol
 
 
 # [bong][2026-12-23] MD-031 /scans* 공유폴더 증분 스캔 (본체는 src/server/repo_scanner.py) — 워커 · 저장소는 부를 때마다 찾음
-def _wake_job_worker():
-    if _g_job_worker is not None:
-        _g_job_worker.wake()
-
-
 _g_repo_scan = RepoScanService(settings_fn=lambda: _load_settings(), job_store_fn=lambda: _g_job_store,
                                db_path_fn=lambda: get_result_store().db_path,
                                policy_version_fn=lambda: _g_policy_registry.version, wake_fn=_wake_job_worker)
@@ -7451,4 +7584,74 @@ _g_web_ui = WebUiService(settings_fn=lambda: _load_settings(), classify_fn=lambd
                          result_store_fn=lambda: get_result_store(), policy_fn=lambda: _g_policy,
                          redact_fn=lambda row: _redact_row(row=row, channel="web_ui"))   # [bong][2026-12-28] MD-038
 register_web_ui_routes(fastapi_app=app, service=_g_web_ui)
+
+# [bong][2026-12-30] MD-046 /addin/* Word 작성 시점 등급 권고 (본체는 src/server/addin_api.py) — 판정은 POST /classify/text 와 같은 함수
+_g_addin = AddinService(settings_fn=lambda: _load_settings(), classify_text_fn=lambda request: classify_text(request),
+                        db_path_fn=lambda: get_result_store().db_path, policy_fn=lambda: _g_policy, engine_version_fn=lambda: _engine_version(),
+                        lexicon_fn=lambda: _keyword_lexicon())
+register_addin_routes(fastapi_app=app, service=_g_addin)
+
+
+#==============================================================
+# [bong][2026-12-29] MD-047 기준 관리 화면 (본체는 src/server/criteria_admin.py)
+#   => 여기서는 '지금 쓰는 기준 알려 주기' 와 '기준 바꿔 끼우기' 만 한다. 다시 읽기는 POST /policy/reload 와 같은 함수
+#==============================================================
+#------------------------------------------------------------------
+# 지금 쓰는 기준 (꺼져 있거나 못 읽었으면 None)
+# -out: info:dict = {item_estimate, policy_path, agency:{key, name, edition, count, path, sha256}|None, retention:{…}|None}
+#------------------------------------------------------------------
+def _criteria_info() -> dict:
+    policy_path = str((_load_settings().get("POLICY") or {}).get("PATH") or "config/cso_policy.yaml")
+    info:dict = {"item_estimate": _g_item_estimator is not None, "policy_path": os.path.join(MOAI_DECIDE_DIR, policy_path), "agency": None, "retention": None}
+    criteria = _g_agency_criteria
+    if criteria is not None:
+        info["agency"] = {"key": criteria.key, "name": criteria.name, "edition": str(criteria.source_version or ""),
+                          "count": sum(criteria.item_counts().values()), "path": criteria.path, "sha256": criteria.fingerprint}
+    table = _g_retention.table
+    if table is not None:
+        with open(_g_retention.file_path, encoding="utf-8") as rule_file:
+            source = (yaml.safe_load(rule_file) or {}).get("SOURCE") or {}
+        source = source if isinstance(source, dict) else {}
+        info["retention"] = {"key": os.path.splitext(os.path.basename(_g_retention.file_path))[0], "name": str(source.get("name") or "보존기간 규칙"),
+                             "edition": str(source.get("edition") or ""), "count": sum(table.rule_counts().values()), "path": _g_retention.file_path,
+                             "sha256": _g_policy_registry.fingerprints().get("retention_rules", "")}
+    return info
+
+
+#------------------------------------------------------------------
+# 설정 절 하나를 바꾸고 기준을 다시 읽는다. (재시작 없이)
+#   => 실패하면 설정 · 메모리 · 정책 지문을 모두 전으로 되돌리고 까닭을 돌려준다
+# -in : kind:str = 'agency' | 'retention', section:dict = 새 설정 절
+# -out: error:str = '' 이면 성공
+#------------------------------------------------------------------
+def _apply_criteria_section(kind:str, section:dict) -> str:
+    settings = _load_settings()
+    section_name = CRITERIA_SECTIONS[kind]
+    previous_section = settings.get(section_name)
+    had_retention_rules = _g_retention.table is not None
+    settings[section_name] = section
+    try:
+        error = _reload_agency_criteria(settings=settings) if kind == "agency" else _g_retention.reload()
+    except Exception as e:                       # 파일을 읽다 난 뜻밖의 오류도 '적용 실패' 로
+        print(f"[error]_apply_criteria_section=>{type(e).__name__}: {e}")
+        error = f"기준을 읽지 못했습니다 ({type(e).__name__})"
+    if error:
+        settings[section_name] = previous_section    # 기준 자체는 다시 읽기 함수가 이미 되돌려 둠
+        if kind == "retention" and not had_retention_rules:
+            _g_retention.load()                  # 전에 꺼져 있었으면 reload 가 오류 상태를 남기므로 다시 '꺼짐' 으로
+        return error
+    if _g_text_cache is not None:
+        _g_text_cache.clear()                    # 옛 기준으로 판정한 짧은 글 결과를 다시 쓰지 않게
+    return ""
+
+
+# 지금과 다른 기준으로 판정된 결과 수 (저절로 다시 판정하지 않음 — 화면에서 알리기만 함)
+def _outdated_result_count() -> int:
+    _, selection = _select_reclassify_targets({"policy_version_not": _g_policy_registry.version})
+    return selection["summary"]["total"]
+
+
+_g_criteria_admin = CriteriaAdminService(settings_fn=lambda: _load_settings(), base_dir=MOAI_DECIDE_DIR, apply_fn=lambda kind, section: _apply_criteria_section(kind, section),
+                                         info_fn=lambda: _criteria_info(), outdated_fn=lambda: _outdated_result_count())
+register_criteria_admin_routes(fastapi_app=app, service=_g_criteria_admin, web_service=_g_web_ui)
 #==============================================================

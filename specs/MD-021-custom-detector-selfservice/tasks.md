@@ -41,7 +41,7 @@
 
 ## Phase 6 — Polish
 
-- [x] T020 [P] 사용설명서(등록 → 시험 → 승인 흐름, 경고 뜻, 9개 한도, 음성 예시 권장) — ../doc/사용자정의탐지기_사용설명서_2026MMDD.md
+- [x] T020 [P] 사용설명서(등록 → 시험 → 승인 흐름, 경고 뜻, 9개 한도, 음성 예시 권장) — 사용자정의탐지기_사용설명서_2026MMDD.md
 - [ ] T021 [P] 실서버 e2e: 시험 문서로 3단계 + 분류 + 끄기, 시간 기록(SC-001 · SC-002) — tests/detectors_e2e_test.py
   - **GPU 사용 가능해지면 실행** (2026-12-18 맥북 GPU 가 다른 학습 중이라 VLM 8085 를 띄우지 않음). 같은 흐름은 가짜 VLM 으로 tests/test_detectors.py 에서 검증함
 - [x] T022 회귀 `pytest tests/test_taxonomy.py tests/test_text_api.py tests/test_policy_version.py tests/test_reclassify.py`(SC-004) — tests/

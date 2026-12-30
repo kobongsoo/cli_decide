@@ -15,7 +15,7 @@ MODELS:
   # [bong][2026-12-18] MD-019 텍스트 LLM 추론 백엔드 : mlx = 맥 mlx_vlm 서버(지금까지) | vllm = 리눅스 GPU vLLM 서버
   #   => 비우거나 빼면 mlx. vllm 이면 LLM_BASE_URL 을 vLLM 주소(예: http://gpu-srv:8000), LLM_MODEL 을 --lora-modules 이름(예: "mc")으로
   #   => vllm 1단계는 문서 · 텍스트 판정만 (음성 · 동영상은 BACKEND_UNSUPPORTED, 이미지는 VLM_BASE_URL 이 있을 때만)
-  #   => 설명서 : doc/추론백엔드_vLLM_사용설명서_20261218.md
+  #   => 설명서 : specs/MD-019-inference-backend-vllm/추론백엔드_vLLM_사용설명서_20261218.md
   LLM_BACKEND: "mlx"
   LLM_BASE_URL: "http://localhost:8082"   # mlx_vlm 서버 (Qwen3.5-4B + C/S/O LoRA)
   LLM_MODEL: "/Volumes/데이터/project/Decide/models/Qwen3.5-4B-MLX-4bit"  # LoRA가 적용된 모델 경로
@@ -192,6 +192,17 @@ WEB_UI:
   MAX_MEDIA_MB: 500              # 음성 · 동영상 최대 크기 (유튜브는 LIMITS.MAX_DOWNLOAD_MB)
   MAX_WAITING: 20                # 한꺼번에 받아 두는 최대 건수 (넘으면 잠시 뒤에 하라고 알림)
 
+# ── 기준 관리 화면 (/ui 의 [기준] 탭) ─────────────────────
+# [bong][2026-12-29] MD-047 새로 추가 (src/server/criteria_admin.py)
+#   => 비공개 세부기준 · 기록관리기준표 문서를 화면에 넣어 초안 → 확인 → 다른 관리자 승인 → 바로 적용. 법 · 지침은 비교만 함
+#   => WEB_UI.ENABLED 도 true 여야 하고, 관리자가 1명 이상 있어야 탭이 보인다. 적용은 2명 이상부터 (만든 사람은 승인할 수 없음)
+#   => 화면에서 적용한 판은 아래 AGENCY_CRITERIA · RETENTION 값보다 앞선다 (DIR/active.json). false 로 끄면 설정 파일 값으로 돌아간다
+CRITERIA_ADMIN:
+  ENABLED: false                 # true 면 [기준] 탭이 생김
+  DIR: "data/criteria_admin"     # 초안 · 이력 · 승인한 판 (문서 글이 들어 있어 저장소에 넣지 않음). SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함
+  MANAGERS: []                   # - {NAME: "김담당", KEY_SHA256: "…"}  ← tools/make_manager_key.py 가 만들어 주는 줄
+  MAX_FILE_MB: 50                # 기준 문서 최대 크기
+
 # ── LLM 분류 서버 점검 ───────────────────────────────────
 # [bong][2026-12-09] 새로 추가 (src/classifier/llm_selfcheck.py 참고)
 #   => 8082 에 C/S/O LoRA 어댑터가 실제로 붙었는지, 정답이 분명한 문장 3개로 확인한다.
@@ -227,7 +238,7 @@ AGENCY_CRITERIA:
   DIR: "config/agency_criteria"   # 기관 파일 폴더 (서버 루트 기준 상대 경로, 바로 아래 *.yaml 만 읽음)
   DEFAULT: "seoul"           # 쓸 기관 키 (= 파일 이름, 영소문자 · 숫자 · '_')
   INJECT_ITEM: true          # true 면 세부 호수 추정 보기 설명에 세부항목 이름을 덧붙임 (ENABLED 일 때만, 호 추정 결과가 달라짐)
-                             # => 12-17 잠정 검증셋 41건 : 호 정답 0.63 → 0.86, 세부항목 정답 0.63 → 0.86 (doc/기관세부기준_평가보고서_20261217.md)
+                             # => 12-17 잠정 검증셋 41건 : 호 정답 0.63 → 0.86, 세부항목 정답 0.63 → 0.86 (specs/MD-016-agency-criteria-overlay/기관세부기준_평가보고서_20261217.md)
   INJECT_CSO: false          # true 면 C/S/O 본 판정 보기 설명에 기관 요약을 붙임 (US2 — 확률이 달라짐)
                              # => 12-17 측정 : 짧은 텍스트 159건 정확도 −0.025 (95% 구간 하한 −0.050) · O→S 과잉 +2건 → SC-004 미달, 끔 유지
   MIN_PROB: 0.4              # 세부항목 1위 확률이 이 미만이면 criteria_id 를 비움 (근거에 '매칭 없음')
@@ -361,7 +372,7 @@ LABEL:
 # [bong][2026-12-16] MD-003 확률 기반 트리아지 · 사람 검토
 #   => 판정 등급은 바꾸지 않고, 분류 결과마다 review_status(auto_confirmed | needs_review)를 붙인다.
 #   => 과소 분류(실제 C 를 S·O 로)만 유출로 이어지므로 '판정보다 높은 등급일 확률'이 문턱 이상이면 검토로 보낸다.
-#   => 문턱 근거 : doc/트리아지_보정_20261216.md (tools/triage_calibrate.py)
+#   => 문턱 근거 : specs/MD-003-triage-review/트리아지_보정_20261216.md (tools/triage_calibrate.py)
 #----------------------------------------------------------------------
 TRIAGE:
   ENABLED: true                       # false 면 review 필드를 붙이지 않음 (검토 API 는 그대로 열림)
@@ -427,7 +438,7 @@ DETECTORS:
 # [bong][2026-12-22] MD-027 기밀 원본 지문 (src/server/fingerprint_store.py, API /fingerprints)
 #   => 담당자가 등록 · 승인한 원본과 새 문서의 글이 MATCH_CONTAINMENT 이상 겹치면 최종 등급을 원본 등급까지 올린다(상향만)
 #   => 원문은 저장하지 않고 키 있는 해시 숫자만 DB 에 둔다. 켜려면 환경변수 MOAI_FINGERPRINT_KEY 를 먼저 정할 것 (openssl rand -hex 32)
-#   => 설명서 : doc/원본지문_사용설명서_20261222.md · 측정 : doc/원본지문_평가보고서_20261222.md
+#   => 설명서 : specs/MD-027-source-fingerprint/원본지문_사용설명서_20261222.md · 측정 : specs/MD-027-source-fingerprint/원본지문_평가보고서_20261222.md
 #----------------------------------------------------------------------
 FINGERPRINT:
   ENABLED: false                      # true 면 /fingerprints API 를 열고, 승인된 지문이 있으면 문서 분류 때 견줌
@@ -508,6 +519,25 @@ RECLASSIFY:
   INCLUDE_ERRORS: false               # true 면 분류 실패 결과도 대상 (기본은 성공 결과만)
 
 #----------------------------------------------------------------------
+# [bong][2026-12-30] MD-045 정책 · 모델 변경 영향 시뮬레이션 (src/server/simulate_api.py)
+#   => 정책 파일이나 모델을 바꾸기 전에 표본을 새 기준으로 판정해 보고, 등급이 어떻게 움직이는지 보여 준다. 저장 · 이력 · 경보 없음
+#   => 판정에 영향이 없는 절이라 정책 지문에는 넣지 않는다. 작업 큐를 쓰므로 ASYNC.ENABLED 도 true 여야 한다
+#----------------------------------------------------------------------
+RECLASSIFY_SIMULATE:
+  ENABLED: false                      # true 여야 /reclassify/simulate 가 열림 (false 면 503)
+  CANDIDATE_DIR: "config/candidates"  # 후보 정책 파일을 두는 폴더. 요청에는 이 안의 파일 이름만 적음
+  SAMPLE_SIZE: 300                    # 기본 표본 수 (요청의 sample_size 로 바꿈)
+  MAX_SAMPLE: 500                     # 표본 상한
+  MIN_PER_STRATUM: 3                  # 층(지금 등급 × 업무 코드 × 확장자)마다 최소 표본
+  PRIORITY: 0                         # 작업 우선순위 (재분류 1 · 실시간 5 보다 낮게)
+  DB_PATH: "data/simulations.db"      # 결과 DB 와 다른 파일
+  KEEP_DAYS: 30                       # 끝난 지 이만큼 지난 기록은 지움 (0 이면 안 지움)
+  LIST_LIMIT: 200                     # 하향 · 근거 목록 최대 줄 수 (건수는 모두 셈)
+  CANDIDATE_MODELS: {}                # 예: {lora-2027a: {LLM_BASE_URL: "http://127.0.0.1:8083", LLM_MODEL: "", LLM_ADAPTER_PATH: "…"}} (이 컴퓨터 · 사설망만)
+  REQUIRE_FOR_RECLASSIFY: false       # true 면 POST /reclassify 에 끝난 simulation_id 가 있어야 함
+  APPROVAL_TTL_HOURS: 72              # 시뮬레이션이 끝난 뒤 재분류에 쓸 수 있는 시간
+
+#----------------------------------------------------------------------
 # [bong][2026-12-16] MD-011 압축파일 · 이메일 재귀 분류 (src/loader/container_loader.py · app.py _classify_container)
 #   => zip · 7z · eml · msg 를 요청별 작업 폴더에 안전하게 풀어 항목마다 분류하고, 하위 최고 등급을 겉 등급으로 승계한다.
 #   => zip 매직이어도 아래 문서 표지가 있으면 docx · xlsx · pptx · hwpx · odt · FCStd · 3MF 같은 '문서' 로 본다.
@@ -568,6 +598,26 @@ TEXT_API:
   APPLY_TRIAGE_HINT: true     # true 면 review_status · review_reason 신호를 붙임 (TRIAGE.ENABLED 일 때, 표본 점검 없음, 검토 목록 등록 안 함)
   SAVE_RESULTS: false         # true 면 원문 없이 input_path='text:sha256:<해시>' · source_type='text' 로 결과 저장 (기본 저장 안 함 — 사용자 결정 12-17)
   METRICS_WINDOW: 1000        # /classify/text/stats 지연 분위수에 쓰는 최근 표본 수
+
+#----------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 Word 작성 시점 등급 권고 애드인 (src/server/addin_api.py · addin/word/)
+#   => 켜면 /addin/word/taskpane.html · manifest.xml 을 내보내고 /addin/classify · /addin/confirm 을 받는다
+#   => Office 는 HTTPS 작업창만 연다. 서버를 사내 인증서로 HTTPS 로 띄우거나 앞단 프록시를 둘 것 (설치 안내 : specs/MD-046-office-grade-addin/워드애드인_설치안내_*.md)
+#   => 값이 틀리면 시작 로그에 까닭을 남기고 애드인만 끈다
+#----------------------------------------------------------------------
+ADDIN:
+  ENABLED: false                  # true 여야 /addin/* 가 열림 (false 면 404)
+  PUBLIC_BASE_URL: ""             # PC 에서 보이는 서버 주소 "https://서버이름:포트" (개발은 https://localhost:9100). manifest 에 들어감
+  ADDIN_ID: ""                    # manifest 의 Id (GUID). 고객마다 한 번 만들어 바꾸지 않음
+  OFFICE_JS_URL: "https://appsforoffice.microsoft.com/lib/1/hosted/office.js"   # 망분리면 내부 사본 주소
+  MAX_SEND_CHARS: 20000           # 작업창이 보내는 본문 앞 글자 수 (TEXT_API.MAX_INPUT_CHARS 이하)
+  RECOMMENDATION_TTL_SEC: 1800    # 권고를 기억하는 시간(초). 지나면 다시 확인해야 확정됨
+  MAX_RECOMMENDATIONS: 5000       # 메모리에 두는 최대 권고 수 (넘으면 오래된 것부터 버림)
+  REQUIRE_SIGNATURE: true         # true 면 LABEL.KEYS 가 없을 때 확정을 받지 않음 (503)
+  DOWNGRADE_REASON_REQUIRED: true # 권고보다 낮게 확정하면 사유 필수
+  RECHECK_CHANGE_RATIO: 0.3       # 확정 뒤 본문 글자 수가 이만큼 바뀌면 다시 확인 안내
+  KEEP_DAYS: 365                  # 확정 기록 보관 일수 (0 이면 지우지 않음)
+  LIST_LIMIT: 1000                # /addin/confirmations 한 번에 돌려줄 최대 건수
 
 #----------------------------------------------------------------------
 # [bong][2026-12-17] MD-015 정보시스템 · 저장소 단위 등급 집계 (N2SF 보안성검토용)
@@ -635,12 +685,12 @@ AUDIT:
 #   => 지금 적재된 모델 · 지문(/policy/version 과 같은 값) · 정책 지문 · 엔진 판 + FILE 의 평가 수치 · 학습 데이터 · 고지 문구
 #      + 이 설정 파일의 바깥으로 나가는 주소 점검(이 컴퓨터 · 사설망 · 공인망)을 한 장으로 낸다 (format=json | html | md)
 #   => 공인 주소가 하나라도 있으면 '외부 전송 없음' 문구를 자동으로 쓰지 않고 경고한다
-#   => 설명서 : doc/모델카드_사용설명서_20261221.md
+#   => 설명서 : specs/MD-025-model-card/모델카드_사용설명서_20261221.md
 #----------------------------------------------------------------------
 MODEL_CARD:
   ENABLED: true                       # false 면 GET /models/card 가 503
   FILE: "config/model_card.yaml"      # 사람이 관리하는 카드 원본 (상대 경로는 moai_decide 기준)
-  DOC_DIR: "../doc"                   # 평가 보고서 폴더 (상대 경로는 moai_decide 기준). YAML 의 report 는 이 폴더 안 파일 이름만
+  DOC_DIR: "../doc"                   # 평가 보고서 폴더 (상대 경로는 moai_decide 기준). YAML 의 report 는 파일 이름만. 옆의 specs/ 스펙 폴더에서도 찾음
   FORMATS: ["json", "html", "md"]     # 허용 출력 형식 (목록 밖 format 은 400)
   SERVER_NAME: ""                     # 카드에 적을 서버 이름 (빈 값이면 컴퓨터 이름)
   PRIVATE_HOST_SUFFIXES: []           # 사설망으로 볼 기관 내부 도메인 꼬리 (예: [".corp.example.kr"]). 점 없는 이름 · .local 등은 이미 사설망
@@ -748,6 +798,7 @@ EVIDENCE_REDACT:
     results_api: redact                   # /results · /results/{id}. 감사 담당이 원문을 봐야 하면 raw
     web_ui: redact                        # /ui 판정 · 검토 화면
     mcp: redact                           # MCP 도구 결과
+    addin: redact                         # [bong][2026-12-30] MD-046 Word 작업창 응답
   STORE: raw                              # 저장 전 가림은 2단계 (지금은 raw 만)
   HASH_SECRET: "env:MOAI_REDACT_SECRET"   # 해시에 섞는 비밀값. 없으면 켤 때마다 임의 값 (다시 켜면 해시가 달라짐)
 

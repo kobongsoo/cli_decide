@@ -36,6 +36,6 @@
 - [x] T018 [US3] 제안 · 받아들임 수 — src/server/result_store.py · src/server/app.py
 
 ## Phase 6: Polish
-- [x] T019 측정 SC-001 ~ SC-005 — tools/measure_public_registry.py · doc/공개자료레지스트리_평가보고서_YYYYMMDD.md
-- [x] T020 [P] 사용설명서(등록 기준 · 거둬들인 자료 끄기 · 겹치지 않은 부분 보는 법) — doc/공개자료레지스트리_사용설명서_YYYYMMDD.md
+- [x] T019 측정 SC-001 ~ SC-005 — tools/measure_public_registry.py · 공개자료레지스트리_평가보고서_YYYYMMDD.md
+- [x] T020 [P] 사용설명서(등록 기준 · 거둬들인 자료 끄기 · 겹치지 않은 부분 보는 법) — 공개자료레지스트리_사용설명서_YYYYMMDD.md
 - [x] T021 전체 시험 회귀, spec.md 상태 — tests/ · specs/MD-034-public-registry/spec.md

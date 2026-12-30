@@ -43,7 +43,7 @@ moai_decide/
     ├── test_taxonomy.py                      # PARENT 확장 · 단층 회귀
     ├── test_doc_type.py                      # 새
     └── samples/doc_types/<유형ID>/*.{hwp,hwpx,docx,pdf}
-../doc/문서유형판별_평가보고서_2026MMDD.md · ../doc/문서유형판별_사용설명서_2026MMDD.md
+문서유형판별_평가보고서_2026MMDD.md · 문서유형판별_사용설명서_2026MMDD.md
 ```
 
 ## Phase 0: Research

@@ -30,10 +30,10 @@
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import List, Optional   # [bong][2026-12-18] MD-021 : List (탐지기 스키마)
+from typing import List, Literal, Optional   # [bong][2026-12-18] MD-021 : List (탐지기 스키마)
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_serializer   # [bong][2026-12-22] MD-026 model_serializer
+from pydantic import BaseModel, ConfigDict, Field, model_serializer   # [bong][2026-12-22] MD-026 model_serializer
 
 
 #------------------------------------------------------------------
@@ -606,6 +606,23 @@ class ReclassifyRequest(BaseModel):
     until:Optional[str] = Field(default=None, description="결과 시각 끝 (날짜만이면 그날 끝까지)")
     grades:Optional[list] = Field(default=None, description="지금 최종 등급 ['C', 'S', 'O']")
     doc_ids:Optional[list] = Field(default=None, description="문서 ID 목록 (doc_id 없던 결과는 입력 경로)")
+    # [bong][2026-12-30] MD-045 : 미리 본 시뮬레이션 (RECLASSIFY_SIMULATE.REQUIRE_FOR_RECLASSIFY 가 켜져 있으면 필수)
+    simulation_id:Optional[str] = Field(default=None, description="이 재분류의 영향을 미리 본 시뮬레이션 ID")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-045 등급 이동 미리보기 (POST /reclassify/simulate)
+#------------------------------------------------------------------
+class SimulateRequest(BaseModel):
+    """후보 기준으로 표본을 다시 판정해 보는 요청 (저장 없음)"""
+    model_config = ConfigDict(extra="forbid")   # 모델 주소 같은 모르는 칸은 조용히 무시하지 않고 거절
+    candidate_policy:Optional[str] = Field(default=None, max_length=200, description="후보 폴더 안의 정책 파일 이름")
+    candidate_model:Optional[str] = Field(default=None, max_length=100, description="CANDIDATE_MODELS 에 등록한 이름")
+    criteria:Optional[ReclassifyRequest] = Field(default=None, description="대상 조건 (없으면 최신 성공 결과 전부)")
+    sample_size:Optional[int] = Field(default=None, description="표본 수 (없으면 SAMPLE_SIZE)")
+    seed:Optional[int] = Field(default=None, ge=0, lt=2 ** 63, description="같은 값이면 같은 표본")
+    baseline:Literal["stored", "rerun"] = Field(default="stored", description="stored=저장된 판정과, rerun=지금 기준으로 다시 판정한 것과 견줌")
+    requested_by:str = Field(default="", max_length=64, description="만든 사람")
 
 
 #------------------------------------------------------------------
@@ -655,6 +672,34 @@ class TextContext(str, Enum):
     PASTE = "paste"     # 복사 · 붙여넣기 내용
     EMAIL = "email"     # 메일 본문
     OTHER = "other"     # 기타
+    OFFICE = "office"   # [bong][2026-12-30] MD-046 Word 작업창 애드인
+
+
+# [bong][2026-12-30] MD-046 Word 작업창 애드인 (/addin/*)
+class AddinClassifyRequest(BaseModel):
+    """작업창이 보내는 본문 앞부분"""
+    text:str = Field(description="본문 앞 ADDIN.MAX_SEND_CHARS 자")
+    sent_chars:int = Field(default=0, ge=0, description="보낸 글자 수 (작업창이 셈)")
+    body_chars:int = Field(default=0, ge=0, description="본문 전체 글자 수 (작업창이 셈)")
+    doc_name:str = Field(default="", max_length=1000, description="문서 이름. 해시로만 남김")
+
+
+class AddinConfirmRequest(BaseModel):
+    """작성자가 고른 등급"""
+    recommendation_id:str = Field(max_length=64, description="POST /addin/classify 가 준 권고 번호")
+    confirmed_grade:str = Field(max_length=8, description="C | S | O")
+    reason:str = Field(default="", max_length=1000, description="사유 (권고보다 낮으면 필수, 200자 이하)")
+    author:str = Field(default="", max_length=1000, description="작성자 이름 (64자 이하)")
+
+
+class AddinWrittenRequest(BaseModel):
+    """문서 속성에 썼는지"""
+    written:bool
+
+
+class AddinVerifyRequest(BaseModel):
+    """문서에서 읽은 Moai* 속성"""
+    properties:dict[str, str] = Field(max_length=100, description="{속성 이름: 값}")
 
 
 # [bong][2026-12-23] MD-029 에이전트 등급 가드 (요청 agent 칸 · 응답 guard 칸)

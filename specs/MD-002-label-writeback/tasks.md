@@ -28,7 +28,7 @@
 - [x] T012 [US3] 시험 먼저: 방식 선택(auto·ads·sidecar·off, 가짜 OS·파일시스템 판정), 사이드카 쓰기·읽기, ADS 쓰기·읽기·본문 해시 불변(윈도우 전용 skipUnless), ADS 실패 시 사이드카 대체, 경로 verify의 content_mismatch — moai_decide/tests/test_label.py
 - [x] T013 [US3] tag.py(choose_tag_mode, write_ads/read_ads, write_sidecar, read_tag) — moai_decide/src/label/tag.py
 - [x] T014 [US3] `POST /label/verify`에 파일 경로 입력 추가(ADS → 사이드카 순 읽기, DB 비교 stale) — moai_decide/src/server/app.py
-- [ ] T015 [US3] 윈도우 수동 생존 시험(결과를 연동 문서 표로) — doc/등급라벨_ADS생존시험_202612xx.md
+- [ ] T015 [US3] 윈도우 수동 생존 시험(결과를 연동 문서 표로) — 등급라벨_ADS생존시험_202612xx.md
   - 대상: hwp·dwg·docx 각 3건에 ADS 기록 후
   - 저장: 한글 / AutoCAD / Word에서 열고 **일반 저장**, **다른 이름으로 저장**
   - 이동: 탐색기 복사·이동·이름 바꾸기, robocopy, FAT32·exFAT USB, zip 압축·해제, 메일 첨부, 웹 업로드·다운로드, SMB(윈도우 공유·리눅스 Samba NAS)
@@ -37,5 +37,5 @@
   - 손상: 기록한 파일을 한글·AutoCAD에서 열어 오류 없는지(SC-004)
 
 ## Phase 7: Polish
-- [x] T016 연동 문서(라벨 필드 표·서명 검증 예제·꼬리표 방식과 생존 경로 표·해시 조회 예제·ADS 스트림 이름 공개) — doc/등급라벨_사용설명서_202612xx.md
-- [x] T017 [P] 반출 정책 안내(꼬리표 없는 hwp·dwg는 해시 조회) — doc/등급라벨_사용설명서_202612xx.md
+- [x] T016 연동 문서(라벨 필드 표·서명 검증 예제·꼬리표 방식과 생존 경로 표·해시 조회 예제·ADS 스트림 이름 공개) — 등급라벨_사용설명서_202612xx.md
+- [x] T017 [P] 반출 정책 안내(꼬리표 없는 hwp·dwg는 해시 조회) — 등급라벨_사용설명서_202612xx.md

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- MD-046 Word 작업창. {{OFFICE_JS_URL}} 은 서버가 settings.yaml 의 ADDIN.OFFICE_JS_URL 로 바꿔 내보낸다 -->
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>문서 등급 확인</title>
+  <link rel="stylesheet" href="taskpane.css">
+  <script src="{{OFFICE_JS_URL}}"></script>
+  <script type="module" src="taskpane.js"></script>
+</head>
+<body>
+  <main>
+    <p id="starting">Word와 연결하고 있습니다. 이 글이 계속 보이면 이 Word 판을 지원하지 않거나 office.js를 받지 못한 것입니다.</p>
+
+    <form id="key_form" hidden>
+      <label for="api_key">서버 키</label>
+      <input id="api_key" type="password" autocomplete="off" required>
+      <button type="submit">연결</button>
+    </form>
+
+    <div id="work" hidden>
+      <section id="current" hidden>
+        <h1>이 문서의 확정 등급</h1>
+        <p id="current_text"></p>
+        <p id="current_note" class="warn" hidden></p>
+      </section>
+
+      <button id="check" type="button" class="primary">등급 확인</button>
+      <p class="hint">단추를 누를 때만 본문을 서버로 보냅니다. 머리글, 각주, 메모, 그림은 보지 않습니다.</p>
+      <p id="message" role="status" hidden></p>
+
+      <section id="result" hidden>
+        <h1 id="result_title"></h1>
+        <p id="result_reason"></p>
+        <ul id="notes" class="warn"></ul>
+        <dl id="bars"></dl>
+        <p id="result_detail" class="hint"></p>
+        <p id="result_keywords" class="hint"></p>
+
+        <form id="confirm_form">
+          <fieldset>
+            <legend>확정할 등급</legend>
+            <label><input type="radio" name="grade" value="C"><span></span></label>
+            <label><input type="radio" name="grade" value="S"><span></span></label>
+            <label><input type="radio" name="grade" value="O"><span></span></label>
+          </fieldset>
+          <div id="reason_row" hidden>
+            <label for="reason">낮추는 사유</label>
+            <input id="reason" type="text" maxlength="200">
+          </div>
+          <label for="author">이름</label>
+          <input id="author" type="text" maxlength="64" autocomplete="name">
+          <button id="confirm" type="submit" class="primary">이 등급으로 확정</button>
+        </form>
+        <p id="cannot_confirm" class="hint" hidden>서버에 서명 키가 없어 확정은 할 수 없습니다. 관리자에게 문의하세요.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

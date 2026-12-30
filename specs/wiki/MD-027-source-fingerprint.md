@@ -58,7 +58,7 @@ tags:
 * [spec](<../MD-027-source-fingerprint/spec.md>) - 요구사항 · 성공 기준 · 구현 때 달라진 점
 * [plan](<../MD-027-source-fingerprint/plan.md>) - 설계. 맨 앞 'Phase 0 결과'가 본문보다 맞음
 * [tasks](<../MD-027-source-fingerprint/tasks.md>) - 작업 목록
-* [사용설명서](<../../doc/원본지문_사용설명서_20261222.md>) · [평가보고서](<../../doc/원본지문_평가보고서_20261222.md>)
+* [사용설명서](<../MD-027-source-fingerprint/원본지문_사용설명서_20261222.md>) · [평가보고서](<../MD-027-source-fingerprint/원본지문_평가보고서_20261222.md>)
 
 # 관련 스펙
 

@@ -59,8 +59,8 @@ tags:
 * [spec](<../MD-011-container-recursive/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-011-container-recursive/plan.md>) - 설계와 결정 근거
 * [tasks](<../MD-011-container-recursive/tasks.md>) - 작업 목록과 구현 때 달라진 점
-* [압축메일분류 사용설명서](<../../doc/압축메일분류_사용설명서_20261216.md>) - 설정과 결과 보는 법
-* [압축메일분류 평가보고서](<../../doc/압축메일분류_평가보고서_20261216.md>) - 안전 시험과 측정
+* [압축메일분류 사용설명서](<../MD-011-container-recursive/압축메일분류_사용설명서_20261216.md>) - 설정과 결과 보는 법
+* [압축메일분류 평가보고서](<../MD-011-container-recursive/압축메일분류_평가보고서_20261216.md>) - 안전 시험과 측정
 
 # 관련 스펙
 

@@ -41,8 +41,8 @@
 - [ ] T020 [US3] 측정: SC-003(DB · 로그 · 캐시 전체 grep 0건) — tools/pseudonym_eval.py
 
 ## Phase 6: Polish
-- [ ] T021 [P] 평가 보고서(SC 표 · 인명 탐지 한계 · 다중 프로세스 미지원) — ../doc/가역가명화_평가보고서_YYYYMMDD.md
-- [ ] T022 [P] 사용설명서(게이트웨이 연동 예 · 재시작 시 복원 불가 안내) — ../doc/가역가명화_사용설명서_YYYYMMDD.md
+- [ ] T021 [P] 평가 보고서(SC 표 · 인명 탐지 한계 · 다중 프로세스 미지원) — 가역가명화_평가보고서_YYYYMMDD.md
+- [ ] T022 [P] 사용설명서(게이트웨이 연동 예 · 재시작 시 복원 불가 안내) — 가역가명화_사용설명서_YYYYMMDD.md
 - [ ] T023 [P] 스펙 머리말 상태 갱신 · 카드 확인 — specs/MD-036-reversible-pseudonym/spec.md · specs/wiki/MD-036-reversible-pseudonym.md
 
 ## 의존 관계

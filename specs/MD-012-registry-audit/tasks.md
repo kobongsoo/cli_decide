@@ -55,6 +55,6 @@
 - T004 · T009 · T011 · T019 은 `src/server/registry_audit.py` (plan 의 `audit.py`).
 - 업로드는 multipart 대신 JSON(`registry_path` · `csv_text` · `rows`) — 서버 환경에 `python-multipart` 없음.
 - `_classify_and_save` 에 `history_cause="audit"` 은 넘기지 않음 (등급 이력 원인이 덮이지 않게), 점검 출처는 `batch_id='audit-…'`.
-- T014 E2E 는 시험 파일 대신 실서버 9117 로 서울 99행 · 20행(틀린 5행) 실행 → `doc/등록부점검_평가보고서_20261217.md`. 시험 파일에는 서울 등록부 읽기 시험만(폴더 없으면 건너뜀).
-- T021 은 `doc/design.md` 8-1 표 · 안내 + `doc/등록부점검_사용설명서_20261217.md`, T022 는 settings.yaml `PARTIAL_WITHOUT_ITEM` 주석.
+- T014 E2E 는 시험 파일 대신 실서버 9117 로 서울 99행 · 20행(틀린 5행) 실행 → `등록부점검_평가보고서_20261217.md`. 시험 파일에는 서울 등록부 읽기 시험만(폴더 없으면 건너뜀).
+- T021 은 `doc/design.md` 8-1 표 · 안내 + `등록부점검_사용설명서_20261217.md`, T022 는 settings.yaml `PARTIAL_WITHOUT_ITEM` 주석.
 - 시험: `tests/test_audit.py` 39개, 전체 563 OK (skipped 7).

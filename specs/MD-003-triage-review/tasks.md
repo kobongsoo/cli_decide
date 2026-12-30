@@ -26,5 +26,5 @@
 - [x] T009b [US4] `GET /triage/stats`(사유별 대기 수, 표본 검토 결과의 등급별 오분류율·C 놓침률) — moai_decide/src/server/app.py
 
 ## Phase 6: Polish
-- [x] T010 보정 스크립트 + 세부호수·CAD 평가셋으로 문턱 결정(AUTO_CONFIRM·MIN_MARGIN·C_RISK·S_RISK 조합별 검토 비율·자동 확정 오분류율·**C 놓침률** 표, SC-001a 우선) → doc/트리아지_보정_202612xx.md — moai_decide/tools/triage_calibrate.py
+- [x] T010 보정 스크립트 + 세부호수·CAD 평가셋으로 문턱 결정(AUTO_CONFIRM·MIN_MARGIN·C_RISK·S_RISK 조합별 검토 비율·자동 확정 오분류율·**C 놓침률** 표, SC-001a 우선) → 트리아지_보정_202612xx.md — moai_decide/tools/triage_calibrate.py
 - [x] T011 [P] settings의 옛 THRESHOLD 주석 정리 — moai_decide/config/settings.yaml

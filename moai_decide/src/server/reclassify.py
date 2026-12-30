@@ -34,6 +34,7 @@ MODEL_KEYS = ["llm", "lora", "vlm", "llm_backend"]   # [bong][2026-12-18] MD-019
 ITEM_QUEUED = "queued"      # 작업을 만듦
 ITEM_MISSING = "missing"    # 원본이 없어 작업을 못 만듦
 ITEM_FAILED = "failed"      # 작업 등록 자체가 실패 (대기열 가득 등)
+SIMULATE_MARK_KEY = "_simulate"       # [bong][2026-12-30] MD-045 : 작업 options 안의 시뮬레이션 표시
 RECLASSIFY_MARK_KEY = "_reclassify"   # 작업 options 안에 넣는 재분류 표시 (분류 옵션으로는 넘기지 않음)
 
 
@@ -245,4 +246,14 @@ def enqueue_targets(targets:list, job_store, hash_func, priority:int, max_queue:
 def split_reclassify_mark(options:Optional[dict]):
     plain_options = dict(options or {})
     mark = plain_options.pop(RECLASSIFY_MARK_KEY, None)
+    return plain_options, mark
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-045 : 작업 options 에서 시뮬레이션 표시를 떼어 낸다. (split_reclassify_mark 와 같은 틀)
+# -out: (options:dict, mark:Optional[dict]) = mark 는 {simulation_id, source_request_id, key_weak}
+#------------------------------------------------------------------
+def split_simulate_mark(options:Optional[dict]):
+    plain_options = dict(options or {})
+    mark = plain_options.pop(SIMULATE_MARK_KEY, None)
     return plain_options, mark

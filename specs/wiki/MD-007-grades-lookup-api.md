@@ -57,8 +57,8 @@ tags:
 * [spec](<../MD-007-grades-lookup-api/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-007-grades-lookup-api/plan.md>) - 응답 필드와 API 계약
 * [tasks](<../MD-007-grades-lookup-api/tasks.md>) - 작업 목록과 구현 메모
-* [등급조회API 사용설명서](<../../doc/등급조회API_사용설명서_20261217.md>) - 부르는 법과 설정
-* [등급조회 연동계약](<../../doc/MD-007_등급조회_연동계약.md>) - 인덱서 · 외부 AI 프록시가 따를 규칙
+* [등급조회API 사용설명서](<../MD-007-grades-lookup-api/등급조회API_사용설명서_20261217.md>) - 부르는 법과 설정
+* [등급조회 연동계약](<../MD-007-grades-lookup-api/MD-007_등급조회_연동계약.md>) - 인덱서 · 외부 AI 프록시가 따를 규칙
 
 # 관련 스펙
 

@@ -42,7 +42,7 @@ ITEMS:
 
 ## 규정 문서에서 초안 만들기 (MD-030)
 
-기관이 준 세부기준 문서(pdf · hwp · hwpx · docx · txt)로 초안을 만들 수 있습니다. 자세한 것은 `doc/규정초안생성_사용설명서_20261223.md`.
+기관이 준 세부기준 문서(pdf · hwp · hwpx · docx · txt)로 초안을 만들 수 있습니다. 자세한 것은 `specs/MD-030-criteria-draft/규정초안생성_사용설명서_20261223.md`.
 
 ```bash
 .venv/bin/python tools/criteria_draft.py --agency busan --name "부산광역시" --source <문서> --source-version 2026-03-01

@@ -114,7 +114,7 @@ DOC_MARKING_NEGATION_WINDOW: {before: 6, after: 12}
 3. `curl -F file=@/tmp/md041/header_c_content_o.docx localhost:<port>/classify` → `processing.text_markings.found[0].word == "대외비"`, `review_reason == "marking_mismatch_over"`, 등급 O 그대로
 4. `GET /results?review_reason=marking_mismatch_over` 에 그 문서가 보임
 5. `python -m pytest tests/test_doc_markings.py tests/test_triage.py tests/test_cad_markings.py`
-6. 평가 결과를 `report/문서표시검출_평가보고서_<날짜>.md` 로 남김
+6. 평가 결과를 `문서표시검출_평가보고서_<날짜>.md` 로 남김
 
 ## Complexity Tracking
 | 항목 | 이유 |

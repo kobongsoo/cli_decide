@@ -9,7 +9,6 @@
 #----------------------------------------------------------------------
 
 import argparse
-import collections
 import os
 import sys
 import time
@@ -20,14 +19,11 @@ sys.path.insert(0, PROJECT_ROOT)
 import yaml                                                                                   # noqa: E402
 
 from src.policy.agency_criteria import AGENCY_KEY_PATTERN, DEFAULT_MAX_CHOICES                  # noqa: E402
-from src.policy.criteria_draft import assign, group, segment, writer                           # noqa: E402
+from src.policy.criteria_draft import build, writer                                             # noqa: E402
 from src.policy.criteria_draft.llm import LocalModel, ModelError                               # noqa: E402
 from src.server.security import is_output_dir_allowed, validate_source_path                    # noqa: E402
 
-DEFAULT_DRAFT_SETTINGS:dict = {
-    "LLM_BASE_URL": "", "LLM_MODEL": "", "TIMEOUT_SEC": 180, "ASSIGN_MODE": "rule_then_llm", "ASSIGN_MIN_PROB": 0.7,
-    "MAX_EXAMPLES": 5, "OUT_DIR": "config/agency_criteria", "WORK_DIR": "data/criteria_draft",
-}
+DEFAULT_DRAFT_SETTINGS:dict = build.DEFAULT_DRAFT_SETTINGS      # [bong][2026-12-29] MD-047 : 웹 화면과 같은 기본값
 
 
 #------------------------------------------------------------------
@@ -48,20 +44,6 @@ def read_document(path:str, settings:dict) -> dict:
     if error != 0:
         raise writer.ReviewError(f"문서를 읽지 못했습니다 (오류 {error})")
     return doc
-
-
-#------------------------------------------------------------------
-# 호 설명 (cso_policy.yaml 의 ITEMS)  → {'1': '…', …, '8': '…'}
-#------------------------------------------------------------------
-def read_item_texts() -> dict:
-    with open(os.path.join(PROJECT_ROOT, "config", "cso_policy.yaml"), encoding="utf-8") as policy_file:
-        policy = yaml.safe_load(policy_file)
-    texts:dict = {}
-    for label in policy["LABELS"].values():
-        for number, text in (label.get("ITEMS") or {}).items():
-            if str(number) in "12345678":
-                texts[str(number)] = str(text)
-    return texts
 
 
 def merged_settings(settings:dict) -> dict:
@@ -95,23 +77,8 @@ def make_draft(arguments, settings:dict, section:dict) -> int:
     if not is_allowed:
         raise writer.ReviewError(message)
 
-    # 2) 문서 → 후보 행
+    # 2) 모델 준비 (문서를 읽을 수 있는지 먼저 확인)
     doc = read_document(arguments.source, settings)
-    result = segment.split_candidates(doc=doc)
-    candidates, stats = result["candidates"], result["stats"]
-    if not candidates:
-        raise writer.ReviewError("세부기준으로 볼 행을 찾지 못했습니다 (글이 없는 스캔본이거나 세부기준 표 · 조문이 없음)")
-    methods = collections.Counter(candidate.method for candidate in candidates)
-    print(f"*읽은 블록 {stats['blocks']} · 표 {stats['tables']} (세부기준이 아니라 건너뜀 {stats['skipped_tables']}) · 형식 {result['format']} "
-          f"· OCR 블록 {stats['ocr_blocks']}")
-    print(f"*후보 {len(candidates)}행 · 규칙 {methods['rule']} · 합친 칸 {methods['inherit']} · 제목 {methods['heading']} "
-          f"· 깨진 쪽 {methods['loose']} · 숫자 없음 {methods['none']}")
-
-    if result["format"] != "table":
-        # 2026-12-23 실측 : 조문형 1건에서 호가 붙은 17개 가운데 9개가 절차 조항(위원회 운영 등)이었음
-        print("*[주의] 세부기준 표가 아닌 문서입니다. 비공개 기준이 아닌 줄이 섞일 수 있으니 검토표를 모두 확인하세요")
-
-    # 3) 모델 준비 · 숫자 없는 행만 묻기
     source_sha256 = writer.file_sha256(arguments.source)
     model = None
     if section["ASSIGN_MODE"] == "rule_then_llm":
@@ -120,42 +87,26 @@ def make_draft(arguments, settings:dict, section:dict) -> int:
         if os.path.exists(cache_path) and not arguments.resume:
             os.remove(cache_path)                        # 이 도구가 만든 중간 파일. 처음부터 다시 할 때만 지움
         model = LocalModel(base_url=section["LLM_BASE_URL"], model=section["LLM_MODEL"], timeout_sec=float(section["TIMEOUT_SEC"]), cache_path=cache_path)
-        asked = assign.assign_with_model(candidates=candidates, model=model, item_texts=read_item_texts(), min_prob=float(section["ASSIGN_MIN_PROB"]))
-        print(f"*모델에게 호를 물은 행 {asked} · 모델 {os.path.basename(model.model)}")
 
-    # 4) 묶기
-    grouped_rows:list = []
-
-    def show_progress(number:int, group_count:int):
-        grouped_rows.append(number)
-        if len(grouped_rows) % 50 == 0:            # 50행마다 한 줄
-            print(f"*묶는 중: {len(grouped_rows)}행 (지금 {number}호 · 묶음 {group_count}개) · {time.time() - start_time:.0f}초", flush=True)
-
-    items = group.build_items(candidates=candidates, max_items=max_choices - 1, max_examples=int(section["MAX_EXAMPLES"]), model=model, progress=show_progress)
-    unassigned = sum(1 for candidate in candidates if not candidate.numbers)
-    print(f"*호 배정 {len(candidates) - unassigned} (미배정 {unassigned}) · 세부항목 {len(items)}개 (호당 최대 {max_choices - 1})")
-    if not items:
-        raise writer.ReviewError("호를 정한 행이 하나도 없습니다")
-
-    # 5) YAML 만들고 서버 로더로 검사
+    # 3) 초안 만들기  [bong][2026-12-29] MD-047 : 웹 화면과 같은 함수(build.py)를 씀
     info = {"agency": arguments.agency, "name": arguments.name or arguments.agency, "source": arguments.title or os.path.splitext(os.path.basename(arguments.source))[0],
             "source_version": arguments.source_version, "source_file": os.path.basename(arguments.source), "source_sha256": source_sha256}
-    head_lines = writer.draft_head(info=info, items=items, model_name=os.path.basename(model.model) if model else "")
-    yaml_text = writer.render_yaml(head_lines=head_lines, info=info, items_section=writer.items_section_of(items))
-    error = writer.check_with_loader(yaml_text=yaml_text, agency=arguments.agency, max_choices=max_choices)
-    if error:
-        print(f"[error]criteria_draft=>로더 검사 실패: {error}")
+    options = {"max_choices": max_choices, "max_examples": section["MAX_EXAMPLES"], "min_prob": section["ASSIGN_MIN_PROB"],
+               "item_texts": build.read_item_texts(os.path.join(PROJECT_ROOT, "config", "cso_policy.yaml"))}
+    result = build.build_draft(doc=doc, info=info, options=options, model=model, report=lambda text: print(text, flush=True))
+    if result.error:
+        print(f"[error]criteria_draft=>로더 검사 실패: {result.error}")
         return 4
     if arguments.dry_run:
         print(f"*미리보기만 함 (파일을 쓰지 않음) · {time.time() - start_time:.0f}초")
         return 0
 
-    # 6) 쓰기 (있는 파일은 덮어쓰지 않음)
+    # 4) 쓰기 (있는 파일은 덮어쓰지 않음)
     draft_name = writer.free_draft_name(agency=arguments.agency, out_dir=section["OUT_DIR"], work_dir=section["WORK_DIR"])
     draft_path = os.path.join(section["OUT_DIR"], f"{draft_name}.draft.yaml")
     review_path = os.path.join(section["WORK_DIR"], f"{draft_name}_review.csv")
-    writer.write_new(path=draft_path, text=yaml_text)
-    writer.write_review(path=review_path, items=items, candidates=candidates, draft_sha256=writer.file_sha256(draft_path))
+    writer.write_new(path=draft_path, text=result.yaml_text)
+    writer.write_review(path=review_path, items=result.items, candidates=result.candidates, draft_sha256=writer.file_sha256(draft_path))
     print(f"*초안: {draft_path} (로더 검사 통과, 적용 안 됨)")
     print(f"*검토표: {review_path}")
     print(f"*걸린 시간 {time.time() - start_time:.0f}초" + (f" · 모델 호출 {model.call_count}번" if model else ""))
@@ -187,19 +138,10 @@ def approve_draft(arguments, settings:dict, section:dict) -> int:
         raise writer.ReviewError(f"승인본이 이미 있습니다: {agency}.yaml (덮어쓰지 않음). 새 이름으로 하려면 --as {base_name}_v2")
 
     # 2) 검토표 반영 → 로더 검사 → 새 파일
-    draft_sha256 = writer.file_sha256(draft_path)
-    items_section, counts = writer.approved_section(rows=writer.read_review(review_path), draft_sha256=draft_sha256)
-    draft = writer.read_draft(draft_path)
-    source_line = ""
     with open(draft_path, encoding="utf-8") as draft_file:
-        for line in draft_file:
-            if line.startswith("# - 원문 : "):
-                source_line = line[len("# - 원문 : "):].strip()
-                break
-    info = {"agency": agency, "name": draft["NAME"], "source": draft["SOURCE"], "source_version": draft["SOURCE_VERSION"], "source_line": source_line}
-    head_lines = writer.approved_head(info=info, draft_name=os.path.basename(draft_path), draft_sha256=draft_sha256, counts=counts)
-    yaml_text = writer.render_yaml(head_lines=head_lines, info=info, items_section=items_section)
-    error = writer.check_with_loader(yaml_text=yaml_text, agency=agency, max_choices=max_choices)
+        draft_yaml = draft_file.read()
+    yaml_text, counts, error = build.build_approved(rows=writer.read_review(review_path), draft_yaml=draft_yaml, draft_sha256=writer.file_sha256(draft_path),
+                                                    agency=agency, draft_name=os.path.basename(draft_path), max_choices=max_choices)
     if error:
         print(f"[error]criteria_draft=>로더 검사 실패: {error}")
         return 4

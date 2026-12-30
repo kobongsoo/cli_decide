@@ -57,8 +57,8 @@ tags:
 * [spec](<../MD-004-taxonomy-classify-poc/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-004-taxonomy-classify-poc/plan.md>) - 설계 결정, 보기 글 · 응답 예시
 * [tasks](<../MD-004-taxonomy-classify-poc/tasks.md>) - 작업 목록
-* [택소노미분류 사용설명서](<../../doc/택소노미분류_사용설명서_20261216.md>) - 분류체계 등록 · 요청하는 법
-* [택소노미PoC 평가보고서](<../../doc/택소노미PoC_평가보고서_20261216.md>) - 측정 결과와 다음 단계 판단
+* [택소노미분류 사용설명서](<../MD-004-taxonomy-classify-poc/택소노미분류_사용설명서_20261216.md>) - 분류체계 등록 · 요청하는 법
+* [택소노미PoC 평가보고서](<../MD-004-taxonomy-classify-poc/택소노미PoC_평가보고서_20261216.md>) - 측정 결과와 다음 단계 판단
 
 # 관련 스펙
 

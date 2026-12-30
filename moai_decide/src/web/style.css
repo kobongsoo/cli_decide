@@ -54,3 +54,22 @@ h3{font-size:16px;margin:18px 0 0}
 .band i{flex:1 1 0;min-width:1px;border-right:1px solid #fff}
 .band .O{background:#b9c2cc}.band .weak{opacity:.5}.band .form_skipped{background:#eceff3}
 .band .not_judged{background:repeating-linear-gradient(45deg,#fff 0 4px,#9aa8b8 4px 6px)}
+/* [bong][2026-12-29] MD-047 [기준] 탭 */
+.line{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--line)}
+.line span{flex:1 1 240px;overflow-wrap:anywhere}
+.line strong{overflow-wrap:anywhere}
+.edit{padding:12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.edit p{margin:6px 0;padding:0}
+.edit.dropped{opacity:.6}.edit.dropped strong,.edit.dropped p{text-decoration:line-through}
+.field{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 14px 4px 0;max-width:100%}
+.field input,.field select{padding:6px;border:1px solid var(--line);border-radius:6px;max-width:100%;font:inherit;background:#fff}
+.buttons,.filters{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.filters [aria-pressed=true]{font-weight:700;border-color:var(--main)}
+#criteria-body h2:focus{outline:0}
+#criteria-body .drop{margin-top:16px}
+#criteria-body .card>h3:first-child{margin-top:0}
+#criteria-body>.edit,#criteria-body .list .edit:last-child{border-bottom:0}
+#criteria-body>button{margin-top:14px}
+.field.wide{display:flex;margin-right:0}.field.wide input{flex:1 1 260px}
+/* [bong][2026-12-29] MD-047 줄 제목(세부항목 번호)과 바로 뒤 입력칸 이름이 붙어 보이지 않게 */
+.edit strong { margin-right: 12px; }

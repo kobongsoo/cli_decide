@@ -74,13 +74,12 @@ def make_draft(arguments, settings:dict, section:dict) -> int:
     if not is_allowed:
         raise writer.ReviewError(message)
 
-    # 2) 표 읽기 → 처리 원칙 → 상태
-    rows, stats = draft.read_rows(doc=read_document(arguments.source, settings), allowed_periods=section["PERIODS"], dispositions=section["DISPOSITIONS"])
-    if not rows:
-        raise writer.ReviewError("기준표를 찾지 못했습니다 ('단위과제' 와 '보존기간' 열이 있는 표가 없음)")
-    filled_count = draft.apply_disposition_rule(rows=rows, rule=arguments.disposition_rule)
-    draft.mark_status(rows=rows)
-    table_rows = [row for row in rows if not row.is_unread]
+    # 2) 초안 만들기  [bong][2026-12-29] MD-047 : 웹 화면과 같은 함수(retention_draft.build_draft)를 씀
+    doc = read_document(arguments.source, settings)
+    info = {"name": arguments.name or arguments.agency, "edition": arguments.edition, "source_file": os.path.basename(arguments.source),
+            "source_sha256": writer.file_sha256(arguments.source)}
+    result = draft.build_draft(doc=doc, info=info, periods=section["PERIODS"], dispositions=section["DISPOSITIONS"], disposition_rule=arguments.disposition_rule)
+    rows, stats, table_rows, rules, filled_count = result["rows"], result["stats"], result["table_rows"], result["rules"], result["filled"]
     readable_count = sum(1 for row in table_rows if row.period)
     status_counts = collections.Counter(status for row in rows for status in row.status)
     print(f"*표 {stats['tables']} (기준표가 아니라 건너뜀 {stats['skipped_tables']}) · 읽은 열 {', '.join(stats['columns'])}")
@@ -90,27 +89,19 @@ def make_draft(arguments, settings:dict, section:dict) -> int:
     if filled_count:
         print(f"*[주의] 처리 {filled_count}줄은 원문이 아니라 원칙(30년 이상 = 이관, 그 밖 = 폐기)으로 채웠습니다. 기관 확인이 필요합니다")
 
-    # 3) 규칙 YAML → 로더 검사
-    rules = draft.draft_rules(rows=rows)
-    info = {"source_file": os.path.basename(arguments.source), "source_sha256": writer.file_sha256(arguments.source), "edition": arguments.edition}
-    source = {"name": arguments.name or arguments.agency, "edition": arguments.edition, "file": info["source_file"],
-              "source_sha256": info["source_sha256"], "disposition_rule": arguments.disposition_rule or "none"}
-    yaml_text = draft.render_yaml(head_lines=draft.draft_head(info=info, row_count=len(table_rows), rule_count=len(rules["BY_CODE"]),
-                                                              disposition_rule=arguments.disposition_rule), source=source, rules=rules)
-    error = draft.check_with_loader(yaml_text=yaml_text, allowed_periods=section["PERIODS"], dispositions=section["DISPOSITIONS"])
-    if error:
-        print(f"[error]retention_draft=>로더 검사 실패: {error}")
+    if result["error"]:
+        print(f"[error]retention_draft=>로더 검사 실패: {result['error']}")
         return 4
     if arguments.dry_run:
         print("*미리보기만 함 (파일을 쓰지 않음)")
         return 0
 
-    # 4) 쓰기 (있는 파일은 덮어쓰지 않고 kma-2 처럼 새 이름)
+    # 3) 쓰기 (있는 파일은 덮어쓰지 않고 kma-2 처럼 새 이름)
     name, index = arguments.agency, 1
     while os.path.exists(draft_path_of(name, section)) or os.path.exists(review_path_of(name, section)):
         index += 1
         name = f"{arguments.agency}-{index}"
-    writer.write_new(path=draft_path_of(name, section), text=yaml_text)
+    writer.write_new(path=draft_path_of(name, section), text=result["yaml_text"])
     draft.write_review(path=review_path_of(name, section), rows=rows, draft_sha256=writer.file_sha256(draft_path_of(name, section)))
     print(f"*초안: {draft_path_of(name, section)} (바로 쓸 수 있는 규칙 {len(rules['BY_CODE'])}개, 로더 검사 통과, 적용 안 됨)")
     print(f"*검토표: {review_path_of(name, section)}")
@@ -139,20 +130,15 @@ def approve_draft(arguments, section:dict) -> int:
         raise writer.ReviewError(f"승인본이 이미 있습니다: {agency}.yaml (덮어쓰지 않음). 새 이름으로 하려면 --as {agency}_v2")
 
     # 2) 검토표 반영 → 로더 검사 → 새 파일
-    draft_sha256 = writer.file_sha256(draft_path)
-    rules, counts, changed_lines = draft.approved_rules(rows=draft.read_review(review_path), draft_sha256=draft_sha256,
-                                                        allowed_periods=section["PERIODS"], dispositions=section["DISPOSITIONS"])
-    source = writer.read_draft(draft_path)["SOURCE"]
-    source["draft_sha256"] = draft_sha256
-    disposition_line = "30년 이상 = 이관, 그 밖 = 폐기 원칙(archive30)으로 채운 값이 있음" if source["disposition_rule"] == "archive30" else "원문 또는 담당자가 적은 값"
-    head_lines = draft.approved_head(draft_name=os.path.basename(draft_path), draft_sha256=draft_sha256,
-                                     source_line=f"{source['file']} (sha256 {source['source_sha256']})", disposition_line=disposition_line, counts=counts)
-    yaml_text = draft.render_yaml(head_lines=head_lines, source=source, rules=rules)
-    error = draft.check_with_loader(yaml_text=yaml_text, allowed_periods=section["PERIODS"], dispositions=section["DISPOSITIONS"])
-    if error:
-        print(f"[error]retention_draft=>로더 검사 실패: {error}")
+    with open(draft_path, encoding="utf-8") as draft_file:
+        draft_yaml = draft_file.read()
+    result = draft.build_approved(rows=draft.read_review(review_path), draft_yaml=draft_yaml, draft_sha256=writer.file_sha256(draft_path),
+                                  draft_name=os.path.basename(draft_path), periods=section["PERIODS"], dispositions=section["DISPOSITIONS"])
+    rules, counts, changed_lines = result["rules"], result["counts"], result["changed_lines"]
+    if result["error"]:
+        print(f"[error]retention_draft=>로더 검사 실패: {result['error']}")
         return 4
-    writer.write_new(path=approved_path, text=yaml_text)
+    writer.write_new(path=approved_path, text=result["yaml_text"])
     print(f"*승인본: {approved_path} · 규칙 {counts['rules']}개 (코드 {len(rules['BY_CODE'])} · 분류 {len(rules['BY_DC_ID'])} · 폴더 {len(rules['BY_FOLDER'])})")
     print(f"*키가 없어 뺀 줄 {counts['no_key']} · 지운 줄 {counts['dropped']}")
     if changed_lines:

@@ -58,7 +58,7 @@ tags:
 * [spec](<../MD-002-label-writeback/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-002-label-writeback/plan.md>) - 설계 결정과 라벨 묶음 예시
 * [tasks](<../MD-002-label-writeback/tasks.md>) - 작업 목록, 윈도우 꼬리표 시험 항목
-* [등급라벨 사용설명서](<../../doc/등급라벨_사용설명서_20261216.md>) - 켜는 법, 필드 표, 서명 검증, 반출 안내
+* [등급라벨 사용설명서](<../MD-002-label-writeback/등급라벨_사용설명서_20261216.md>) - 켜는 법, 필드 표, 서명 검증, 반출 안내
 
 # 관련 스펙
 

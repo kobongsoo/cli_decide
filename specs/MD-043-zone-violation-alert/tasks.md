@@ -47,7 +47,7 @@
 
 ## Phase 6: Polish
 
-- [x] T020 합성 60건 측정(SC-001 · SC-002 · SC-005)과 평가보고서 · 사용설명서 작성 — report/망등급위반경보_평가보고서_YYYYMMDD.md, report/망등급위반경보_사용설명서_YYYYMMDD.md
+- [x] T020 합성 60건 측정(SC-001 · SC-002 · SC-005)과 평가보고서 · 사용설명서 작성 — 망등급위반경보_평가보고서_YYYYMMDD.md, 망등급위반경보_사용설명서_YYYYMMDD.md
 
 ## 의존 관계
 

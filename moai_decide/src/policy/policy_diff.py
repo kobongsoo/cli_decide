@@ -19,6 +19,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from src.policy.criteria_draft.llm import ModelError
 from src.policy.criteria_draft.segment import document_lines, read_articles
 
 #----------------------------------------------------------------------
@@ -743,4 +744,61 @@ def render_edition_diff(changes:list, head:list, stats:dict) -> str:
     lines += _fold(f"정책 문구에 닿지 않는 변경 ({len(others)})", table(others) if others else [])
     if stats["tables"]:
         lines += ["", f"> [주의] 문서 안의 표 {stats['tables']}개는 비교하지 않았다. 원문에서 직접 확인할 것"]
+    return "\n".join(lines) + "\n"
+
+
+#######################################################################################################
+# [bong][2026-12-29] MD-047 비교 알맹이 · 변경 요청서 (명령줄 tools/policy_diff.py 와 웹 화면이 함께 씀)
+#######################################################################################################
+
+#------------------------------------------------------------------
+# 지침 ↔ 정책 비교 한 번 (글자 비교 → 모델 의견 → 바꾸면 해야 할 일)
+#   => 모델이 도중에 멈춰도 글자 비교 결과는 그대로 냄
+# -in : units · stats = units_of() 결과, policy:dict = cso_policy.yaml, policy_text:str = 그 파일 글 (주석 속 결정 메모를 읽음)
+# -in : model = LocalModel 또는 None (None 이면 모델을 쓰지 않음)
+# -out: result:dict = {mode, rows, others}, model_line:str = 모델을 어떻게 썼는지, model_error:str ('' 이면 정상)
+#------------------------------------------------------------------
+def run_compare(units:List[Unit], stats:dict, policy:dict, policy_text:str, model):
+    result = compare_document(units=units, stats=stats, policy=policy, memos=decision_memos(policy_text))
+    model_line, model_error = "쓰지 않음 (차이 종류를 '글자가 다름' 으로만 적음)", ""
+    if model is not None:
+        try:
+            asked_count = label_with_model(rows=result["rows"], model=model)
+            model_line = f"{model.model.rstrip('/').split('/')[-1]} — {asked_count}줄에 뜻이 같은지 의견을 붙임 (확정 아님)"
+        except ModelError as e:
+            model_error = str(e)
+            model_line = f"도중에 멈춤 ({e}) — 남은 줄은 '글자가 다름' 으로만 적음"
+    add_actions(rows=result["rows"], policy=policy)
+    return result, model_line, model_error
+
+
+DECISION_NAMES:dict = {"keep": "그대로 둠", "change": "바꾸자고 요청", "na": "해당 없음"}
+
+
+#------------------------------------------------------------------
+# 변경 요청서 글 : 바꾸자고 한 줄마다 지금 글 · 지침 글 · 다시 할 일, 나머지 결정은 표로
+# -in : rows:list = [DiffRow 를 dict 로 바꾼 것 + decision · memo · manager · at, …], head:list = 머리 줄들
+#------------------------------------------------------------------
+def render_change_request(rows:list, head:list) -> str:
+    changes = [row for row in rows if row.get("decision") == "change"]
+    others = [row for row in rows if row.get("decision") in ("keep", "na")]
+    undecided = [row for row in rows if row["needs_review"] and not row.get("decision")]
+    lines = ["# 판정 기준 변경 요청서", "", *[f"- {_cell(line)}" for line in head], "",
+             "> 이 문서는 요청일 뿐이며 판정 기준을 바꾸지 않았다. 바꾸려면 아래 '다시 할 일' 을 먼저 한다.", "", f"## 바꾸자고 한 것 ({len(changes)})", ""]
+    for index, row in enumerate(changes, start=1):
+        lines += [f"### {index}. {_cell(row['guideline_label'] or row['policy_path'] or '이름 없는 조항')}", "",
+                  f"- 지금 기준 (`{row['policy_path'] or '없음'}`): {_cell(row['policy_text']) or '(없음)'}",
+                  f"- 지침: {_cell(row['guideline_text']) or '(없음)'}",
+                  f"- 다시 할 일: {' / '.join(row['actions'])}",
+                  f"- 결정: {row['manager']} · {row['at']}" + (f" · {_cell(row['memo'])}" if row["memo"] else ""), ""]
+    if not changes:
+        lines += ["없음", ""]
+    lines += [f"## 그대로 두거나 해당 없는 것 ({len(others)})", ""]
+    if others:
+        lines += ["| 조항 | 결정 | 정한 사람 | 메모 |", "|---|---|---|---|"]
+        for row in others:
+            lines.append(f"| {_cell(row['guideline_label'] or row['policy_path'])} | {DECISION_NAMES[row['decision']]} | {_cell(row['manager'])} | {_cell(row['memo']) or '-'} |")
+    lines += ["", f"## 아직 정하지 않은 것 ({len(undecided)})", ""]
+    lines += [f"- {_cell(row['guideline_label'] or row['policy_path'])}" for row in undecided] or ["없음"]
+    lines += ["", "## 문구가 쓰이는 곳과 다시 잴 것", "", *[f"- {line}" for line in USAGE_LINES]]
     return "\n".join(lines) + "\n"

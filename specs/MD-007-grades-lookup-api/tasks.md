@@ -31,8 +31,8 @@
 ## Phase 5: User Story 3 — 콜백 정합·연동 계약 (P2)
 **독립 검증**: 비동기 분류 콜백 본문과 조회 값 비교
 - [x] T013 [US3] 테스트: `callback.build_payload` 결과의 `result.code`·`policy_version`·`result.request_id`와 조회 응답 일치(SC-003) — moai_decide/tests/test_grades_api.py
-- [x] T014 [P] [US3] 연동 계약 문서: 필드 의미, 조회·콜백 사용 시점, '모르면 막음', 인덱서 청크 메타(`grade`·`policy_version`·`classified_at`) 권장, AI 프록시 흐름 — moai_decide/doc/MD-007_등급조회_연동계약.md
-  - 실제 위치: `doc/MD-007_등급조회_연동계약.md` (다른 설명서와 같은 저장소 최상위 doc/ — moai_decide/doc 는 비어 있음)
+- [x] T014 [P] [US3] 연동 계약 문서: 필드 의미, 조회·콜백 사용 시점, '모르면 막음', 인덱서 청크 메타(`grade`·`policy_version`·`classified_at`) 권장, AI 프록시 흐름 — moai_decide/MD-007_등급조회_연동계약.md
+  - 실제 위치: `MD-007_등급조회_연동계약.md` (다른 설명서와 같은 저장소 최상위 doc/ — moai_decide/doc 는 비어 있음)
 
 ## Phase 6: Polish
 - [x] T015 [P] README/API 문서에 `/grades` 추가 — moai_decide/README 또는 doc/ API 목록
@@ -40,7 +40,7 @@
 - [x] T016 전체 회귀 `pytest tests/test_triage.py tests/test_async_jobs.py tests/test_grades_api.py -q`
   - 실제: `.venv/bin/python -m unittest discover -s tests -p 'test_*.py'` → 425 OK (skipped 6) (2026-12-17)
 - [x] T017 quickstart(plan.md) 수동 검증 후 결과 메모
-  - 2026-12-17 임시 DB · 포트 9111 · 실제 LLM: T-1 O 허용 · T-2 C 거부 · NOPE not_found, 콜백 값 2/2 일치, T-1 → S 상향 뒤 S · manual · 거부, 최신 실패 → error · classify_failed, 400 · 401 · 503 확인, 100건 HTTP p95 2.4ms. 기록은 `doc/등급조회API_사용설명서_20261217.md` 7장
+  - 2026-12-17 임시 DB · 포트 9111 · 실제 LLM: T-1 O 허용 · T-2 C 거부 · NOPE not_found, 콜백 값 2/2 일치, T-1 → S 상향 뒤 S · manual · 거부, 최신 실패 → error · classify_failed, 400 · 401 · 503 확인, 100건 HTTP p95 2.4ms. 기록은 `등급조회API_사용설명서_20261217.md` 7장
 
 ## 의존 관계
 - T001·T002 → T003 → T004 → (T005 병렬) → US1(T006~T010) → US2(T011~T012) → US3(T013~T014) → Polish

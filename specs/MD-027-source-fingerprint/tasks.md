@@ -28,13 +28,13 @@
 - [x] T013 [US2] 시험 먼저: 파생본 → final_grade C · grade_source fingerprint · probs 그대로, 내용이 이미 C 면 content, 여러 지문 일치 시 하나 + others, 끔 · 지문 0 이면 지금과 같음(SC-005) — tests/test_fingerprint.py
 - [x] T014 [US2] `_classify_document` 에 조회 · 상향(업무 기본등급 · 탐지기와 같은 자리) — src/server/app.py
 - [x] T015 [P] [US2] 트리아지 사유 `fingerprint_raise` — src/server/triage.py · tests/test_triage.py
-- [x] T016 [US2] 측정: 파생 40 · 무관 100 · 지문 1,000개 지연(SC-001~003) — tools/measure_fingerprint.py · doc/원본지문_평가보고서_YYYYMMDD.md
+- [x] T016 [US2] 측정: 파생 40 · 무관 100 · 지문 1,000개 지연(SC-001~003) — tools/measure_fingerprint.py · 원본지문_평가보고서_YYYYMMDD.md
 
 ## Phase 5: User Story 3 — 등록 전 시험 · 끄기 (P2)
 - [x] T017 [US3] 시험 먼저: /test 파일별 포함률 · `many_matches` 경고, disable 뒤 미사용 · policy_version 변경, DELETE 뒤 서명 없음 · 이력 있음 — tests/test_fingerprint.py
 - [x] T018 [US3] `/test` · `/disable` · `DELETE` — src/server/app.py · src/server/fingerprint_store.py
 
 ## Phase 6: Polish
-- [x] T019 [P] 사용설명서(등록 절차 · 승인 · 문턱 고르기 · 공통 문구 관리) — doc/원본지문_사용설명서_YYYYMMDD.md
+- [x] T019 [P] 사용설명서(등록 절차 · 승인 · 문턱 고르기 · 공통 문구 관리) — 원본지문_사용설명서_YYYYMMDD.md
 - [x] T020 [P] (이 브랜치에 없는 미추적 파일이라 넣을 문장만 전달함) 규칙 적용 순서 설명서에 지문 상향 위치 — report/규칙적용순서_설명서_20261217.md
 - [x] T021 측정 결과로 문턱 기본값 갱신(ENABLED 전환은 사용자 확인) · 전체 시험 회귀 · spec.md 상태 갱신 — config/settings.yaml · specs/MD-027-source-fingerprint/spec.md

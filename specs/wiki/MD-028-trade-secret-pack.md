@@ -55,7 +55,7 @@ tags:
 * [spec](<../MD-028-trade-secret-pack/spec.md>) - 요구사항 · 성공 기준 · 구현하며 정한 것
 * [plan](<../MD-028-trade-secret-pack/plan.md>) - 정책 파일 모양 · 응답 · 조사 결과
 * [tasks](<../MD-028-trade-secret-pack/tasks.md>) - 작업 목록
-* [사용설명서](<../../doc/영업비밀정책팩_사용설명서_20261224.md>) · [PoC 평가보고서](<../../doc/영업비밀정책팩_PoC평가보고서_20261224.md>)
+* [사용설명서](<../MD-028-trade-secret-pack/영업비밀정책팩_사용설명서_20261224.md>) · [PoC 평가보고서](<../MD-028-trade-secret-pack/영업비밀정책팩_PoC평가보고서_20261224.md>)
 
 # 관련 스펙
 

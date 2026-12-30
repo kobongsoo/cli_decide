@@ -30,7 +30,7 @@
 - [x] T014 [US3] 시험 먼저: 답을 아는 묶음에서 셈이 맞음 — tests/test_policy_profile.py
 - [x] T015 [US3] 두 모델 견주는 도구 — tools/policy_profile_eval.py
 - [x] T016 [US3] 조정용으로 기준 글을 고친 뒤 고정하고, 측정용으로 한 번 재기 — config/policies/trade_secret.yaml
-- [x] T017 [US3] PoC 보고서: 결과표 · 틀린 사례 · 다음 단계 권고 — doc/영업비밀정책팩_PoC평가보고서_YYYYMMDD.md
+- [x] T017 [US3] PoC 보고서: 결과표 · 틀린 사례 · 다음 단계 권고 — 영업비밀정책팩_PoC평가보고서_YYYYMMDD.md
 
 ## Phase 6: Polish
 - [x] T018 [P] 전체 시험 회귀 — tests/

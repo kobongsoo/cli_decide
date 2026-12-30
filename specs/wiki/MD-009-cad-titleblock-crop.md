@@ -56,8 +56,8 @@ tags:
 * [spec](<../MD-009-cad-titleblock-crop/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-009-cad-titleblock-crop/plan.md>) - 설계와 결정 근거
 * [tasks](<../MD-009-cad-titleblock-crop/tasks.md>) - 작업 목록과 구현 때 달라진 점
-* [CAD표제란 사용설명서](<../../doc/CAD표제란_사용설명서_20261216.md>) - 설정과 결과 보는 법
-* [CAD표제란크롭 평가보고서](<../../doc/CAD표제란크롭_평가보고서_20261216.md>) - 켬 · 끔 · 자동 비교
+* [CAD표제란 사용설명서](<../MD-009-cad-titleblock-crop/CAD표제란_사용설명서_20261216.md>) - 설정과 결과 보는 법
+* [CAD표제란크롭 평가보고서](<../MD-009-cad-titleblock-crop/CAD표제란크롭_평가보고서_20261216.md>) - 켬 · 끔 · 자동 비교
 * [CAD분류 사용설명서](<../../doc/CAD분류_사용설명서_20261215.md>) - CAD 분류 전체
 
 # 관련 스펙

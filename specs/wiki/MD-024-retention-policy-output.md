@@ -56,7 +56,7 @@ tags:
 * [plan](<../MD-024-retention-policy-output/plan.md>) - 규칙 파일 모양 · API · 검증 절차
 * [tasks](<../MD-024-retention-policy-output/tasks.md>) - 작업 목록
 * [spec](<../MD-024-retention-policy-output/spec.md>) - 앞 판
-* [사용설명서](<../../doc/보존기간권고_사용설명서_20261221.md>) · [공개 기준표로 해 본 점검](<../../doc/보존기간점검_시범_20261221.md>)
+* [사용설명서](<../MD-024-retention-policy-output/보존기간권고_사용설명서_20261221.md>) · [공개 기준표로 해 본 점검](<../MD-024-retention-policy-output/보존기간점검_시범_20261221.md>)
 
 # 관련 스펙
 

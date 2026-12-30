@@ -35,7 +35,7 @@
 
 ## Phase 7: Polish
 - [x] T017 [P] MD-038 근거 가림 모드에서 text_markings.snippet 가림 — moai_decide/src/server/evidence_redact.py
-- [x] T018 합성 80건 평가(SC-001~004), 끈 상태 회귀(SC-005), 평가 보고서·사용설명서 작성 — report/문서표시검출_평가보고서_<날짜>.md
+- [x] T018 합성 80건 평가(SC-001~004), 끈 상태 회귀(SC-005), 평가 보고서·사용설명서 작성 — 문서표시검출_평가보고서_<날짜>.md
 
 ## 의존 관계
 - T001·T002 → T005 → T008 → T009 → T012

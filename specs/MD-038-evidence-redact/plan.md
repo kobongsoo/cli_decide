@@ -55,7 +55,7 @@ moai_decide/
     ├── test_evidence_redact.py          # 새로
     ├── test_sensitive_types.py          # 새로
     └── samples/redact/                  # 지어낸 민감값 시험 문서 30건 (tests/make_redact_samples.py 로 생성)
-report/근거가림_평가보고서_2026MMDD.md     # 실측 결과 (구현 때)
+근거가림_평가보고서_2026MMDD.md     # 실측 결과 (구현 때)
 ```
 
 ## Phase 0 Research

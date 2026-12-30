@@ -2,7 +2,7 @@
 
 - **기준 커밋**: c66c19b (cli_decide) · **작성일**: 2026-12-23 · **백로그 ID**: MD-031 · **Spec**: `specs/MD-031-repo-incremental-scan/spec.md`
 
-> **구현 뒤 바뀐 점(2026-12-23)**: 본체는 `src/server/repo_scanner.py`(worker 폴더는 독립 스크립트 전용), API · 스키마는 `src/server/scan_api.py`, `DB_PATH` 설정은 없음(작업 · 결과와 한 쿼리로 묶어야 함), 합성 폴더 생성은 `tools/measure_repo_scan.py` 안에 있음, 오류 비율 10% 규칙은 "못 연 폴더 아래만 제외"로 대신함. 지워진 파일의 집계 제외는 2단계가 아니라 1단계에 넣음. 측정값은 `doc/저장소증분스캔_평가보고서_20261223.md`.
+> **구현 뒤 바뀐 점(2026-12-23)**: 본체는 `src/server/repo_scanner.py`(worker 폴더는 독립 스크립트 전용), API · 스키마는 `src/server/scan_api.py`, `DB_PATH` 설정은 없음(작업 · 결과와 한 쿼리로 묶어야 함), 합성 폴더 생성은 `tools/measure_repo_scan.py` 안에 있음, 오류 비율 10% 규칙은 "못 연 폴더 아래만 제외"로 대신함. 지워진 파일의 집계 제외는 2단계가 아니라 1단계에 넣음. 측정값은 `저장소증분스캔_평가보고서_20261223.md`.
 
 ## Summary
 `src/worker/repo_scanner.py` 를 새로 만들어 공유폴더 루트를 `os.scandir` 로 순회하고, `scan_snapshots` 테이블의 (mtime, size)와 비교해 **새 파일 · 바뀐 파일만** sha256 을 계산한다. 해시가 바뀌었으면 기존 비동기 큐 `JobStore.enqueue()`(MD-001)에 넣고, 같은 본문 · 같은 정책 버전의 성공 결과가 있으면 `ResultStore.find_by_hash()`(MD-002)로 찾아 **다시 판정하지 않고 연결**한다. 보지 못한 파일은 정상 종료한 순회에서만 `removed_at` 으로 표시한다.
@@ -49,7 +49,7 @@ moai_decide/
 │   ├── test_repo_scan.py                # 새 시험
 │   └── make_repo_scan_samples.py        # 합성 폴더 생성기
 ├── tools/measure_repo_scan.py           # 재스캔 시간 · 건수 정확도 측정
-└── ../doc/저장소증분스캔_사용설명서_2026MMDD.md · 저장소증분스캔_평가보고서_2026MMDD.md
+└── 저장소증분스캔_사용설명서_2026MMDD.md · 저장소증분스캔_평가보고서_2026MMDD.md
 ```
 
 ## Phase 0: Research

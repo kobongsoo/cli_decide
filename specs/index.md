@@ -48,6 +48,9 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 * [MD-042 구간별 등급 · 부분공개 가림 사본](<wiki/MD-042-section-redacted-copy.md>) - 긴 문서의 구간별 등급 목록과, 민감한 구간만 가린 공개용 txt 사본(초안). 기본 꺼짐.
 * [MD-043 망 등급 위반 경보](<wiki/MD-043-zone-violation-alert.md>) - 시스템 · 저장소마다 허용 등급을 두고 넘는 문서를 검토 · 위반 목록 · 웹훅으로 알림. 기본 꺼짐.
 * [MD-044 비밀번호 · 암호키 탐지](<wiki/MD-044-secret-detector.md>) - 문서 · 짧은 글 속 비밀번호 · 개인키 · 접근키 · 토큰을 찾아 S 이상으로 올리고 값은 가림. 기본 켜짐.
+* [MD-045 정책 · 모델 변경 영향 시뮬레이션](<wiki/MD-045-reclassify-simulate.md>) - 정책이나 모델을 바꾸기 전에 문서 일부를 저장 없이 다시 판정해 등급 이동 · 내려가는 문서를 리포트로 보여 줌. 기본 꺼짐.
+* [MD-046 워드 작성 시점 등급 권고 애드인](<wiki/MD-046-office-grade-addin.md>) - Word 작업창에서 등급을 확인하고, 작성자가 확정한 등급을 서명과 함께 문서 속성에 남김. 기본 꺼짐.
+* [MD-047 기준 관리 화면](<wiki/MD-047-criteria-admin-ui.md>) - 웹 화면에 세부기준 · 기준표 · 법/지침 문서를 넣어 초안을 만들고, 확인 · 승인 · 적용 · 되돌리기까지. 법/지침은 비교만.
 
 # 하고 싶은 일로 찾기
 
@@ -59,6 +62,7 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 | 고객의 업무분류 체계로 자동 분류 | [MD-004](<wiki/MD-004-taxonomy-classify-poc.md>) |
 | 폴더 · 업무 코드마다 최소 등급 정하기 | [MD-005](<wiki/MD-005-business-grade-inherit.md>) |
 | 정책 · 모델이 바뀐 뒤 다시 분류하기, 등급이 바뀐 이력 | [MD-006](<wiki/MD-006-policy-version-reclassify.md>) |
+| 정책 · 모델을 바꾸기 전에 등급이 얼마나 바뀔지 미리 보기 | [MD-045](<wiki/MD-045-reclassify-simulate.md>) |
 | 문서 ID로 지금 등급과 외부 AI 전송 가능 여부 보기 | [MD-007](<wiki/MD-007-grades-lookup-api.md>) |
 | 짧은 글을 실시간으로 검사(프롬프트 · 붙여넣기 · DLP 연동) | [MD-014](<wiki/MD-014-text-classify-api.md>) |
 | AI 에이전트가 밖으로 보내기 전에 등급 묻기, MCP | [MD-029](<wiki/MD-029-agent-grade-guard.md>) |
@@ -79,6 +83,7 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 | '해당 없음'으로 쌓인 문서에서 새 유형 찾기 | [MD-035](<wiki/MD-035-category-discovery.md>) |
 | 판정 근거에 개인정보 · 원문이 보이지 않게 하기 | [MD-038](<wiki/MD-038-evidence-redact.md>) |
 | 외부 AI에 보낼 글의 이름 · 번호를 바꿨다가 되돌리기 | [MD-036](<wiki/MD-036-reversible-pseudonym.md>) |
+| Word 에서 쓰는 중에 등급 확인하고 확정하기 | [MD-046](<wiki/MD-046-office-grade-addin.md>) |
 | Microsoft 보안 라벨(Purview)과 판정 견주기 | [MD-039](<wiki/MD-039-existing-label-read.md>) |
 | 문서에 찍힌 '대외비' 표시와 판정 견주기 | [MD-041](<wiki/MD-041-doc-marking-detect.md>) |
 | 문서 어느 부분이 비공개인지 보기, 부분공개 사본 만들기 | [MD-042](<wiki/MD-042-section-redacted-copy.md>) |
@@ -87,6 +92,7 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 | 기관 비공개 세부기준: 근거에 반영하기 | [MD-016](<wiki/MD-016-agency-criteria-overlay.md>), 초안 만들기는 [MD-030](<wiki/MD-030-criteria-draft.md>) |
 | 보존기간 · 이관 · 폐기 권고 | [MD-024](<wiki/MD-024-retention-policy-output.md>), 규칙 초안 만들기는 [MD-032](<wiki/MD-032-retention-draft.md>) |
 | 정부 지침이 바뀌었을 때 판정 기준의 어디가 다른지 보기 | [MD-033](<wiki/MD-033-guideline-policy-diff.md>) |
+| 기준 문서를 화면에 넣어 확인 · 승인 · 적용 · 되돌리기 | [MD-047](<wiki/MD-047-criteria-admin-ui.md>) |
 | 민간 회사 등급(극비 · 대외비 · 일반)으로 판정하기 | [MD-028](<wiki/MD-028-trade-secret-pack.md>) |
 | 기록물 등록부의 공개 · 비공개 구분 점검 | [MD-012](<wiki/MD-012-registry-audit.md>) |
 | 정보시스템 단위 등급 집계, N2SF, 보안성검토 리포트 | [MD-015](<wiki/MD-015-n2sf-system-report.md>) |
@@ -96,7 +102,7 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 
 # 번호
 
-* 다음 새 스펙은 **MD-045** 이다. 만들면 이 줄의 번호를 하나 올린다.
+* 다음 새 스펙은 **MD-048** 이다. 만들면 이 줄의 번호를 하나 올린다.
 * MD-040 은 백로그에 잡아 둔 번호로, 스펙이 아직 없다. MD-018 도 스펙 폴더가 없다.
 
 # 읽는 법 (에이전트용)

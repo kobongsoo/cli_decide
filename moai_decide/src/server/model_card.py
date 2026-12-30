@@ -114,6 +114,8 @@ URL_IN_TEXT_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>]+")
 
 # 보고서 파일 이름의 날짜 꼬리 ('세부호수추정_평가보고서_20261215.md' → 줄기 '세부호수추정_평가보고서', 날짜 '20261215')
 REPORT_NAME_PATTERN = re.compile(r"^(?P<stem>.+?)_(?P<date>\d{8})\.md$")
+SPEC_FOLDER_PATTERN = re.compile(r"^[A-Z]+-\d+-")   # 스펙 폴더 이름 'MD-014-text-classify-api'
+MTIME_SLACK_SEC:int = 60                            # 내려받기 · 설치 때 파일이 놓이는 순서 차이는 '나중에 바뀜' 으로 보지 않음
 
 
 #######################################################################################################
@@ -539,7 +541,25 @@ def normalize_text(text:str) -> str:
 
 
 #------------------------------------------------------------------
-# YAML 에 적은 보고서 이름을 DOC_DIR 안의 실제 파일로 찾는다.
+# [bong][2026-12-30] MD-025 : 보고서를 찾을 폴더들. 스펙 보고서를 스펙 폴더로 옮겨서 DOC_DIR 옆 specs/ 의 스펙 폴더도 본다
+# -in : doc_dir:str = '/…/cli_decide/doc'
+# -out: folders:list = ['/…/cli_decide/doc', '/…/cli_decide/specs/MD-001-…', …] (있는 폴더만)
+#------------------------------------------------------------------
+def list_report_folders(doc_dir:str) -> list:
+    folders:list = []
+    if os.path.isdir(doc_dir):
+        folders.append(doc_dir)
+    specs_dir = os.path.join(os.path.dirname(os.path.normpath(doc_dir)), "specs")
+    if os.path.isdir(specs_dir):
+        for folder_name in sorted(os.listdir(specs_dir)):
+            folder_path = os.path.join(specs_dir, folder_name)
+            if SPEC_FOLDER_PATTERN.match(folder_name) and os.path.isdir(folder_path):
+                folders.append(folder_path)
+    return folders
+
+
+#------------------------------------------------------------------
+# YAML 에 적은 보고서 이름을 DOC_DIR 이나 스펙 폴더 안의 실제 파일로 찾는다.
 #   => 파일 이름만 받는다 (경로 · '..' 거부 — 서버 밖 파일을 읽지 않게, plan Constitution Check security)
 #   => 정확한 이름이 있으면 그 파일. 없으면 날짜 없는 줄기 이름('세부호수추정_평가보고서')으로 보고 날짜가 가장 늦은 판
 # -in : doc_dir:str = '/…/cli_decide/doc', report_name:str = '세부호수추정_평가보고서_20261215.md'
@@ -556,43 +576,47 @@ def resolve_report_file(doc_dir:str, report_name:str):
     is_plain_name = (os.path.basename(name) == name) and ("\\" not in name) and (name not in [".", ".."])
     if not is_plain_name:
         return "", f"보고서는 파일 이름만 적어야 함: {name}", ""
-    if not os.path.isdir(doc_dir):
+    report_folders = list_report_folders(doc_dir)
+    if not report_folders:
         return "", f"보고서 폴더 없음: {doc_dir}", ""
 
-    # 2) 같은 줄기의 판들 모으기 {파일 이름: 날짜}
+    # 2) 같은 줄기의 판들 모으기 [(날짜, 파일 이름, 경로), …]
     name_match = REPORT_NAME_PATTERN.match(name)
     if name_match:
         stem = name_match.group("stem")
     else:
         stem = name[:-3] if name.endswith(".md") else name
     versions:list = []
-    for file_name in sorted(os.listdir(doc_dir)):
-        file_match = REPORT_NAME_PATTERN.match(file_name)
-        if file_match and file_match.group("stem") == stem:
-            versions.append((file_match.group("date"), file_name))
+    exact_path:str = ""
+    for folder in report_folders:
+        for file_name in sorted(os.listdir(folder)):
+            file_path = os.path.join(folder, file_name)
+            if file_name == name and not exact_path and os.path.isfile(file_path):
+                exact_path = file_path
+            file_match = REPORT_NAME_PATTERN.match(file_name)
+            if file_match and file_match.group("stem") == stem:
+                versions.append((file_match.group("date"), file_name, file_path))
     versions = sorted(versions)   # 날짜 오름차순
 
     # 3) 정확한 이름이 있으면 그것 + 더 새 판이 있는지
-    exact_path = os.path.join(doc_dir, name)
-    if os.path.isfile(exact_path):
+    if exact_path:
         newer_name:str = ""
         if name_match and versions:
-            latest_date, latest_name = versions[-1]
+            latest_date, latest_name, _latest_path = versions[-1]
             if latest_date > name_match.group("date"):
                 newer_name = latest_name
         return exact_path, "", newer_name
 
     # 4) 정확한 이름이 없으면 줄기 이름으로 가장 늦은 판 (YAML 에 날짜 없이 적었을 때)
     if not name_match and versions:
-        latest_name = versions[-1][1]
-        return os.path.join(doc_dir, latest_name), "", ""
+        return versions[-1][2], "", ""
 
     return "", f"보고서 파일 없음: {name}", ""
 
 
 #------------------------------------------------------------------
 # 평가 수치마다 출처 보고서 · 원문 구절 · 값이 실제로 있는지 검사한다. (T014)
-#   검사 1 : 보고서 파일이 DOC_DIR 에 있는지 (파일 이름만)
+#   검사 1 : 보고서 파일이 DOC_DIR 이나 스펙 폴더에 있는지 (파일 이름만)
 #   검사 2 : 원문 구절이 그 보고서에 있는지 (Markdown 강조 · 공백 차이는 무시)
 #   검사 3 : 적은 값이 그 구절 안에 있는지 (구절은 맞는데 값을 잘못 옮긴 경우)
 #   검사 4 : 보고서가 YAML 보다 나중에 바뀌었는지 · 같은 보고서의 더 새 판이 있는지 (낡은 수치 경고)
@@ -649,7 +673,7 @@ def check_evidence(evaluations:list, doc_dir:str, source_path:str = ""):
             # 4) 낡은 수치 경고
             if newer_name:
                 item_warnings.append(f"같은 보고서의 더 새 판 있음: {newer_name} (수치 다시 확인)")
-            if source_mtime > 0 and os.path.getmtime(report_path) > source_mtime:
+            if source_mtime > 0 and os.path.getmtime(report_path) > source_mtime + MTIME_SLACK_SEC:
                 item_warnings.append(f"보고서가 YAML 보다 나중에 바뀜: {os.path.basename(report_path)} (수치 다시 확인)")
 
         # 5) 카드 항목

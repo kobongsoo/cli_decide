@@ -28,7 +28,7 @@ moai_decide/src/server/result_store.py  # doc_id·job_id 컬럼 추가(ALTER, �
 moai_decide/src/server/security.py      # is_callback_url_allowed()
 moai_decide/config/settings.yaml        # ASYNC 섹션
 moai_decide/tests/test_async_jobs.py    # (신규)
-doc/비동기분류API_사용설명서_202612xx.md   # 문서중앙화 연동 계약 포함
+비동기분류API_사용설명서_202612xx.md   # 문서중앙화 연동 계약 포함
 ```
 
 ## Phase 0: Research

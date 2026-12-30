@@ -52,8 +52,8 @@ tags:
 * [spec](<../MD-016-agency-criteria-overlay/spec.md>) - 요구사항 · 성공 기준 · 사용자 결정 3건
 * [plan](<../MD-016-agency-criteria-overlay/plan.md>) - 설계와 설정 · 검증 절차
 * [tasks](<../MD-016-agency-criteria-overlay/tasks.md>) - 작업 목록과 구현 중 정한 것
-* [기관세부기준 사용설명서](<../../doc/기관세부기준_사용설명서_20261217.md>) - 켜기 · 파일 만들기
-* [기관세부기준 평가보고서](<../../doc/기관세부기준_평가보고서_20261217.md>) - 두 주입 설정의 측정
+* [기관세부기준 사용설명서](<../MD-016-agency-criteria-overlay/기관세부기준_사용설명서_20261217.md>) - 켜기 · 파일 만들기
+* [기관세부기준 평가보고서](<../MD-016-agency-criteria-overlay/기관세부기준_평가보고서_20261217.md>) - 두 주입 설정의 측정
 
 # 관련 스펙
 

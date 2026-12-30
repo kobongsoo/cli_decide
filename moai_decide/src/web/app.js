@@ -591,8 +591,10 @@ function setFilter(status) {
 //==============================================================
 // 탭 · 시작
 //==============================================================
+let tabs = ["judge", "review"];
+
 function showTab(name) {
-  for (const each of ["judge", "review"]) {
+  for (const each of tabs) {
     const isOn = each === name;
     $("panel-" + each).hidden = !isOn;
     $("tab-" + each).setAttribute("aria-selected", isOn);
@@ -602,6 +604,36 @@ function showTab(name) {
     refreshCounts();
     return loadList();
   }
+  if (name === "criteria") return openCriteria();
+}
+
+//------------------------------------------------------------------
+// [bong][2026-12-29] MD-047 : 기준 관리가 켜진 서버에서만 [기준] 탭과 그 스크립트를 더한다
+//------------------------------------------------------------------
+function addCriteriaTab() {
+  const script = make("script");
+  script.src = "/ui/criteria.js";
+  script.onload = () => {
+    const tab = make("button", "기준");
+    tab.id = "tab-criteria";
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", "false");
+    tab.setAttribute("aria-controls", "panel-criteria");
+    tab.tabIndex = -1;
+    tab.onclick = () => showTab("criteria");
+    const panel = make("section");
+    panel.id = "panel-criteria";
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", "tab-criteria");
+    panel.hidden = true;
+    const body = make("div");
+    body.id = "criteria-body";
+    panel.append(body);
+    $("tab-review").after(tab);
+    $("panel-review").after(panel);
+    tabs = [...tabs, "criteria"];
+  };
+  document.head.append(script);
 }
 
 function startApp() {
@@ -618,6 +650,7 @@ function startApp() {
   $("limits").textContent = [...groups].map(([size, names]) => `${names.join(" · ")} ${size}MB`).join(", ") + "까지";
   $("file").accept = Object.values(config.kinds).flatMap(item => item.extensions).join(",");
   refreshCounts();
+  if (config.criteria_admin) addCriteriaTab();   // [bong][2026-12-29] MD-047
 }
 
 function bindEvents() {
@@ -661,7 +694,9 @@ function bindEvents() {
   $("tab-review").onclick = () => showTab("review");
   document.querySelector("[role=tablist]").onkeydown = event => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const other = $("panel-judge").hidden ? "judge" : "review";
+    // [bong][2026-12-29] MD-047 : 탭이 셋일 수 있어 지금 자리에서 앞뒤로 (끝에서는 반대쪽으로)
+    const now = tabs.findIndex(name => !$("panel-" + name).hidden);
+    const other = tabs[(now + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
     showTab(other);
     $("tab-" + other).focus();
   };

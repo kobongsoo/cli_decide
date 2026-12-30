@@ -49,7 +49,7 @@ moai_decide/
 └── tests/
     ├── test_image_fewshot.py             # (신규)
     └── samples/image_examples/           # (신규) 합성 시험 이미지
-../doc/이미지유형예시_사용설명서_2026MMDD.md   # (신규)
+이미지유형예시_사용설명서_2026MMDD.md   # (신규)
 ```
 
 ## Phase 0 — Research (결정 · 근거 · 대안)

@@ -54,6 +54,7 @@ MOAI_XMP_NS = "https://moai.local/ns/label/1.0/"
 MOAI_XMP_PREFIX = "moai"
 
 MOAI_PROPERTY_PREFIX = "Moai"   # 우리가 넣는 속성 이름 앞머리 (이것만 바꾸고 나머지 속성은 손대지 않음)
+MAX_PROPERTY_CHARS = 250      # [bong][2026-12-30] MD-046 : Word 속성 글 한도 255자보다 조금 짧게
 
 # ElementTree 로 다시 쓸 때 'ns0:' 대신 원래 접두사를 쓰도록 등록
 ElementTree.register_namespace("", CUSTOM_PROPS_NS)
@@ -82,6 +83,51 @@ def build_copy_properties(bundle:dict) -> dict:
         "MoaiLabelJson": json.dumps(bundle, ensure_ascii=False, separators=(",", ":")),
     }
     return properties
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : 긴 속성 값을 여러 속성으로 나눈다. (Word 데스크톱은 사용자 지정 속성 글을 255자에서 자름)
+#   => 출처 : https://learn.microsoft.com/en-us/javascript/api/word/word.customproperty
+#   => 'MoaiLabelJson' 이 600자면 MoaiLabelJson · MoaiLabelJson_2 · MoaiLabelJson_3. 빈 값은 뺀다 (읽는 쪽은 빈 값과 없는 값을 같게 봄)
+# -in : properties:dict = build_copy_properties() 결과
+# -out: split:dict = 값이 모두 MAX_PROPERTY_CHARS 이하인 속성
+#------------------------------------------------------------------
+def split_long_properties(properties:dict) -> dict:
+    split:dict = {}
+    for name, value in properties.items():
+        pieces:list = []
+        piece = ""
+        piece_units:int = 0
+        for character in value:
+            units = 2 if ord(character) > 0xFFFF else 1      # Word 는 16비트 단위로 셈 (그림 글자는 두 칸)
+            if piece_units + units > MAX_PROPERTY_CHARS:
+                pieces.append(piece)
+                piece = ""
+                piece_units = 0
+            piece += character
+            piece_units += units
+        if piece:
+            pieces.append(piece)
+        for index, text in enumerate(pieces):
+            split[name if index == 0 else f"{name}_{index + 1}"] = text
+    return split
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : 나뉜 속성을 이어 붙인다. (나뉘지 않은 속성은 그대로)
+# -in : properties:dict = 파일에서 읽은 속성 (다른 프로그램의 속성이 섞여 있어도 됨)
+# -out: joined:dict = 'MoaiLabelJson_2' 같은 조각이 앞 속성에 합쳐진 속성
+#------------------------------------------------------------------
+def join_long_properties(properties:dict) -> dict:
+    joined = dict(properties)
+    for name in properties:
+        if not name.startswith(MOAI_PROPERTY_PREFIX) or name.rpartition("_")[2].isdigit():
+            continue
+        index = 2
+        while f"{name}_{index}" in joined:                   # 번호가 끊기면 거기까지만 (모자라면 서명 확인에서 걸림)
+            joined[name] += joined.pop(f"{name}_{index}")
+            index += 1
+    return joined
 
 
 #------------------------------------------------------------------
@@ -389,4 +435,4 @@ def read_copy_properties(path:str) -> dict:
     except Exception as e:
         print(f"[warn]read_copy_properties=>{path}: {e}")
 
-    return properties
+    return join_long_properties(properties)   # [bong][2026-12-30] MD-046 : Word 애드인이 나눠 쓴 값을 이어 붙임

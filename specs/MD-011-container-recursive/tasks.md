@@ -22,7 +22,7 @@
 ## Phase 4: User Story 2 — 이메일 (P1)
 - [x] T010 [US2] eml·msg 파싱(본문 → document 텍스트, 첨부 → 재귀, 인라인 이미지 크기 거르기, TNEF 풀기, 첨부 메일 깊이 1) — moai_decide/src/loader/container_loader.py
 - [x] T011 [US2] 테스트: 본문 O·첨부 S → S, 인라인 로고 건너뜀, winmail.dat 첨부 분류, 반복 첨부 1회(SC-005) — moai_decide/tests/test_container.py
-- [ ] T011a [US2] 실제 사내 메일 샘플(Outlook·웹메일 각 5건) 확인 — 결과는 doc/에 건수만 기록
+- [ ] T011a [US2] 실제 사내 메일 샘플(Outlook·웹메일 각 5건) 확인 — 결과는 이 스펙 폴더에 건수만 기록
 
 ## Phase 5: User Story 3 — 7z (P2)
 - [x] T012 [US3] py7zr 추가와 7z 해제(같은 방어 규칙) — moai_decide/src/loader/container_loader.py, moai_decide/requirements.txt
@@ -36,4 +36,4 @@
 - T008 : 합치기 함수는 `src/server/container_merge.py` (새 파일)로 뺌. 결과 DB 에 `container_json` 열 추가(`GET /results/{id}` 에 children 이 나오게).
 - T009b : 하위 항목은 결과 저장소에 따로 저장하지 않으므로 라벨 대상이 아님. `label/writer.py` 는 컨테이너 사본 기록을 명시적으로 거절.
 - T011a : 미완료 — 실제 사내 메일 샘플 없음.
-- 시험 : `tests/test_container.py` 51개, 전체 407 OK (skipped 6) (2026-12-16 msg 자체 모듈로 바꾼 뒤). 문서 : `doc/압축메일분류_사용설명서_20261216.md`, `doc/압축메일분류_평가보고서_20261216.md`.
+- 시험 : `tests/test_container.py` 51개, 전체 407 OK (skipped 6) (2026-12-16 msg 자체 모듈로 바꾼 뒤). 문서 : `압축메일분류_사용설명서_20261216.md`, `압축메일분류_평가보고서_20261216.md`.

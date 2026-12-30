@@ -13,4 +13,4 @@ cd moai_decide && .venv/bin/python tests/make_fingerprint_samples.py
 | eval | 보고서 측정에만 | 같음 | `72a1ea5aee5eba60f476210cbd807bf65eaf39b07ae202641a22614ed2080c9f` |
 
 - 두 묶음은 낱말 · 문장 틀 · 양식 문구 · 난수 씨앗이 다르다. 글을 만드는 프로그램은 같으므로 완전히 독립된 자료는 아니다.
-- `measure_eval_20261222.json` : 보고서 `doc/원본지문_평가보고서_20261222.md` 의 원자료 (문서 이름과 숫자만).
+- `measure_eval_20261222.json` : 보고서 `specs/MD-027-source-fingerprint/원본지문_평가보고서_20261222.md` 의 원자료 (문서 이름과 숫자만).

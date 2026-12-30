@@ -55,8 +55,8 @@ tags:
 * [spec](<../MD-031-repo-incremental-scan/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-031-repo-incremental-scan/plan.md>) - 구조와 결정, 고치는 곳
 * [tasks](<../MD-031-repo-incremental-scan/tasks.md>) - 작업 목록
-* [사용설명서](<../../doc/저장소증분스캔_사용설명서_20261223.md>) - 설정 · 실행
-* [평가보고서](<../../doc/저장소증분스캔_평가보고서_20261223.md>) - 재스캔 시간 · 건수 확인
+* [사용설명서](<../MD-031-repo-incremental-scan/저장소증분스캔_사용설명서_20261223.md>) - 설정 · 실행
+* [평가보고서](<../MD-031-repo-incremental-scan/저장소증분스캔_평가보고서_20261223.md>) - 재스캔 시간 · 건수 확인
 
 # 관련 스펙
 

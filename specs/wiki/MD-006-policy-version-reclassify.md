@@ -59,7 +59,7 @@ tags:
 * [spec](<../MD-006-policy-version-reclassify/spec.md>) - 구성 요소 표, 요구사항 · 성공 기준
 * [plan](<../MD-006-policy-version-reclassify/plan.md>) - 설계 결정과 응답 · 요청 예시
 * [tasks](<../MD-006-policy-version-reclassify/tasks.md>) - 작업 목록과 구현 메모
-* [정책버전재분류 사용설명서](<../../doc/정책버전재분류_사용설명서_20261216.md>) - 지문 보는 법, 재분류 순서
+* [정책버전재분류 사용설명서](<../MD-006-policy-version-reclassify/정책버전재분류_사용설명서_20261216.md>) - 지문 보는 법, 재분류 순서
 
 # 관련 스펙
 

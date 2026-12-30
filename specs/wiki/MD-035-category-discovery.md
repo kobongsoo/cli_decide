@@ -49,8 +49,8 @@ tags:
 * [spec](<../MD-035-category-discovery/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-035-category-discovery/plan.md>) - 결정과 고치는 곳
 * [tasks](<../MD-035-category-discovery/tasks.md>) - 작업 목록
-* [사용설명서](<../../doc/범주발견_사용설명서_20261228.md>) - 켜는 법 · 예시
-* [평가보고서](<../../doc/범주발견_평가보고서_20261228.md>) - 측정값 · 한계
+* [사용설명서](<../MD-035-category-discovery/범주발견_사용설명서_20261228.md>) - 켜는 법 · 예시
+* [평가보고서](<../MD-035-category-discovery/범주발견_평가보고서_20261228.md>) - 측정값 · 한계
 
 # 관련 스펙
 

@@ -172,12 +172,13 @@ class StaticFileTest(unittest.TestCase):
             return static_file.read()
 
     def test_nothing_from_outside(self):
-        for name in ["index.html", "app.js", "style.css"]:
+        for name in ["index.html", "app.js", "criteria.js", "style.css"]:
             links = re.findall(r"(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}", re.sub(r"^\s*(//|<!--).*$", "", self.read(name), flags=re.M))
             self.assertEqual([], links, name)
 
     def test_no_html_from_strings(self):
-        self.assertNotRegex(self.read("app.js"), r"innerHTML|insertAdjacentHTML|document\.write|\beval\(")
+        for name in ["app.js", "criteria.js"]:           # [bong][2026-12-29] MD-047 [기준] 탭도
+            self.assertNotRegex(self.read(name), r"innerHTML|insertAdjacentHTML|document\.write|\beval\(")
 
     def test_every_review_reason_has_korean_text(self):
         script = self.read("app.js")

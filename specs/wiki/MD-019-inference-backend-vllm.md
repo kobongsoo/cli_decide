@@ -54,7 +54,7 @@ tags:
 * [plan](<../MD-019-inference-backend-vllm/plan.md>) - 설계와 설정 · 검증 절차
 * [tasks](<../MD-019-inference-backend-vllm/tasks.md>) - 작업 목록과 구현 중 정한 것
 * [research](<../MD-019-inference-backend-vllm/research.md>) - vLLM 확인표 · LoRA 구조 · 결정과 근거
-* [추론백엔드 vLLM 사용설명서](<../../doc/추론백엔드_vLLM_사용설명서_20261218.md>) - 기동 · 변환 · 설정 바꾸기
+* [추론백엔드 vLLM 사용설명서](<../MD-019-inference-backend-vllm/추론백엔드_vLLM_사용설명서_20261218.md>) - 기동 · 변환 · 설정 바꾸기
 
 # 관련 스펙
 

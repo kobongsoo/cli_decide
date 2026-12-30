@@ -29,7 +29,7 @@
 
 - [x] T013 [US2] 시험 먼저: 가짜 두 서버 응답으로 비교표 계산(일치율 · 평균 절대 차이 · C 불일치 표시) — tests/test_backends.py — 12-18, tests/test_backend_parity.py 6개
 - [x] T014 [US2] `backend_parity.py` 구현(서버 접속 실패 시 어느 쪽인지 알리고 멈춤) — tools/backend_parity.py — 종료 코드 2 = 서버 접속 실패(A/B 표시), 3 = 백엔드 시작 점검 실패, 4 = 표본 없음
-- [ ] T015 [US2] MLX ↔ vLLM 실측, 확신도 분포 · TRIAGE 문턱 영향 포함 보고서(SC-002) — ../report/백엔드일치_평가보고서_2026MMDD.md — ⏸ 리눅스 GPU 서버 확보 후 실행 (T018 이후 의미 있음). 일치율 기준은 [NEEDS CLARIFICATION] 2 — 사용자 결정
+- [ ] T015 [US2] MLX ↔ vLLM 실측, 확신도 분포 · TRIAGE 문턱 영향 포함 보고서(SC-002) — 백엔드일치_평가보고서_2026MMDD.md — ⏸ 리눅스 GPU 서버 확보 후 실행 (T018 이후 의미 있음). 일치율 기준은 [NEEDS CLARIFICATION] 2 — 사용자 결정
 
 ## Phase 5 — US3 LoRA 변환 (P2)
 
@@ -39,7 +39,7 @@
 
 ## Phase 6 — Polish
 
-- [x] T019 [P] 사용설명서(리눅스 vLLM 기동 · LoRA 변환 · settings 바꾸기 · 지원 범위) — ../doc/추론백엔드_vLLM_사용설명서_2026MMDD.md — doc/추론백엔드_vLLM_사용설명서_20261218.md (실서버 단계는 미검증 표시)
+- [x] T019 [P] 사용설명서(리눅스 vLLM 기동 · LoRA 변환 · settings 바꾸기 · 지원 범위) — 추론백엔드_vLLM_사용설명서_2026MMDD.md — 추론백엔드_vLLM_사용설명서_20261218.md (실서버 단계는 미검증 표시)
 - [x] T020 [P] design.md 9-1 AI 모델 표에 백엔드 선택 반영 — ../doc/design.md
 - [x] T021 [P] 서드파티 라이선스(vLLM 은 서버 설치물 — 고지 여부 확인) — THIRD_PARTY_LICENSES.md — vLLM 은 고객 서버에 따로 설치(Apache-2.0) — 6-1절 추가
 - [x] T022 맥 기본 환경 회귀 `pytest tests/`(SC-004) — tests/ — 12-18 714 OK (skipped=42), 기준선 668 OK (skipped=42) + 새 시험 46

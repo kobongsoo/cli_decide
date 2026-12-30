@@ -32,7 +32,7 @@
 - [x] T015 [US3] 결과 저장소 models 기록에서 지문별 처음 · 마지막 날 → history — moai_decide/src/server/model_card.py · result_store.py(읽기 함수만) — result_store.get_model_history() 읽기 함수 추가
 
 ## Phase 6: Polish
-- [x] T016 quickstart 1~4 실서버 확인, 생성 시간(SC-003) — ../doc/모델카드_사용설명서_20261221.md — **12-21 실서버 확인**: 8082(mlx_vlm + LoRA, 점검 통과) · 8085 · 시험 서버(설정 사본)로 1) 고지 "주소 2개 모두 이 컴퓨터" · 경고 0 · LoRA 지문 c1ae5cfceada · policy_version 채워짐, 생성 왕복 0.08초 2) HTML 10KB · 외부 자원 0 3) VLM 10.20.30.40 → "기관 내부망 서버로만 보냄" 4) 틀린 구절 → 경고 1건
-- [x] T017 [P] 사용설명서(YAML 작성법 · 수치 고르는 규칙 · 법무 검토 절차) — ../doc/모델카드_사용설명서_20261221.md
+- [x] T016 quickstart 1~4 실서버 확인, 생성 시간(SC-003) — 모델카드_사용설명서_20261221.md — **12-21 실서버 확인**: 8082(mlx_vlm + LoRA, 점검 통과) · 8085 · 시험 서버(설정 사본)로 1) 고지 "주소 2개 모두 이 컴퓨터" · 경고 0 · LoRA 지문 c1ae5cfceada · policy_version 채워짐, 생성 왕복 0.08초 2) HTML 10KB · 외부 자원 0 3) VLM 10.20.30.40 → "기관 내부망 서버로만 보냄" 4) 틀린 구절 → 경고 1건
+- [x] T017 [P] 사용설명서(YAML 작성법 · 수치 고르는 규칙 · 법무 검토 절차) — 모델카드_사용설명서_20261221.md
 - [x] T018 [P] design.md API 표에 `/models/card` — ../doc/design.md
 - [ ] T019 보안성검토 담당 1인에게 카드 확인(SC-004), 고객 양식 확보 시 절 대응표 — ../doc/ — 미실시 (사람 확인 · 고객 양식 확보 필요)

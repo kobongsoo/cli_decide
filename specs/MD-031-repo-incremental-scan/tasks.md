@@ -49,9 +49,9 @@
 
 ## Phase 7: Polish
 - [x] T029 [P] 원본 불변 확인: 스캔 전후 대상 폴더 (mtime, size, sha256) 목록 비교, 새 파일 0개 (FR-009, SC-005) — tools/measure_repo_scan.py
-- [ ] T030 (일부: exFAT 디스크 이미지 해제로 확인. 실제 SMB 는 남음) [P] 실제 SMB 마운트(맥) 1회 실기: 마운트 해제 중 스캔 → error · removed 0 — doc/저장소증분스캔_평가보고서_2026MMDD.md
-- [x] T031 [P] 사용설명서(켜기 · 루트 등록 · 외부 cron 으로 POST /scans · 건수 읽는 법 · 업무 기본등급 사용 시 REUSE_BY_HASH 주의) — doc/저장소증분스캔_사용설명서_2026MMDD.md
-- [x] T032 평가보고서(SC-001~006 결과, 한계: watchdog 미구현 · mtime 정밀도) — doc/저장소증분스캔_평가보고서_2026MMDD.md
+- [ ] T030 (일부: exFAT 디스크 이미지 해제로 확인. 실제 SMB 는 남음) [P] 실제 SMB 마운트(맥) 1회 실기: 마운트 해제 중 스캔 → error · removed 0 — 저장소증분스캔_평가보고서_2026MMDD.md
+- [x] T031 [P] 사용설명서(켜기 · 루트 등록 · 외부 cron 으로 POST /scans · 건수 읽는 법 · 업무 기본등급 사용 시 REUSE_BY_HASH 주의) — 저장소증분스캔_사용설명서_2026MMDD.md
+- [x] T032 평가보고서(SC-001~006 결과, 한계: watchdog 미구현 · mtime 정밀도) — 저장소증분스캔_평가보고서_2026MMDD.md
 
 ## 의존 관계
 - T002~T004 → Phase 2. T008 · T009 · T010 → T014. T014 · T015 → Phase 4. T021 → T024 · T028.

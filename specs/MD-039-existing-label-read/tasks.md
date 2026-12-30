@@ -48,8 +48,8 @@
 
 - [x] T018 [P] SC-004 시간 측정(파일 100건 중앙값) · SC-005 위조 10건 — tests/test_existing_labels.py
 - [x] T019 [P] health · doctor 에 "켜짐 · 매핑 0건" 경고 — src/server/app.py (health) — **2026-12-28: 이 저장소에 doctor 명령이 없어 `/health` 에만 넣음**
-- [x] T020 [P] 평가 보고서(SC-001~005, 불일치 비율, 남은 일: PDF XMP · hwpx · DRM 헤더 · URL · 컨테이너 하위) — report/기존라벨읽기_평가보고서_YYYYMMDD.md
-- [x] T021 [P] 웹 화면 사용설명서에 매핑 채우는 법 한 절 — report/웹화면_사용설명서_* 는 고치지 않고 새 문서 report/기존라벨읽기_사용설명서_YYYYMMDD.md
+- [x] T020 [P] 평가 보고서(SC-001~005, 불일치 비율, 남은 일: PDF XMP · hwpx · DRM 헤더 · URL · 컨테이너 하위) — 기존라벨읽기_평가보고서_YYYYMMDD.md
+- [x] T021 [P] 웹 화면 사용설명서에 매핑 채우는 법 한 절 — specs/MD-037-minimal-web-ui/웹화면_사용설명서_* 는 고치지 않고 새 문서 기존라벨읽기_사용설명서_YYYYMMDD.md
 
 ## 의존 관계
 

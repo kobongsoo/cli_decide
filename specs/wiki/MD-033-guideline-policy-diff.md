@@ -53,8 +53,8 @@ tags:
 * [spec](<../MD-033-guideline-policy-diff/spec.md>) - 무엇을 왜 만드는지, 요구사항 · 성공 기준
 * [plan](<../MD-033-guideline-policy-diff/plan.md>) - 구조와 결정, 고치는 곳
 * [tasks](<../MD-033-guideline-policy-diff/tasks.md>) - 작업 목록
-* [사용설명서](<../../doc/지침정책비교_사용설명서_20261223.md>) - 명령 · 표 읽는 법
-* [평가보고서](<../../doc/지침정책비교_평가보고서_20261223.md>) - 차이 찾기 측정
+* [사용설명서](<../MD-033-guideline-policy-diff/지침정책비교_사용설명서_20261223.md>) - 명령 · 표 읽는 법
+* [평가보고서](<../MD-033-guideline-policy-diff/지침정책비교_평가보고서_20261223.md>) - 차이 찾기 측정
 
 # 관련 스펙
 

@@ -35,7 +35,7 @@ from src.server.sensitive_types import ALL_TYPE_NAMES, SENSITIVE_TYPES, find_sen
 #----------------------------------------------------------------------
 MODE_REDACT = "redact"
 MODE_RAW = "raw"
-CHANNELS = ("response", "jobs", "callback", "results_api", "web_ui", "mcp")
+CHANNELS = ("response", "jobs", "callback", "results_api", "web_ui", "mcp", "addin")   # [bong][2026-12-30] MD-046 addin = Word 작업창
 KEYWORD_MODES = ("none", "custom_only", "all")
 GRADE_CODES = ("C", "S", "O")
 
@@ -165,7 +165,9 @@ def hash_secret(redact_settings:dict) -> Tuple[str, bool]:
 # 지금 설정의 짧은 지문 (비밀값은 넣지 않음)
 #------------------------------------------------------------------
 def settings_fingerprint(redact_settings:dict) -> str:
-    parts = [str(redact_settings[key]) for key in ("GRADES", "TYPES", "KEYWORDS", "CHANNELS")]
+    # [bong][2026-12-30] MD-046 : addin 이 기본값(redact)이면 뺌 → 애드인을 안 쓰는 서버의 지문이 전과 같음
+    channels = {name: mode for name, mode in redact_settings["CHANNELS"].items() if name != "addin" or mode != MODE_REDACT}
+    parts = [str(redact_settings[key]) for key in ("GRADES", "TYPES", "KEYWORDS")] + [str(channels)]
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:8]
 
 

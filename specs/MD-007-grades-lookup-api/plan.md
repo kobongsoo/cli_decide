@@ -5,7 +5,7 @@
 - **기준 커밋**: 7fe02d4 (cli_decide, 코드는 `moai_decide/` 아래)
 
 ## Summary
-`GET /grades?doc_ids=a,b,c`(긴 목록은 `POST /grades/lookup` 본문)를 추가해 문서 ID마다 최신 분류 결과의 유효 등급·정책 버전·판정 시각·검토 상태와 외부 AI 전송 허용 여부를 돌려준다. 데이터는 이미 있는 `classify_results`(doc_id·final_grade·manual_override·review_status·policy_version)를 `idx_doc_id`로 읽기만 한다. 허용 규칙은 `settings.yaml`의 새 `GRADES_API` 섹션으로 설정한다. moaiplatform 인덱서 반영과 외부 AI 프록시는 계약 문서(`doc/MD-007_등급조회_연동계약.md`)만 만든다. 공수 2MD.
+`GET /grades?doc_ids=a,b,c`(긴 목록은 `POST /grades/lookup` 본문)를 추가해 문서 ID마다 최신 분류 결과의 유효 등급·정책 버전·판정 시각·검토 상태와 외부 AI 전송 허용 여부를 돌려준다. 데이터는 이미 있는 `classify_results`(doc_id·final_grade·manual_override·review_status·policy_version)를 `idx_doc_id`로 읽기만 한다. 허용 규칙은 `settings.yaml`의 새 `GRADES_API` 섹션으로 설정한다. moaiplatform 인덱서 반영과 외부 AI 프록시는 계약 문서(`MD-007_등급조회_연동계약.md`)만 만든다. 공수 2MD.
 
 ## Technical Context
 - **언어·버전**: Python 3.12(서버 전용 `.venv`, 2026-12-17 3.9 에서 옮김), FastAPI + pydantic(기존 `src/server/app.py`, `schemas.py`)
@@ -36,7 +36,7 @@ moai_decide/
 │   ├── schemas.py                       # [수정] GradeEntry, GradesResponse, GradesLookupRequest
 │   └── app.py                           # [수정] GET /grades, POST /grades/lookup
 ├── tests/test_grades_api.py             # [신규] US1·US2·US3 테스트
-└── doc/MD-007_등급조회_연동계약.md       # [신규] 인덱서·AI 프록시 계약 (범위 밖 작업의 기준)
+└── MD-007_등급조회_연동계약.md       # [신규] 인덱서·AI 프록시 계약 (범위 밖 작업의 기준)
 ```
 
 ## Phase 0 Research

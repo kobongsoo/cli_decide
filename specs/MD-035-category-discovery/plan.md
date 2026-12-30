@@ -63,7 +63,7 @@ moai_decide/
 | # | 결정 | 근거 | 대안(버림) |
 |---|---|---|---|
 | 1 | 대상 = `taxonomy_json.unassigned == true` 또는 `prob < DISCOVERY.LOW_PROB` | 택소노미 판정이 이미 이 두 조건으로 '해당 없음'을 정함(`taxonomy_classifier.py` 262행) | C/S/O 판정 확률로 고르기 — 등급 확신과 범주 확신은 다름 |
-| 2 | 군집은 `cluster.build_clusters` 재사용, 별도 표에 저장 | MD-013에서 문턱 0.70을 합성 300건으로 잼(`doc/유사문서군집_평가보고서_20261222.md`). 같은 알고리즘이면 재측정 범위가 작음. 등급 전파용 `clusters` 표와 섞지 않아야 확정 · 되돌리기 흐름이 오염되지 않음 | HDBSCAN 등 새 알고리즘 — 의존성 추가 · 재측정 필요 |
+| 2 | 군집은 `cluster.build_clusters` 재사용, 별도 표에 저장 | MD-013에서 문턱 0.70을 합성 300건으로 잼(`specs/MD-013-similar-doc-clusters/유사문서군집_평가보고서_20261222.md`). 같은 알고리즘이면 재측정 범위가 작음. 등급 전파용 `clusters` 표와 섞지 않아야 확정 · 되돌리기 흐름이 오염되지 않음 | HDBSCAN 등 새 알고리즘 — 의존성 추가 · 재측정 필요 |
 | 3 | 대표 = 묶음 중심(평균 벡터)과 내적이 큰 순 3건 | 가장 전형적인 문서가 이름 짓기에 유리 | 무작위 — 이름이 흔들림 |
 | 4 | 이름 짓기는 `LocalModel` 한 번 호출, JSON 한 객체(`name, description, keywords, exclude`) | MD-030에서 같은 서버 · 같은 JSON 파싱을 이미 씀. 사설 주소 검사 내장 | 키워드 빈도(TF-IDF)만으로 이름 — 설명을 못 만듦. 2단계에서 LLM 실패 시 대체로만 |
 | 5 | 등록은 `DetectorStore.register(sample_path=대표1 원본)` + `run_test(negative_paths=다른 묶음 대표)` | MD-021 API가 이미 예시 1건 + 음성 시험 구조 | 탐지기 파일에 직접 쓰기 — 지문 · 잠금 규칙 위반 |

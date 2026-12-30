@@ -30,13 +30,13 @@
 - [x] T015 [P] [US2] 트리아지 사유 `cluster_propagated` · 통계 — src/server/triage.py · tests/test_triage.py
 
 ## Phase 5: 측정
-- [x] T016 실서버(임베딩 서버 + 9119) 평가셋으로 SC-001 검토 절감 · SC-002 오류 · SC-003 순도 · SC-004 1만 건 시간, 문턱 3가지 비교 — tools/measure_cluster.py · doc/유사문서군집_평가보고서_YYYYMMDD.md (2026-12-22 추가함)
+- [x] T016 실서버(임베딩 서버 + 9119) 평가셋으로 SC-001 검토 절감 · SC-002 오류 · SC-003 순도 · SC-004 1만 건 시간, 문턱 3가지 비교 — tools/measure_cluster.py · 유사문서군집_평가보고서_YYYYMMDD.md (2026-12-22 추가함)
 
 ## Phase 6: User Story 3 — 표본 점검 · 되돌리기 (P2)
 - [x] T017 [US3] 시험 먼저: revert 가 전파 반영만 되돌림(하향이면 승인 규칙), 이력 — tests/test_cluster.py
 - [x] T018 [US3] `POST /clusters/{id}/revert` — src/server/cluster.py · src/server/app.py
 
 ## Phase 7: Polish
-- [x] T019 [P] 사용설명서(켜는 법 · 군집 읽는 법 · 확정 절차 · 한계: 앞 1,500자 임베딩) — doc/유사문서군집_사용설명서_YYYYMMDD.md
+- [x] T019 [P] 사용설명서(켜는 법 · 군집 읽는 법 · 확정 절차 · 한계: 앞 1,500자 임베딩) — 유사문서군집_사용설명서_YYYYMMDD.md
 - [x] T020 [P] 규칙 적용 순서 설명서에 군집 전파(검토 경로) 한 줄 — report/규칙적용순서_설명서_20261217.md (2026-12-22 추가함)
 - [x] T021 측정 결과로 SIM_THRESHOLD 기본값 갱신(EMBED_ENABLED 전환은 사용자 확인) · 전체 시험 회귀 · spec.md 상태 갱신 — config/settings.yaml · specs/MD-013-similar-doc-clusters/spec.md — **일부** : 전체 시험 회귀 891개 통과 · spec 상태 갱신 끝. SIM_THRESHOLD 는 T016 측정 뒤

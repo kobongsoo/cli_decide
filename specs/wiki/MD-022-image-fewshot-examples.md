@@ -53,7 +53,7 @@ tags:
 * [plan](<../MD-022-image-fewshot-examples/plan.md>) - 설계와 설정 · 검증 절차
 * [tasks](<../MD-022-image-fewshot-examples/tasks.md>) - 작업 목록과 구현 중 정한 것
 * [research](<../MD-022-image-fewshot-examples/research.md>) - 임베딩 모델 비교 · 라이선스 · 반입 절차
-* [이미지유형예시 사용설명서](<../../doc/이미지유형예시_사용설명서_20261218.md>) - 폴더 만들기 · 점검 · 켜기
+* [이미지유형예시 사용설명서](<../MD-022-image-fewshot-examples/이미지유형예시_사용설명서_20261218.md>) - 폴더 만들기 · 점검 · 켜기
 
 # 관련 스펙
 

@@ -25,7 +25,7 @@
 - [x] T014 [US4] PreviewConverter(kind=image)와 워커의 그림 판정 경로 연결, 근거 문구·dwg_source·preview_px 기록 — moai_decide/src/cad/dwg_backends.py, moai_decide/src/cad/cad_worker.py
 - [x] T015 [US4] 저해상도 검토 사유 low_resolution_preview(MD-003 연동) — moai_decide/src/server/triage.py
 - [x] T016 [US4] 사전 확인 도구 — moai_decide/tools/dwg_preview_probe.py
-- [ ] T017 [US4] 미리보기 있는 정답 도면 세트 마련(확인 필요 항목) 뒤 preview·libredwg 판정 비교, C 놓침률(SC-004) — doc/CAD분류_DWG미리보기_평가_202612xx.md
+- [ ] T017 [US4] 미리보기 있는 정답 도면 세트 마련(확인 필요 항목) 뒤 preview·libredwg 판정 비교, C 놓침률(SC-004) — CAD분류_DWG미리보기_평가_202612xx.md
 
 ## Phase 5: User Story 3 — 라이선스 목록 (P1)
 - [x] T010 [US3] 의존성 라이선스 조사(pip-licenses 포함, 네이티브 도구·모델 가중치), 배포 구성별 포함 표 작성 — moai_decide/THIRD_PARTY_LICENSES.md
@@ -35,7 +35,7 @@
 
 ## 구현 메모 (2026-12-16)
 - 구현: `src/cad/dwg_backends.py`(libredwg · oda · preview · none, get_converter, backend_status), `src/cad/dwg_preview.py`(ODA 공개 사양만 참고), 워커 `--dwg-backend --dwg-fallback --oda-converter` · `error_code`, 서버 `processing.cad` · 근거 문구 · `/models` 의 `cad_dwg_converter` · 트리아지 `low_resolution_preview`, `tools/dwg_preview_probe.py`, `THIRD_PARTY_LICENSES.md`.
-- 시험: `tests/test_dwg_preview.py`(9) · `tests/test_dwg_backends.py`(15), 전체 284 통과. 실서버 preview · none · libredwg 검증. 설명서 `doc/DWG백엔드_사용설명서_20261216.md`.
+- 시험: `tests/test_dwg_preview.py`(9) · `tests/test_dwg_backends.py`(15), 전체 284 통과. 실서버 preview · none · libredwg 검증. 설명서 `DWG백엔드_사용설명서_20261216.md`.
 - T009: ODA File Converter 27.11(macOS arm64)을 ~/Applications 에 설치해 검증 — 워커 16/16, 실서버 4건(C08=C, S08=S, H06=S). ODA 가 $LASTSAVEDBY 를 서버 계정으로 · $ACADVER 를 출력판으로 덮어써서 oda 경로는 저장자 버리고 판은 원본 머리에서 읽음.
 - T017: 미리보기 있는 정답 도면 세트가 없어 미실시 (정답 도면 6건 모두 미리보기 없음).
 - 라이선스 조사에서 찾은 것: 동영상 워커의 `imageio-ffmpeg` 동봉 ffmpeg 가 GPL 빌드(`--enable-gpl`, x264 · x265) — DWG 와 별개로 고객판 GPL 0개(SC-002)를 막는 항목.

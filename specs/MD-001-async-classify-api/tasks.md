@@ -27,5 +27,5 @@
 - [x] T014 [US3] `GET /jobs`(status·doc_id·기간 필터, 페이지), 대기 길이·평균 처리 시간 — moai_decide/src/server/app.py
 
 ## Phase 6: Polish
-- [x] T015 연동 계약 문서(요청·응답·콜백·서명 검증 예제 코드) — doc/비동기분류API_사용설명서_202612xx.md
+- [x] T015 연동 계약 문서(요청·응답·콜백·서명 검증 예제 코드) — 비동기분류API_사용설명서_202612xx.md
 - [x] T016 [P] design.md 8장 API 표 갱신 — doc/design.md

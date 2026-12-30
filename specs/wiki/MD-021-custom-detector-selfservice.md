@@ -52,7 +52,7 @@ tags:
 * [spec](<../MD-021-custom-detector-selfservice/spec.md>) - 요구사항 · 성공 기준
 * [plan](<../MD-021-custom-detector-selfservice/plan.md>) - 설계와 설정 · 검증 절차
 * [tasks](<../MD-021-custom-detector-selfservice/tasks.md>) - 작업 목록과 구현 중 정한 것
-* [사용자정의탐지기 사용설명서](<../../doc/사용자정의탐지기_사용설명서_20261218.md>) - 등록 · 시험 · 승인 흐름과 경고 뜻
+* [사용자정의탐지기 사용설명서](<../MD-021-custom-detector-selfservice/사용자정의탐지기_사용설명서_20261218.md>) - 등록 · 시험 · 승인 흐름과 경고 뜻
 
 # 관련 스펙
 

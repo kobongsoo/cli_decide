@@ -23,7 +23,7 @@ import yaml                                                                     
 
 from src.policy import policy_diff as diff                                                     # noqa: E402
 from src.policy.criteria_draft import writer                                                   # noqa: E402
-from src.policy.criteria_draft.llm import LocalModel, ModelError                               # noqa: E402
+from src.policy.criteria_draft.llm import LocalModel                                           # noqa: E402
 from src.policy.policy_version import files_sha256                                              # noqa: E402
 from src.server.security import validate_source_path                                           # noqa: E402
 from tools.criteria_draft import load_settings, merged_settings, read_document                 # noqa: E402
@@ -70,24 +70,17 @@ def write_result(name:str, text:str, work_dir:str) -> str:
 # 지침 ↔ 정책
 #------------------------------------------------------------------
 def run_policy_diff(arguments, settings:dict, section:dict, policy:dict, policy_text:str, policy_sha256:str) -> int:
-    # 1) 글자 비교
+    # 1) 비교 (모델은 종류 의견만)  [bong][2026-12-29] MD-047 : 웹 화면과 같은 함수(policy_diff.run_compare)를 씀
     units, stats = read_units(path=arguments.source, settings=settings)
-    result = diff.compare_document(units=units, stats=stats, policy=policy, memos=diff.decision_memos(policy_text))
-    rows = result["rows"]
-
-    # 2) 모델 의견 (종류만). 멈춰도 글자 비교 결과는 그대로 냄
-    model_line = "쓰지 않음 (차이 종류를 '글자가 다름' 으로만 적음)"
+    model = None
     if not arguments.no_model and section["LLM_BASE_URL"]:
         model = LocalModel(base_url=section["LLM_BASE_URL"], model=section["LLM_MODEL"], timeout_sec=float(section["TIMEOUT_SEC"]))
-        try:
-            asked_count = diff.label_with_model(rows=rows, model=model)
-            model_line = f"{os.path.basename(model.model)} — {asked_count}줄에 뜻이 같은지 의견을 붙임 (확정 아님)"
-        except ModelError as e:
-            model_line = f"도중에 멈춤 ({e}) — 남은 줄은 '글자가 다름' 으로만 적음"
-            print(f"*[주의] 모델: {model_line}")
-    diff.add_actions(rows=rows, policy=policy)
+    result, model_line, model_error = diff.run_compare(units=units, stats=stats, policy=policy, policy_text=policy_text, model=model)
+    rows = result["rows"]
+    if model_error:
+        print(f"*[주의] 모델: {model_line}")
 
-    # 3) 쓰기
+    # 2) 쓰기
     head = [f"지침: {os.path.basename(arguments.source)} (sha256 {writer.file_sha256(arguments.source)})",
             f"정책: {os.path.basename(policy_path_of(settings))} (지문 {policy_sha256})", f"만든 날: {date.today().isoformat()}", f"모델: {model_line}"]
     path = write_result(name="policy_diff", text=diff.render_policy_diff(result=result, head=head, stats=stats), work_dir=section["WORK_DIR"])

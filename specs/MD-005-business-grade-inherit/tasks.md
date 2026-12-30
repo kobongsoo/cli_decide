@@ -22,10 +22,10 @@
 - [x] T009 [US3] 시험 먼저: 가짜 택소노미 결과로 확률 문턱 위·아래, unassigned, 시스템 업무 우선, business_inferred_candidate, 검토 사유 inferred_business_raise — moai_decide/tests/test_business_grades.py
 - [x] T010 [US3] resolve_business에 추정 단계 추가(택소노미 결과 재사용, 없으면 판정 호출) — moai_decide/src/policy/business_grades.py, moai_decide/src/server/app.py
 - [x] T011 [US3] triage에 inferred_business_raise 사유(TRIAGE.REVIEW_INFERRED_RAISE) — moai_decide/src/server/triage.py
-- [x] T012 [US3] MD-004 정답지로 INFER_MIN_PROB별 상속 정확도 측정(SC-001b) — doc/택소노미PoC_평가보고서_20261216.md
+- [x] T012 [US3] MD-004 정답지로 INFER_MIN_PROB별 상속 정확도 측정(SC-001b) — specs/MD-004-taxonomy-classify-poc/택소노미PoC_평가보고서_20261216.md
 
 ## Phase 5: User Story 2 — 관리 API (P2)
 - [x] T007 [US2] `GET /policy/business-grades`, `POST /policy/reload` — moai_decide/src/server/app.py
 
 ## Phase 6: Polish
-- [x] T008 사용설명서(N2SF 가이드 대응, 업무를 시스템이 줄 때와 AI가 추정할 때의 차이, statistics의 grade_source 보는 법) — doc/업무기본등급_사용설명서_20261216.md
+- [x] T008 사용설명서(N2SF 가이드 대응, 업무를 시스템이 줄 때와 AI가 추정할 때의 차이, statistics의 grade_source 보는 법) — 업무기본등급_사용설명서_20261216.md
