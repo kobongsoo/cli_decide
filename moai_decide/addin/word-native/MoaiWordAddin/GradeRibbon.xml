@@ -1,0 +1,15 @@
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui">
+  <ribbon>
+    <tabs>
+      <tab idMso="TabHome">
+        <group id="MoaiGroup" label="문서 등급">
+          <button id="MoaiGradeButton" size="large" label="등급 확인" onAction="OnGradeButton" getImage="OnGetImage"
+                  screentip="등급 확인" supertip="이 문서의 등급(C · S · O)을 확인하고 확정합니다. 누르기 전에는 본문을 보내지 않습니다."/>
+          <dialogBoxLauncher>
+            <button id="MoaiDiagnosticsButton" screentip="진단 정보" onAction="OnDiagnosticsButton"/>
+          </dialogBoxLauncher>
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>

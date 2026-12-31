@@ -62,6 +62,7 @@ moai_decide/
 | R3 | 가림은 텍스트 결과를 `{code, final_grade, rationale:{primary_reason, detail, keywords}}` 모양으로 옮겨 `redact_result(channel="addin")`에 넣고 되돌린다. spans는 빼고 보낸다 | `redact_result`는 `rationale` 모양을 받는다(evidence_redact.py 465행). spans의 keyword는 원문 조각이라 가림을 거치지 않는다 | 텍스트 전용 가림 함수 새로 만들기: 규칙이 두 벌이 됨 |
 | R4 | 확정은 **서버가 기억한 권고**(메모리 TTL, 기본 1,800초)로만 서명한다 | 작업창 JS는 사용자가 고칠 수 있다. 확률 · 정책 지문을 받아 서명하면 위조 라벨이 '서명됨'이 된다 | 작업창이 보낸 값으로 서명: 위조 가능. 권고를 DB에 저장: 원문 해시가 남을 위험 · 표 하나 더 |
 | R5 | 속성 이름 · 서명은 MD-002 그대로(`build_copy_properties` 결과). 단 Word 사용자 지정 속성 문자열 길이 한도를 **실측**한다(T003). 한도가 있으면 `MoaiLabelJson`을 `MoaiLabelJson`, `MoaiLabelJson_2`, …로 나눠 쓰고 MD-039 `reader.py`가 이어 붙여 읽는다 | 라벨 묶음 JSON은 서명 · 지문 때문에 수백 자가 된다. Word 화면의 속성 값은 255자까지라는 제약이 알려져 있어 API도 같은지 확인이 필요하다 | `customXmlParts`에 묶음 저장: MD-002 · MD-039가 읽는 `docProps/custom.xml`과 달라 연동이 깨짐 |
+| R5a | **(2026-12-30 진짜 Word 시험 뒤 더함)** Word 에는 `MoaiGrade` · `MoaiLabel` · `MoaiLabelSig` · `MoaiLabelJson`(+조각) · `MoaiBodyChars`만 쓴다. `MoaiDecidedAt` · `MoaiPolicyVersion` · `MoaiPolicyItem` · `MoaiKeyId` · `MoaiDocId` · `MoaiContentSha256`은 서명된 묶음 안에만 둔다. 읽는 쪽은 이 여섯 가지가 없으면 넘어가고, 있는데 다르면 지금처럼 위조로 본다 | Word 가 날짜처럼 생긴 `MoaiDecidedAt`을 날짜 형식으로 바꿔, 다시 읽은 값이 서명한 값과 달라졌다. 묶음에 같은 값이 있어 잃는 것이 없다 | 바뀐 날짜를 되돌려 견주기: Word 판 · 지역 설정마다 모양이 다를 수 있음. 비교를 느슨하게 하기: 손으로 고친 것을 놓침 |
 | R6 | 묶음의 `content_sha256` · `doc_id`는 null, `review_status`는 `author_confirmed`, `request_id`는 확정 번호 | 작성 중 문서는 계속 바뀌어 본문 해시가 뜻이 없다. 스키마(bundle.py `LABEL_JSON_SCHEMA`)가 두 칸에 null을 허용하고 `review_status`는 문자열이면 된다 | 저장 때 해시: Office.js로 저장된 파일 바이트를 얻기 어렵고 저장마다 바뀜 |
 | R7 | manifest는 **XML(애드인 전용) 형식**, 배포는 공유 폴더 카탈로그 또는 고객 관리자 중앙 배포. `GET /addin/word/manifest.xml`이 `ADDIN.PUBLIC_BASE_URL`로 틀을 채워 준다 | 망분리 사내망에서는 클라우드 관리 센터를 못 쓸 수 있다. 공유 폴더 카탈로그는 XML manifest만 받는다 | 통합(JSON) manifest: Microsoft 365 클라우드 배포가 전제 |
 | R8 | 서버 HTTPS는 uvicorn `--ssl-certfile` · `--ssl-keyfile`(고객 사내 CA 인증서) 또는 앞단 역방향 프록시. 코드는 TLS를 직접 다루지 않고, `PUBLIC_BASE_URL`이 https인지만 검사한다 | Office는 HTTPS 작업창만 연다(개발용 localhost 예외). 시작 스크립트(`start-moai-decide.command`)는 고치지 않고 설치 안내에 적는다 | 서버 코드에서 인증서 읽기: 운영마다 방식이 달라 설정이 늘어남 |
@@ -162,8 +163,7 @@ EVIDENCE_REDACT:
 {"recommendation_id": "rec-3f…", "confirmed_grade": "O", "reason": "공개 예정 보도자료 초안", "author": "홍길동"}
 // 응답 200
 {"confirm_id": "cfm-…", "change": "down", "signed": true,
- "properties": {"MoaiGrade": "O", "MoaiLabel": "open", "MoaiPolicyItem": "O", "MoaiDocId": "", "MoaiContentSha256": "",
-                "MoaiPolicyVersion": "sha256:…", "MoaiDecidedAt": "2026-12-30T10:12:03+09:00", "MoaiKeyId": "k1",
+ "properties": {"MoaiGrade": "O", "MoaiLabel": "open", 
                 "MoaiLabelSig": "…", "MoaiLabelJson": "{…}"}}
 ```
 410 `RECOMMENDATION_EXPIRED` · 422 `REASON_REQUIRED`(하향인데 사유 없음) · 422 등급 값 틀림 · 503 `LABEL_KEY_MISSING`(`REQUIRE_SIGNATURE`이고 키 없음). 묶음은 `build_label_bundle`에 넣을 결과 dict(`status: success`, `request_id=confirm_id`, `final_grade=확정 등급`, `probs`, `rationale.policy_item`, `policy_version`, `engine_version`, `created_at`, `review_status: author_confirmed`, `doc_id`·`content_sha256` None)를 만들어 그대로 서명한다.

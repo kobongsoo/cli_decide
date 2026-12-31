@@ -618,6 +618,15 @@ ADDIN:
   RECHECK_CHANGE_RATIO: 0.3       # 확정 뒤 본문 글자 수가 이만큼 바뀌면 다시 확인 안내
   KEEP_DAYS: 365                  # 확정 기록 보관 일수 (0 이면 지우지 않음)
   LIST_LIMIT: 1000                # /addin/confirmations 한 번에 돌려줄 최대 건수
+  NATIVE_ENABLED: false           # [bong][2026-12-30] MD-049 망분리용 설치 프로그램(addin/word-native/)의 화면 /addin/word/native.html
+  # [bong][2026-12-30] MD-048 접속 키 없이 쓰기 (관리 : tools/make_addin_package.py)
+  AUTH:
+    METHODS: []                   # [] = 지금처럼 키 입력 | ["device"] PC 자동 등록 | ["windows", "device"] 윈도우 로그인도. SECURITY.API_KEY 가 있어야 함
+    APPROVAL: "manual"            # 새 PC : manual = 관리자가 승인 | auto = ALLOWED_NETWORKS 안이면 바로 사용
+    ALLOWED_NETWORKS: []          # 등록을 받을 주소 범위 (예 "10.20.0.0/16"). auto 면 꼭 정함
+    TOKEN_DAYS: 365               # 이만큼 쓰지 않으면 다시 등록
+    PROXY_USER_HEADER: "X-Moai-User"   # windows : 앞단 서버가 확인한 계정을 넣는 머리글
+    PROXY_SECRET: ""              # windows : 앞단 서버가 X-Moai-Proxy-Secret 으로 보내는 비밀값 (32자 이상, "env:이름" 권장)
 
 #----------------------------------------------------------------------
 # [bong][2026-12-17] MD-015 정보시스템 · 저장소 단위 등급 집계 (N2SF 보안성검토용)
@@ -887,3 +896,45 @@ SECTION_VIEW:
   PLACEHOLDER_GRADE: "[비공개 {code}등급]" # 호수가 없을 때
   OUTPUT_DIR: "data/section_copy"         # 사본을 쓸 폴더 (SECURITY.ALLOWED_LOCAL_DIRS 안이어야 함)
   ALLOW_REJUDGE: true                     # C 가 나와 멈춘 문서를 rejudge_all=true 로 끝까지 다시 판정하게 할지
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] MD-050 등급별 보호 조치 (src/server/actions/) — 규칙표는 config/grade_actions.yaml
+#   => 등급이 정해지면 규칙대로 문서중앙화 · DRM 에 '암호화' · '반출 금지' 를 서명된 웹훅으로 요청한다. 판정 · 응답은 그대로
+#   => 켜도 바로 보내지 않는다 : POST /actions/dry-run 으로 몇 건에 걸릴지 본 뒤 POST /actions/activate 를 불러야 시작
+#----------------------------------------------------------------------
+GRADE_ACTIONS:
+  ENABLED: false                          # false 면 조치를 하지 않고 /actions/* 는 404
+  ACTIONS_FILE: "config/grade_actions.yaml"   # 규칙표
+  ALLOW_HOSTS: []                         # 웹훅을 보낼 수 있는 호스트. 예: ["dms.example"]
+  REQUIRE_DRY_RUN: true                   # 규칙표를 처음 쓰거나 바꿨을 때 사전 시험 · 전송 시작을 거치게 함. false 면 켜자마자 보냄 (권하지 않음)
+  WORKERS: 2                              # 조치를 보내는 일꾼 수 (같은 문서의 조치는 늘 한 일꾼이 차례로)
+  RETRIES: 4                              # 최대 전송 횟수 (첫 전송 포함)
+  BACKOFF_SEC: 2                          # 재전송 대기 시작값 → 2, 4, 8초
+  TIMEOUT_SEC: 10                         # 한 번 전송 최대 대기
+  LIST_LIMIT: 200                         # 사전 시험 · 계획에 보일 문서 수 (건수는 전부 셈)
+  LOCAL_ENCRYPT:                          # PoC 시연용. 원본이 그대로 남으므로 문서를 보호하지 않음
+    ENABLED: false
+    OUTPUT_DIR: "data/poc_encrypted"      # 암호화 사본(.moaienc)을 쓸 폴더 (SECURITY.ALLOWED_LOCAL_DIRS 안)
+    KEY_ENV: "MOAI_POC_ENCRYPT_KEY"       # 32바이트 키(base64)를 담은 환경 변수 이름
+    MAX_FILE_MB: 200
+
+#----------------------------------------------------------------------
+# [bong][2026-12-31] MD-040 직원 PC 문서 에이전트 (src/server/pc_agent_api.py, PC 쪽 프로그램은 agent/)
+#   => PC 가 바뀐 파일의 해시로 등급을 묻고, 처음 보는 본문만 올려 판정을 맡긴다. 올린 파일은 판정이 끝나면 지운다
+#   => PC 는 등록 코드로 받은 출입증만 쓴다 (MD-048 과 같은 방식). ASYNC.ENABLED 와 SECURITY.API_KEY 가 있어야 켜진다
+#   => PC 등록 코드 · 승인 · 막기 : tools/make_addin_package.py
+#----------------------------------------------------------------------
+PC_AGENT:
+  ENABLED: false                  # true 여야 /agent/* 가 열림 (false 면 404)
+  TMP_DIR: "data/pc_agent_uploads"   # 올린 파일을 판정 때까지 두는 폴더 (SECURITY.ALLOWED_LOCAL_DIRS 안)
+  MAX_FILE_MB: 200                # 파일 하나의 최대 크기
+  MAX_BATCH: 200                  # 해시 조회 한 번에 물을 수 있는 수
+  MAX_WAITING_PER_PC: 100         # PC 한 대가 동시에 기다리게 할 수 있는 판정 수
+  PRIORITY: 3                     # 판정 순서 (0 ~ 9, 클수록 먼저). 문서중앙화 요청(5)보다 뒤
+  EXTENSIONS: [".hwp", ".hwpx", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pdf", ".txt", ".dwg", ".dxf"]   # 받을 확장자
+  REPORT_FILE_NAMES: false        # true 면 PC 가 파일 이름도 알리고 관리자 리포트에 보임. 경로는 어떤 때에도 받지 않음
+  STALE_DAYS: 30                  # 이만큼 스캔이 없으면 리포트에 '스캔 멈춤'
+  AUTH:                           # 뜻은 ADDIN.AUTH 와 같음
+    APPROVAL: "manual"            # 새 PC : manual = 관리자가 승인 | auto = ALLOWED_NETWORKS 안이면 바로 사용
+    ALLOWED_NETWORKS: []
+    TOKEN_DAYS: 365

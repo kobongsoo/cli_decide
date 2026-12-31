@@ -519,6 +519,46 @@ def validate_addin_settings(addin_settings:dict, settings:dict) -> str:
 
 
 #------------------------------------------------------------------
+# [bong][2026-12-30] MD-048 : 접속 키 없이 쓰는 방법(ADDIN.AUTH) 검사 (틀리면 애드인만 끔)
+# -in : auth:dict = 기본값을 채운 ADDIN.AUTH, settings:dict = settings.yaml 전체
+# -out: message:str = '' 이면 정상
+#------------------------------------------------------------------
+def validate_addin_auth_settings(auth:dict, settings:dict) -> str:
+    from src.label.bundle import resolve_secret
+    methods = auth["METHODS"]
+    if not isinstance(methods, list) or any(method not in ("device", "windows") for method in methods):
+        return "ADDIN.AUTH.METHODS 에는 device · windows 만 적을 수 있습니다."
+    if not methods:
+        return ""
+    # 키가 없으면 다른 컴퓨터에서 모든 API 가 막히거나(애드인) 열려(나머지) 있어 출입증을 나누는 뜻이 없음
+    if not (settings.get("SECURITY") or {}).get("API_KEY"):
+        return "ADDIN.AUTH 를 쓰려면 SECURITY.API_KEY 를 먼저 정해야 합니다."
+    if auth["APPROVAL"] not in ("manual", "auto"):
+        return "ADDIN.AUTH.APPROVAL 은 manual 이나 auto 여야 합니다."
+    networks = auth["ALLOWED_NETWORKS"]
+    if not isinstance(networks, list):
+        return "ADDIN.AUTH.ALLOWED_NETWORKS 는 목록이어야 합니다."
+    for network in networks:
+        try:
+            is_everyone = ipaddress.ip_network(str(network)).prefixlen == 0
+        except ValueError:
+            return f"ADDIN.AUTH.ALLOWED_NETWORKS 의 주소 범위가 틀립니다: {network}"
+        if is_everyone:
+            return "ADDIN.AUTH.ALLOWED_NETWORKS 에 모든 주소(0.0.0.0/0)는 넣을 수 없습니다."
+    if auth["APPROVAL"] == "auto" and not networks:
+        return "ADDIN.AUTH.APPROVAL 이 auto 면 ALLOWED_NETWORKS 를 정해야 합니다."
+    token_days = auth["TOKEN_DAYS"]
+    if isinstance(token_days, bool) or not isinstance(token_days, int) or not 1 <= token_days <= 3650:
+        return "ADDIN.AUTH.TOKEN_DAYS 는 1~3650 의 정수여야 합니다."
+    if "windows" in methods:
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", str(auth["PROXY_USER_HEADER"] or "")):
+            return "ADDIN.AUTH.PROXY_USER_HEADER 이름이 틀립니다."
+        if len(resolve_secret(auth["PROXY_SECRET"])) < 32:
+            return "ADDIN.AUTH.PROXY_SECRET 은 32자 이상이어야 합니다 ('env:이름' 이면 그 환경변수를 확인)."
+    return ""
+
+
+#------------------------------------------------------------------
 # [bong][2026-12-30] MD-046 : 확정 요청 검사 (앞뒤 공백을 뗀 값)
 # -out: message:str = '' 이면 정상
 #------------------------------------------------------------------

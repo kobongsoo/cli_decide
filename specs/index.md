@@ -51,6 +51,10 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 * [MD-045 정책 · 모델 변경 영향 시뮬레이션](<wiki/MD-045-reclassify-simulate.md>) - 정책이나 모델을 바꾸기 전에 문서 일부를 저장 없이 다시 판정해 등급 이동 · 내려가는 문서를 리포트로 보여 줌. 기본 꺼짐.
 * [MD-046 워드 작성 시점 등급 권고 애드인](<wiki/MD-046-office-grade-addin.md>) - Word 작업창에서 등급을 확인하고, 작성자가 확정한 등급을 서명과 함께 문서 속성에 남김. 기본 꺼짐.
 * [MD-047 기준 관리 화면](<wiki/MD-047-criteria-admin-ui.md>) - 웹 화면에 세부기준 · 기준표 · 법/지침 문서를 넣어 초안을 만들고, 확인 · 승인 · 적용 · 되돌리기까지. 법/지침은 비교만.
+* [MD-048 워드 애드인 접속 키 없애기](<wiki/MD-048-addin-keyless-auth.md>) - 직원이 키를 넣지 않게 PC 마다 출입증을 자동 발급하거나 윈도우 로그인으로 들어옴. 출입증은 애드인 기능만 엶.
+* [MD-049 망분리용 워드 설치 프로그램](<wiki/MD-049-addin-offline-installer.md>) - 인터넷과 Microsoft 365 가 없는 기관의 Word 에 등급 확인을 까는 MSI. 화면과 판정은 MD-046 그대로.
+* [MD-050 등급별 보호 조치 자동 연결](<wiki/MD-050-grade-protection-actions.md>) - 판정이 저장되면 규칙표대로 문서중앙화 · DRM 에 암호화 · 반출 금지를 요청하고, 켜기 전 사전 시험, 규칙이 바뀌면 바뀐 문서만 다시 적용. PoC 데모용 로컬 암호화 사본. 백로그 MD-048. 기본 꺼짐.
+* [MD-040 사용자 PC 문서 수집 · 분류 에이전트](<wiki/MD-040-pc-endpoint-agent.md>) - 직원 PC 에서 바뀐 파일만 해시로 등급을 묻고 처음 보는 본문만 올려 판정, PC 목록 화면과 관리자 리포트에 보임. MD-049 설치 프로그램과 함께 배포. 기본 꺼짐.
 
 # 하고 싶은 일로 찾기
 
@@ -96,14 +100,18 @@ description: cli_decide 스펙의 목록과 찾는 법. 먼저 이 파일을 읽
 | 민간 회사 등급(극비 · 대외비 · 일반)으로 판정하기 | [MD-028](<wiki/MD-028-trade-secret-pack.md>) |
 | 기록물 등록부의 공개 · 비공개 구분 점검 | [MD-012](<wiki/MD-012-registry-audit.md>) |
 | 정보시스템 단위 등급 집계, N2SF, 보안성검토 리포트 | [MD-015](<wiki/MD-015-n2sf-system-report.md>) |
+| Word 애드인을 전 직원에게 배포, 키 입력 없애기, 망분리 설치 | [MD-048](<wiki/MD-048-addin-keyless-auth.md>) · [MD-049](<wiki/MD-049-addin-offline-installer.md>) |
+| 등급이 정해지면 암호화 · 반출 금지 같은 보호 조치 걸기, 규칙 사전 시험 | [MD-050](<wiki/MD-050-grade-protection-actions.md>) |
+| 직원 PC 의 문서를 판정 범위에 넣기, PC별 결과 리포트 | [MD-040](<wiki/MD-040-pc-endpoint-agent.md>) |
 | 보안성검토 · 조달 서류용 모델 정보와 외부 전송 고지 | [MD-025](<wiki/MD-025-model-card.md>) |
 | 리눅스 GPU(vLLM) 서버에 설치, LoRA 변환 | [MD-019](<wiki/MD-019-inference-backend-vllm.md>) |
 | 작은 모델을 앞에 둬 빠르게 하는 안을 왜 보류했나 | [MD-020](<wiki/MD-020-fast-cascade-shadow.md>) |
 
 # 번호
 
-* 다음 새 스펙은 **MD-048** 이다. 만들면 이 줄의 번호를 하나 올린다.
-* MD-040 은 백로그에 잡아 둔 번호로, 스펙이 아직 없다. MD-018 도 스펙 폴더가 없다.
+* 다음 새 스펙은 **MD-051** 이다. 만들면 이 줄의 번호를 하나 올린다.
+* MD-040 은 백로그에 잡아 둔 번호로 스펙을 만들었다(2026-12-31). MD-018 은 스펙 폴더가 없다.
+* MD-050 은 백로그 시트의 MD-048(등급별 보호 조치)이다. 시트 번호가 저장소의 MD-048(워드 애드인 키 없애기)과 겹쳐 저장소 번호를 따랐다.
 
 # 읽는 법 (에이전트용)
 

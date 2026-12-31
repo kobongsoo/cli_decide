@@ -1,0 +1,26 @@
+<!-- MD-049 Word 추가 기능. 빌드는 ../build.ps1 (내려받는 패키지 없음, WebView2 는 WebView2Dir 의 DLL 을 씀) -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>MoaiWordAddin</AssemblyName>
+    <RootNamespace>MoaiWordAddin</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Product>MoAI Word 등급 확인</Product>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+    <ComVisible>false</ComVisible>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>$(WebView2Dir)\Microsoft.Web.WebView2.Core.dll</HintPath></Reference>
+    <EmbeddedResource Include="icon-32.png" LogicalName="icon-32.png" />
+    <EmbeddedResource Include="GradeRibbon.xml" LogicalName="GradeRibbon.xml" />
+  </ItemGroup>
+</Project>

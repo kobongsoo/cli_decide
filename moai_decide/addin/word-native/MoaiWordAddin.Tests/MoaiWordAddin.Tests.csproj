@@ -1,0 +1,12 @@
+<!-- MD-049 시험 (시험 도구를 내려받지 않도록 보통 실행 파일로 만듦). 실행하면 결과를 한 줄씩 보이고 실패가 있으면 1 로 끝남 -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <LangVersion>7.3</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MoaiWordAddin\MoaiWordAddin.csproj" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>

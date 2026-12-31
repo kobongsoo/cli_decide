@@ -41,7 +41,9 @@ SERVER_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__
 WEB_DIR = os.path.join(SERVER_ROOT, "src", "web")
 STATIC_FILES = {"/ui": ("index.html", "text/html"), "/ui/app.js": ("app.js", "text/javascript"),
                 "/ui/criteria.js": ("criteria.js", "text/javascript"),      # [bong][2026-12-29] MD-047 [기준] 탭 (켰을 때만 화면이 부름)
+                "/ui/agents": ("agents.html", "text/html"), "/ui/agent_report.js": ("agent_report.js", "text/javascript"),   # [bong][2026-12-31] MD-040 PC별 리포트
                 "/ui/style.css": ("style.css", "text/css")}
+PC_AGENT_FILES = ("/ui/agents", "/ui/agent_report.js")     # PC_AGENT 가 켜졌을 때만 열림
 CONFIG_PATH = "/ui/config"
 OPEN_PATHS = list(STATIC_FILES) + [CONFIG_PATH]     # API 키 없이 열리는 주소 (화면 틀뿐, 자료는 없음)
 
@@ -119,6 +121,7 @@ class WebUiService:
         self.policy_fn = policy_fn
         self.redact_fn = redact_fn
         self.criteria_admin_fn = None          # [bong][2026-12-29] MD-047 : [기준] 탭을 보일지 (criteria_admin.py 가 넣음)
+        self.pc_agent_fn = None                # [bong][2026-12-31] MD-040 : PC별 리포트 화면을 열지 (app.py 가 넣음)
         self.lock = threading.Lock()
         self.jobs:dict = {}                    # 접수 번호 → 접수 (파이썬 dict 는 넣은 순서를 지킴)
         self.fast_queue = queue.Queue()        # 주소 받기 · 문서 · 이미지 · CAD
@@ -414,6 +417,8 @@ def register_web_ui_routes(fastapi_app, service:WebUiService):
     # 화면 파일 (/ui · /ui/app.js · /ui/style.css)
     def web_ui_static(request:Request):
         check_access(request=request, service=service)
+        if request.url.path in PC_AGENT_FILES and not (service.pc_agent_fn is not None and service.pc_agent_fn()):   # [bong][2026-12-31] MD-040
+            raise HTTPException(status_code=404, detail="Not Found")
         file_name, media_type = STATIC_FILES[request.url.path]
         return FileResponse(os.path.join(WEB_DIR, file_name), media_type=media_type, headers=SECURITY_HEADERS)
 

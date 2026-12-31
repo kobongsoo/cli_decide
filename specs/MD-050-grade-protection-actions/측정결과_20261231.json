@@ -1,0 +1,85 @@
+{
+  "SC-001": {
+    "documents": 30,
+    "right": 30,
+    "sent": 16,
+    "pass": true
+  },
+  "SC-002": {
+    "documents": 500,
+    "counts": {
+      "documents": 500,
+      "with_action": 263,
+      "waiting_review": 0,
+      "conflicts": 0,
+      "uncovered_cs": 35,
+      "not_applicable": 0,
+      "by_grade": {
+        "O": 202,
+        "S": 263,
+        "C": 35
+      },
+      "by_action": {
+        "S · dms · encrypt": 263
+      }
+    },
+    "seconds": 0.014,
+    "received": 0,
+    "pass": true
+  },
+  "SC-003": {
+    "statuses": [
+      500,
+      500,
+      500,
+      200
+    ],
+    "log": [
+      [
+        "sent",
+        4
+      ]
+    ],
+    "pass": true
+  },
+  "SC-004": {
+    "on_ms": 1.11,
+    "off_ms": 1.11,
+    "on_p90_ms": 1.96,
+    "off_p90_ms": 2.11,
+    "added_ms": 0.0,
+    "runs_each": 200,
+    "pass": true
+  },
+  "SC-005": {
+    "documents": 200,
+    "expected": 99,
+    "found": 99,
+    "same": 99,
+    "counts": {
+      "add": 89,
+      "manual": 10
+    },
+    "run": {
+      "sent": 89
+    },
+    "pass": true
+  },
+  "SC-006": {
+    "documents": 30,
+    "copies": 19,
+    "expected": 19,
+    "restored": true,
+    "originals_untouched": true,
+    "pass": true
+  },
+  "SC-007": {
+    "key_found": 0,
+    "pass": true
+  },
+  "1만 건 사전 시험": {
+    "documents": 10000,
+    "seconds": 0.08,
+    "pass": true
+  }
+}

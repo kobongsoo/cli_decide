@@ -49,8 +49,11 @@
             <label for="reason">낮추는 사유</label>
             <input id="reason" type="text" maxlength="200">
           </div>
-          <label for="author">이름</label>
-          <input id="author" type="text" maxlength="64" autocomplete="name">
+          <div id="author_row">
+            <label for="author">이름</label>
+            <input id="author" type="text" maxlength="64" autocomplete="name">
+          </div>
+          <p id="verified_user" class="hint" hidden></p>
           <button id="confirm" type="submit" class="primary">이 등급으로 확정</button>
         </form>
         <p id="cannot_confirm" class="hint" hidden>서버에 서명 키가 없어 확정은 할 수 없습니다. 관리자에게 문의하세요.</p>

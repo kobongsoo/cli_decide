@@ -107,12 +107,14 @@ def build_payload(job:dict, label:Optional[dict]=None) -> dict:
 # -option : backoff_sec:float = 재전송 대기 시작값, 2배씩 늘어남 (default=2 → 2, 4, 8 …)
 # -option : timeout_sec:float = 한 번 전송 최대 대기 (default=10)
 # -option : sleep_func:Callable = 대기 함수 (default=time.sleep, 시험에서는 기다리지 않는 함수로 바꿈)
+# -option : extra_headers:dict = 더 넣을 헤더 (default=None)  [bong][2026-12-31] MD-050 조치 키
 # -out: ok:bool = True 면 2xx 받음
 # -out: tries:int = 실제로 보낸 횟수
 # -out: last_error:str = 마지막 실패 이유 (성공이면 "")
 #------------------------------------------------------------------
 def send_callback(callback_url:str, payload:dict, secret:str, max_tries:int=3, backoff_sec:float=2,
-                  timeout_sec:float=10, sleep_func:Callable=time.sleep) -> Tuple[bool, int, str]:
+                  timeout_sec:float=10, sleep_func:Callable=time.sleep,
+                  extra_headers:Optional[dict]=None) -> Tuple[bool, int, str]:
     assert callback_url, f'callback_url is empty'
     assert max_tries > 0, f'max_tries is wrong'
 
@@ -122,6 +124,7 @@ def send_callback(callback_url:str, payload:dict, secret:str, max_tries:int=3, b
         "Content-Type": "application/json; charset=utf-8",
         JOB_ID_HEADER: str(payload.get("job_id", "")),
         SIGNATURE_HEADER: sign_body(body=body, secret=secret),
+        **(extra_headers or {}),                                  # [bong][2026-12-31] MD-050
     }
 
     tries:int = 0

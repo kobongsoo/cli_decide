@@ -205,6 +205,11 @@ from src.server.security import validate_source_path, is_api_key_valid
 from src.policy.active_criteria import overlay_settings, SECTIONS as CRITERIA_SECTIONS   # [bong][2026-12-29] MD-047
 from src.server.criteria_admin import CriteriaAdminService, register_criteria_admin_routes   # [bong][2026-12-29] MD-047
 from src.server.web_ui import WebUiService, register_web_ui_routes, OPEN_PATHS as WEB_UI_OPEN_PATHS   # [bong][2026-12-24] MD-037
+from src.server.actions.dispatcher import ActionService      # [bong][2026-12-31] MD-050 등급별 보호 조치
+from src.server.actions_api import register_action_routes    # [bong][2026-12-31] MD-050
+from src.server.pc_agent_api import AGENT_ENROLL_PATH, PcAgentService, register_pc_agent_routes   # [bong][2026-12-31] MD-040 직원 PC 에이전트
+from src.server.pc_agent_report import register_pc_agent_report_routes                          # [bong][2026-12-31] MD-040
+from src.server.addin_auth import ENROLL_PATH as ADDIN_ENROLL_PATH   # [bong][2026-12-30] MD-048
 from src.server.addin_api import AddinService, register_addin_routes, ADDIN_OPEN_PATHS   # [bong][2026-12-30] MD-046 Word 작업창 애드인
 # [bong][2026-12-16] MD-001 비동기 분류 : 작업 큐 · 콜백 · 콜백 주소 검사
 from src.server.security import is_callback_url_allowed
@@ -331,6 +336,22 @@ def _verify_api_key(request:Request):
     if request.url.path in WEB_UI_OPEN_PATHS or request.url.path in ADDIN_OPEN_PATHS:   # [bong][2026-12-30] MD-046
         return
 
+    # [bong][2026-12-30] MD-048 : Word 작업창의 PC 출입증 · 윈도우 로그인. 정해진 작업창 경로에서만 받고, 등록 요청은 등록 코드로 스스로 검사함
+    if request.url.path.startswith("/addin/") and _g_addin.auth.methods():
+        if request.method == "POST" and request.url.path == ADDIN_ENROLL_PATH:
+            return
+        request.state.addin_identity = _g_addin.auth.identify(request)
+        if request.state.addin_identity is not None:
+            return
+
+    # [bong][2026-12-31] MD-040 : 직원 PC 에이전트의 출입증. 정해진 /agent/ 주소에서만 받음 (관리자 리포트 /agent/report 는 접속 키)
+    if request.url.path.startswith("/agent/") and _g_pc_agent.is_enabled():
+        if request.method == "POST" and request.url.path == AGENT_ENROLL_PATH:
+            return
+        request.state.agent_identity = _g_pc_agent.auth.identify(request)
+        if request.state.agent_identity is not None:
+            return
+
     given_key = request.headers.get("X-API-Key", "")
     if not is_api_key_valid(given_key=given_key, settings=_load_settings()):
         raise HTTPException(status_code=401, detail="API 키가 없거나 틀립니다. 헤더 X-API-Key 를 확인하세요.")
@@ -389,9 +410,11 @@ def _profile_unsupported(request:ClassifyRequest, request_id:str, start_time:flo
 async def _lifespan(fastapi_app:FastAPI):
     startup_event()       # 설정 · 정책 · 분류기 준비
     start_async_jobs()    # [bong][2026-12-16] 비동기 분류 작업 큐 · 워커 시작 (ASYNC.ENABLED 일 때만)
+    _g_pc_agent.start()   # [bong][2026-12-31] MD-040 직원 PC 에이전트 (PC_AGENT.ENABLED 일 때만, 남은 파일 정리)
     _g_web_ui.start()     # [bong][2026-12-24] MD-037 웹 화면 (WEB_UI.ENABLED 일 때만, 남은 임시 파일 정리)
     _g_criteria_admin.start()   # [bong][2026-12-29] MD-047 기준 관리 화면 (CRITERIA_ADMIN.ENABLED 일 때만, 도중에 꺼진 초안 정리)
     _g_addin.start()      # [bong][2026-12-30] MD-046 Word 애드인 (ADDIN.ENABLED 일 때만 로그 한 줄)
+    _g_actions.start()    # [bong][2026-12-31] MD-050 등급별 보호 조치 (GRADE_ACTIONS.ENABLED 일 때만 규칙표를 읽음)
     _g_repo_scan.start()  # [bong][2026-12-23] MD-031 공유폴더 스캔 준비 (REPO_SCAN.ENABLED 일 때만, 작업 큐 다음)
     yield
     _g_repo_scan.stop()   # [bong][2026-12-23] MD-031 도는 스캔 멈춤 (작업 큐보다 먼저)
@@ -877,7 +900,8 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
 
     # 결과 저장 (성공·실패 모두, 일괄 처리면 batch_id 도 함께)
     result_store = get_result_store()
-    result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
+    _keep_doc_type_for_actions(response_dict)   # [bong][2026-12-31] MD-050
+    saved_id = result_store.save_result(response_dict, batch_id=batch_id, doc_id=doc_id, job_id=job_id,   # [bong][2026-12-16] doc_id · job_id 함께 저장
                              content_sha256=saved_content_sha256,
                              policy_version=_g_policy_registry.version or None,   # [bong][2026-12-16] MD-006 정책 묶음 지문
                              engine_version=_engine_version(), review=review,
@@ -896,7 +920,23 @@ def _classify_and_save(request:ClassifyRequest, batch_id:Optional[str]=None,
     # [bong][2026-12-29] MD-043 : 망 등급 위반이면 경보 (뒤에서 보냄, 실패해도 응답 · 저장은 그대로)
     _send_zone_alert(response=response, doc_id=doc_id, content_sha256=saved_content_sha256)
 
+    # [bong][2026-12-31] MD-050 : 등급별 보호 조치 (줄에 넣기만 함 — 규칙 찾기 · 전송은 뒤에서, 꺼져 있으면 아무것도 안 함)
+    if saved_id != -1 and response_dict.get("status") == "success":
+        _g_actions.on_result_saved(request_id=request_id, doc_key=doc_id or request.path)
+
     return response
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-31] MD-050 : 문서유형을 결과 DB 에도 남긴다 (규칙표의 doc_type 조건용)
+#   => 지금까지 문서유형은 응답에만 있었다. 보호 조치가 꺼져 있으면 저장 결과가 전과 같음
+#------------------------------------------------------------------
+def _keep_doc_type_for_actions(response_dict:dict):
+    result = response_dict.get("result") or {}
+    doc_type = result.get("doc_type") or {}
+    if _g_actions.is_enabled() and doc_type.get("status") == "ok":
+        short_type = {name: doc_type.get(name) for name in ("id", "name", "group")}
+        result["processing"] = {**(result.get("processing") or {}), "doc_type": short_type}
 
 
 #------------------------------------------------------------------
@@ -3219,7 +3259,7 @@ def start_async_jobs():
         job_store=_g_job_store,
         classify_func=_run_async_job,
         settings_getter=_current_settings,
-        on_finished=_g_callback_sender.dispatch,
+        on_finished=_on_async_job_finished,   # [bong][2026-12-31] MD-040 : 콜백 전송 + PC 가 올린 파일 지우기
     )
     _g_job_worker.start()
 
@@ -3236,6 +3276,16 @@ def start_async_jobs():
     if not async_settings.get("CALLBACK_ALLOW_HOSTS", []):
         print("[warn]startup=>ASYNC.CALLBACK_ALLOW_HOSTS 가 비어 있어 콜백을 보낼 수 없습니다 (폴링 GET /jobs/{id} 만 가능).")
     print(f"*비동기 분류: 켜짐 (대기 작업 {_g_job_store.count_queued()}건)")
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-31] MD-040 : 비동기 작업 하나가 끝났을 때 (성공 · 실패 모두, 다시 시도할 때는 불리지 않음)
+#------------------------------------------------------------------
+def _on_async_job_finished(job_id:str):
+    try:
+        _g_pc_agent.on_job_finished(job_id)
+    finally:
+        _g_callback_sender.dispatch(job_id)
 
 
 #------------------------------------------------------------------
@@ -4085,6 +4135,8 @@ def _commit_review(result:dict, plan:dict, actor:str, reason:str, set_reviewer:b
         raise HTTPException(status_code=500, detail="검토 결과를 저장하지 못했습니다.")
 
     updated = result_store.get_result(request_id)
+    # [bong][2026-12-31] MD-050 : 확정된 등급으로 보호 조치 (승인 대기 중이면 규칙의 on_review 를 따름)
+    _g_actions.on_review_confirmed(request_id=request_id, doc_key=updated.get("doc_id") or updated.get("input_path") or "")
     return ReviewResponse(
         request_id=request_id,
         review_status=updated["review_status"],
@@ -4892,6 +4944,10 @@ def reload_business_grades():
     # [bong][2026-12-29] MD-044 : 비밀값 규칙 오류면 409 (다른 정책은 새로 읽었고, 비밀값 규칙은 이전 것을 그대로 씀)
     if secret_reload_error:
         raise HTTPException(status_code=409, detail=f"비밀값 규칙 다시 읽기 실패 (이전 규칙 유지): {secret_reload_error}")
+    # [bong][2026-12-31] MD-050 : 보호 조치 규칙표도 다시 읽음 (틀리면 쓰던 표를 그대로 두고 409)
+    actions_reload_error = _g_actions.reload()
+    if actions_reload_error:
+        raise HTTPException(status_code=409, detail=f"보호 조치 규칙표 다시 읽기 실패 (이전 규칙표 유지): {actions_reload_error}")
     # [bong][2026-12-16] MD-006 : 다시 읽은 뒤의 정책 묶음 지문 · 업무 매핑 지문
     return {"reloaded": True, **get_business_grades(),
             "taxonomies": sorted(_g_taxonomy_classifiers.keys()),   # [bong][2026-12-18] MD-021 : 다시 읽은 분류체계 이름
@@ -5705,7 +5761,8 @@ def _unregistered_policy_files() -> list:
         if not is_yaml or file_name.startswith("settings"):
             continue
         # [bong][2026-12-21] MD-025 : 모델 카드 원본(model_card.yaml)은 판정 기준이 아니라 경고에서 뺌
-        if file_name in MODEL_CARD_NOT_POLICY_FILES:
+        # [bong][2026-12-31] MD-050 : 보호 조치 규칙표도 등급을 바꾸지 않으므로 뺌
+        if file_name in MODEL_CARD_NOT_POLICY_FILES or file_name.startswith("grade_actions"):
             continue
         full_path = os.path.abspath(os.path.join(config_dir, file_name))
         if full_path not in registered_paths:
@@ -7584,6 +7641,18 @@ _g_web_ui = WebUiService(settings_fn=lambda: _load_settings(), classify_fn=lambd
                          result_store_fn=lambda: get_result_store(), policy_fn=lambda: _g_policy,
                          redact_fn=lambda row: _redact_row(row=row, channel="web_ui"))   # [bong][2026-12-28] MD-038
 register_web_ui_routes(fastapi_app=app, service=_g_web_ui)
+
+# [bong][2026-12-31] MD-040 /agent/* 직원 PC 문서 에이전트 · 관리자 리포트
+_g_pc_agent = PcAgentService(settings_fn=lambda: _load_settings(), result_store_fn=lambda: get_result_store(), job_store_fn=lambda: _g_job_store,
+                             policy_version_fn=lambda: _g_policy_registry.version or None,
+                             wake_fn=lambda: _g_job_worker.wake() if _g_job_worker is not None else None)
+register_pc_agent_routes(fastapi_app=app, service=_g_pc_agent)
+register_pc_agent_report_routes(fastapi_app=app, service=_g_pc_agent)
+_g_web_ui.pc_agent_fn = _g_pc_agent.is_enabled
+
+# [bong][2026-12-31] MD-050 /actions/* 등급별 보호 조치 (본체는 src/server/actions/) — 판정 저장 · 사람 확정 뒤에 불림
+_g_actions = ActionService(settings_fn=lambda: _load_settings(), db_path_fn=lambda: get_result_store().db_path, base_dir=MOAI_DECIDE_DIR)
+register_action_routes(fastapi_app=app, service=_g_actions, actor_fn=_resolve_actor)
 
 # [bong][2026-12-30] MD-046 /addin/* Word 작성 시점 등급 권고 (본체는 src/server/addin_api.py) — 판정은 POST /classify/text 와 같은 함수
 _g_addin = AddinService(settings_fn=lambda: _load_settings(), classify_text_fn=lambda request: classify_text(request),

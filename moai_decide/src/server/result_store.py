@@ -850,6 +850,31 @@ class ResultStore:
         return results
 
     #######################################################################################################
+    # latest_by_sha256 — 본문 해시마다 가장 최근에 성공한 판정 (PC 에이전트의 해시 조회)
+    # [bong][2026-12-31] MD-040 새로 추가
+    #   => 짧은 글 판정(source_type='text')은 파일이 아니므로 뺌
+    # -in : hashes:list = ['3f9a…', …] (소문자 64자)
+    # -out: rows:dict = {해시: {code, final_grade, provisional_grade, review_status, confidence, policy_version, created_at, estimated_item, policy_item}}
+    #######################################################################################################
+    def latest_by_sha256(self, hashes:list) -> dict:
+        found:dict = {}
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            for start in range(0, len(hashes), 500):                 # 한 문장에 넣을 수 있는 ? 개수에 한도가 있어 나눔
+                part = hashes[start:start + 500]
+                marks = ", ".join("?" for _hash in part)
+                rows = conn.execute(
+                    "SELECT content_sha256, code, final_grade, provisional_grade, review_status, confidence, policy_version, created_at, "
+                    "json_extract(rationale_json, '$.estimated_item') AS estimated_item, json_extract(rationale_json, '$.policy_item') AS policy_item "
+                    "FROM classify_results WHERE id IN (SELECT MAX(id) FROM classify_results "
+                    f"WHERE content_sha256 IN ({marks}) AND status = 'success' AND source_type != 'text' GROUP BY content_sha256)", part).fetchall()
+                found.update({row["content_sha256"]: dict(row) for row in rows})
+        finally:
+            conn.close()
+        return found
+
+    #######################################################################################################
     # count_results — 저장된 전체 결과 수
     # [bong][2026-12-09] 새로 추가 => GET /results 의 total 을 전체 건수로 돌려주기 위해
     # -out: count:int = 전체 결과 수 (실패하면 0)

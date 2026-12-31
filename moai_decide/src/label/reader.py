@@ -28,7 +28,7 @@ from xml.etree import ElementTree
 
 from src.label.bundle import GRADE_CODES, file_sha256, verify_bundle
 from src.label.tag import read_tag
-from src.label.writer import (CUSTOM_PROPS_NS, MOAI_PROPERTY_PREFIX, OFFICE_EXTENSIONS, _find_custom_part, build_copy_properties,
+from src.label.writer import (BUNDLE_ONLY_PROPERTIES, CUSTOM_PROPS_NS, MOAI_PROPERTY_PREFIX, OFFICE_EXTENSIONS, _find_custom_part, build_copy_properties,
                               detect_protected, join_long_properties)   # [bong][2026-12-30] MD-046 join_long_properties
 
 #----------------------------------------------------------------------
@@ -200,6 +200,9 @@ def _moai_label(source:str, bundle, label_keys:dict, properties:Optional[dict] =
     # 보이는 속성(MoaiGrade 등)만 손으로 고친 경우 : 서명된 묶음과 달라지므로 위조로 봄
     if properties is not None and is_valid:
         for property_name, signed_value in build_copy_properties(bundle).items():
+            # [bong][2026-12-30] MD-046 : Word 애드인은 묶음에만 두는 값을 따로 쓰지 않음 => 없는 것은 넘어감
+            if property_name in BUNDLE_ONLY_PROPERTIES and property_name not in properties:
+                continue
             if properties.get(property_name, "") != signed_value:
                 signature = "invalid"
 

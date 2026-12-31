@@ -1,0 +1,26 @@
+#----------------------------------------------------------------------
+# 등급별 보호 조치 규칙표 (MD-050) — 등급이 정해지면 문서중앙화 · DRM 에 보호 조치를 요청
+# - 켜기 : settings.yaml 의 GRADE_ACTIONS.ENABLED: true → 서버 다시 시작
+#          → POST /actions/dry-run (사전 시험) → POST /actions/activate (전송 시작)
+# - 고치기 : 이 파일을 고친 뒤 POST /policy/reload. 내용이 바뀌면 다시 사전 시험 · 전송 시작을 해야 보냄
+# - 설명서 : specs/MD-050-grade-protection-actions
+#----------------------------------------------------------------------
+version: 1
+conflict: strictest                # 규칙이 겹치면 strictest = 모두 걸고 같은 조치는 더 강한 값, first = 우선순위 높은 규칙 하나만
+
+targets: {}
+#  dms_protect:                    # 대상 이름 (영문 · 숫자)
+#    type: webhook                 # webhook | local_encrypt(PoC 데모)
+#    url: "https://dms.example/moai/protect"        # 호스트가 GRADE_ACTIONS.ALLOW_HOSTS 에 있어야 함
+#    secret_env: "MOAI_ACTIONS_SECRET"              # 서명 비밀값을 담은 환경 변수 '이름' (값을 여기에 적지 않는다)
+#  poc_encrypt: {type: local_encrypt}               # GRADE_ACTIONS.LOCAL_ENCRYPT.ENABLED 일 때만. 원본은 그대로
+
+rules: []
+#  - id: s-encrypt
+#    when: {grade: [S], repository: ["설계"]}       # grade · doc_type · system_id · repository · zone_violation. 적은 조건이 모두 맞아야 함
+#    do:   [{target: dms_protect, action: encrypt, params: {export: deny}}]
+#    on_review: wait               # 사람 확인을 기다리는 문서 : wait = 확정한 뒤, send = 바로 (기본 wait)
+#    priority: 0                   # 클수록 먼저 (기본 0)
+#  - id: c-noexport
+#    when: {grade: [C]}
+#    do:   [{target: dms_protect, action: export_deny}]

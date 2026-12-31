@@ -55,6 +55,8 @@ MOAI_XMP_PREFIX = "moai"
 
 MOAI_PROPERTY_PREFIX = "Moai"   # 우리가 넣는 속성 이름 앞머리 (이것만 바꾸고 나머지 속성은 손대지 않음)
 MAX_PROPERTY_CHARS = 250      # [bong][2026-12-30] MD-046 : Word 속성 글 한도 255자보다 조금 짧게
+# [bong][2026-12-30] MD-046 : 서명된 묶음에도 있어 문서에 따로 쓰지 않아도 되는 속성 (없는 것은 괜찮고, 있는데 다르면 위조로 봄)
+BUNDLE_ONLY_PROPERTIES = ("MoaiPolicyItem", "MoaiDocId", "MoaiContentSha256", "MoaiPolicyVersion", "MoaiDecidedAt", "MoaiKeyId")
 
 # ElementTree 로 다시 쓸 때 'ns0:' 대신 원래 접두사를 쓰도록 등록
 ElementTree.register_namespace("", CUSTOM_PROPS_NS)
@@ -83,6 +85,21 @@ def build_copy_properties(bundle:dict) -> dict:
         "MoaiLabelJson": json.dumps(bundle, ensure_ascii=False, separators=(",", ":")),
     }
     return properties
+
+
+#------------------------------------------------------------------
+# [bong][2026-12-30] MD-046 : Word 작업창이 쓸 속성만 남긴다.
+#   => Word 는 날짜처럼 생긴 글(MoaiDecidedAt)을 날짜 형식으로 바꿔 저장해, 다시 읽으면 서명한 값과 달라진다 (윈도우 Word 16 시험).
+#      판 번호 · 호수 · 키 이름도 날짜나 수로 보일 수 있어 함께 뺀다. 모두 서명된 묶음(MoaiLabelJson) 안에 있어 잃는 것은 없다
+# -in : properties:dict = build_copy_properties() 결과
+# -out: kept:dict = {'MoaiGrade': 'S', 'MoaiLabel': 'secure', 'MoaiLabelSig': '…', 'MoaiLabelJson': '…'}
+#------------------------------------------------------------------
+def drop_bundle_only_properties(properties:dict) -> dict:
+    kept:dict = {}
+    for name, value in properties.items():
+        if name not in BUNDLE_ONLY_PROPERTIES:
+            kept[name] = value
+    return kept
 
 
 #------------------------------------------------------------------

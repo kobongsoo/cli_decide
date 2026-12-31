@@ -56,6 +56,11 @@ class LeakyClassifier(TextFakeClassifier):
         return result, error
 
 
+# [bong][2026-12-30] 확정 응답의 속성에서 서명된 묶음을 꺼냄
+def signed_bundle(confirmed:dict) -> dict:
+    return json.loads(join_long_properties(confirmed["properties"])["MoaiLabelJson"])
+
+
 def make_docx(path:str):
     with zipfile.ZipFile(path, "w") as docx:
         docx.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -94,12 +99,13 @@ class PropertyTest(unittest.TestCase):
         self.assertNotEqual(plain, raw)
 
     def test_javascript_functions(self):
-        script = os.path.join("tests", "addin", "test_grade_view.mjs")   # jsc 는 한글이 든 절대 경로를 열지 못함
-        command = ["node", script] if shutil.which("node") else [JSC, "-m", script]
-        if command[0] == JSC and not os.path.exists(JSC):
-            self.skipTest("node 도 jsc 도 없음")
-        done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT_DIR, timeout=60)
-        self.assertIn("ALL_OK", done.stdout, done.stdout + done.stderr)
+        for name in ("test_grade_view.mjs", "test_office_bridge.mjs", "test_word_properties.mjs"):          # 둘째는 [bong][2026-12-30] MD-049 연결 파일
+            script = os.path.join("tests", "addin", name)                       # jsc 는 한글이 든 절대 경로를 열지 못함
+            command = ["node", script] if shutil.which("node") else [JSC, "-m", script]
+            if command[0] == JSC and not os.path.exists(JSC):
+                self.skipTest("node 도 jsc 도 없음")
+            done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT_DIR, timeout=60)
+            self.assertIn("ALL_OK", done.stdout, done.stdout + done.stderr)
 
 
 class AddinServerTest(unittest.TestCase):
@@ -185,6 +191,14 @@ class AddinServerTest(unittest.TestCase):
         policy = self.headers["Content-Security-Policy"]
         self.assertIn("script-src 'self' https://appsforoffice.microsoft.com;", policy)
         self.assertNotIn("frame-ancestors", policy)
+        for path in ("/addin/word/native.html", "/addin/word/office_bridge.js"):   # [bong][2026-12-30] MD-049 : 켜야 열림
+            self.assertEqual(404, self.request("GET", path, headers={})[0], path)
+        self.settings["ADDIN"]["NATIVE_ENABLED"] = True
+        native = self.request("GET", "/addin/word/native.html", headers={})[1]
+        self.assertIn(b'<script src="office_bridge.js">', native)
+        self.assertNotIn(b"http", native)                                          # 바깥 주소 없음
+        self.assertNotIn("http", self.headers["Content-Security-Policy"])
+        self.assertEqual(page.replace(b"https://appsforoffice.microsoft.com/lib/1/hosted/office.js", b"office_bridge.js"), native)   # 화면은 한 벌
         for path in ADDIN_OPEN_PATHS:
             self.assertEqual(200, self.request("GET", path, headers={})[0], path)
         _status, manifest = self.request("GET", "/addin/word/manifest.xml", headers={})
@@ -267,7 +281,7 @@ class AddinServerTest(unittest.TestCase):
         status, refused = self.confirm(recommendation_id, "O", reason="  ")
         self.assertEqual((422, "REASON_REQUIRED"), (status, refused["detail"]["code"]))
         status, lowered = self.confirm(recommendation_id, "O", reason="공개 예정 보도자료")
-        self.assertEqual((200, "down", "O"), (status, lowered["change"], lowered["properties"]["MoaiPolicyItem"]))
+        self.assertEqual((200, "down", "O"), (status, lowered["change"], signed_bundle(lowered)["policy_item"]))
         for grade, values in (("X", {}), ("S", {"reason": "가" * 201}), ("S", {"author": "가" * 65}), ("S", {"author": "가\n나"})):
             self.assertEqual(422, self.confirm(recommendation_id, grade, **values)[0], (grade, values))
 
@@ -296,7 +310,7 @@ class AddinServerTest(unittest.TestCase):
         self.assertEqual((503, "LABEL_KEY_MISSING"), (lambda answer: (answer[0], answer[1]["detail"]["code"]))(self.confirm(recommendation_id, "S")))
         self.settings["ADDIN"]["REQUIRE_SIGNATURE"] = False
         _status, body = self.confirm(recommendation_id, "S")
-        self.assertEqual((False, {"MoaiGrade", "MoaiLabel", "MoaiDecidedAt"}), (body["signed"], set(body["properties"])))
+        self.assertEqual((False, {"MoaiGrade", "MoaiLabel"}), (body["signed"], set(body["properties"])))
         _status, label = self.request("POST", "/addin/label/verify", {"properties": body["properties"]})
         self.assertEqual(("S", "none"), (label["grade"], label["signature"]))
 
@@ -313,7 +327,7 @@ class AddinServerTest(unittest.TestCase):
         self.assertEqual((200, "O", "S"), (status, body["code"], body["final_grade"]))
         self.assertEqual(1, body["secrets"][0]["count"])
         self.assertEqual(422, self.confirm(body["recommendation_id"], "O")[0])
-        self.assertEqual("5~8", self.confirm(body["recommendation_id"], "S")[1]["properties"]["MoaiPolicyItem"])
+        self.assertEqual("5~8", signed_bundle(self.confirm(body["recommendation_id"], "S")[1])["policy_item"])
 
     def test_round_trip_thirty_files(self):   # SC-002 : Word 가 쓴 것처럼 넣은 문서를 MD-039 가 읽음
         label_settings, _warnings = merge_existing_label_settings({"EXISTING_LABEL": {"ENABLED": True}})
@@ -336,6 +350,12 @@ class AddinServerTest(unittest.TestCase):
             return self.request("POST", "/addin/label/verify", {"properties": changed})[1]["signature"]
         self.assertEqual("valid", signature(properties))
         self.assertEqual("invalid", signature({**properties, "MoaiGrade": "O"}))
+        # [bong][2026-12-30] 묶음에만 두는 값 : 보내지 않음. 전처럼 따로 쓴 문서도 읽고, 있는데 다르면 위조로 봄
+        self.assertEqual({"MoaiGrade", "MoaiLabel", "MoaiLabelSig", "MoaiLabelJson"}, {name.partition("_")[0] for name in properties})
+        decided_at = signed_bundle(body)["decided_at"]
+        self.assertEqual("valid", signature({**properties, "MoaiDecidedAt": decided_at}))
+        self.assertEqual("invalid", signature({**properties, "MoaiDecidedAt": "Wed Dec 30 2026 11:20:07 GMT+0900"}))
+        self.assertEqual("invalid", signature({name: value for name, value in properties.items() if name != "MoaiLabel"}))
         self.assertEqual("invalid", signature({name: value for name, value in properties.items() if name != "MoaiLabelJson_2"}))
         self.assertEqual("invalid", signature({name: value[:200] for name, value in properties.items()}))
         self.assertEqual("invalid", signature({**properties, "MoaiLabelJson": "[" * 100000}))

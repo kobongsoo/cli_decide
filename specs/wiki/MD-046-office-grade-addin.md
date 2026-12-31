@@ -37,6 +37,7 @@ tags:
 * 작업창 파일과 manifest는 moai_decide 서버가 같은 주소에서 내보낸다. 그래서 CORS가 필요 없다. Office는 HTTPS 작업창만 연다.
 * 본문은 '등급 확인'을 누를 때만 보낸다. 원문은 어디에도 남기지 않는다.
 * Word 는 속성 값을 255자에서 자르므로 긴 `MoaiLabelJson` 은 `MoaiLabelJson_2` … 로 나눠 쓰고 읽을 때 이어 붙인다(`src/label/writer.py`).
+* Word 는 날짜처럼 생긴 글을 날짜 형식으로 바꾼다. 그래서 확정 시각 · 정책 지문 · 키 이름 등은 따로 쓰지 않고 서명된 `MoaiLabelJson` 안에만 둔다.
 * 확정은 서버가 기억한 권고로만 서명한다(작업창이 보낸 확률은 믿지 않음). 속성 이름 · 서명은 MD-002 `Moai*` 그대로다.
 * 권고보다 낮게 확정하면 사유를 받고 기록만 한다. 확정 기록은 새 표 `addin_confirmations`에 원문 없이 남는다.
 * 설정은 `settings.yaml`의 `ADDIN` 절이고 기본은 꺼짐이다. 망분리면 `OFFICE_JS_URL`을 내부 사본으로 바꾼다.
@@ -48,6 +49,7 @@ tags:
 | `/addin/classify` · `/addin/confirm` · `/addin/label/verify` · `/addin/confirmations` | `moai_decide/src/server/addin_api.py` |
 | 확정 기록 `AddinConfirmStore` | `moai_decide/src/server/addin_store.py` |
 | 작업창 · manifest 틀 | `moai_decide/addin/word/` |
+| 윈도우 간편 설치 · 제거 (시험 · 시범용) | `moai_decide/addin/install/` |
 | 가짜 office.js | `moai_decide/tests/addin/fake_office.js` |
 
 # 문서
@@ -64,3 +66,4 @@ tags:
 * [MD-039 파일에 이미 붙은 라벨 읽기](<MD-039-existing-label-read.md>) - 저장 뒤 작성자 등급 대조
 * [MD-044 비밀번호 · 암호키 탐지](<MD-044-secret-detector.md>) - 본문 속 비밀값
 * [MD-037 최소 웹 화면 (판정 · 검토)](<MD-037-minimal-web-ui.md>) - 정적 화면 내보내기 틀
+* [MD-048 접속 키 없애기](<MD-048-addin-keyless-auth.md>) · [MD-049 망분리용 설치 프로그램](<MD-049-addin-offline-installer.md>) - 정식 배포를 위한 다음 단계

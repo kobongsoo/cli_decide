@@ -21,7 +21,9 @@ from typing import Optional
 CHANGES:tuple = ("same", "up", "down")
 CLEANUP_INTERVAL_SEC:int = 24 * 60 * 60     # 오래된 기록 정리 간격 (하루)
 COLUMNS:tuple = ("confirm_id", "recommendation_id", "host", "recommended_grade", "recommended_probs", "confirmed_grade", "change",
-                 "reason", "author", "doc_name_hash", "policy_version", "signed", "written", "created_at")
+                 "reason", "author", "doc_name_hash", "policy_version", "signed", "written", "created_at",
+                 "auth_method", "verified_user", "device_id")
+AUTH_COLUMNS:tuple = ("auth_method", "verified_user", "device_id")   # [bong][2026-12-30] MD-048 : 어떻게 들어왔는지 (키 입력만 쓰는 서버는 비어 있음)
 SCHEMA:str = """
 CREATE TABLE IF NOT EXISTS addin_confirmations (
     confirm_id TEXT PRIMARY KEY, recommendation_id TEXT NOT NULL, host TEXT NOT NULL,
@@ -49,6 +51,11 @@ class AddinConfirmStore:
         with self.connect() as connection:
             connection.execute(SCHEMA)
             connection.execute(INDEX)
+            # [bong][2026-12-30] MD-048 : 전에 만든 DB 에는 칸을 더함
+            existing = [row["name"] for row in connection.execute("PRAGMA table_info(addin_confirmations)")]
+            for name in AUTH_COLUMNS:
+                if name not in existing:
+                    connection.execute(f"ALTER TABLE addin_confirmations ADD COLUMN {name} TEXT")
         self.purge()
 
     @contextlib.contextmanager
@@ -75,7 +82,7 @@ class AddinConfirmStore:
     # -in : row:dict = COLUMNS 의 칸 (written · created_at 은 여기서 채움)
     #------------------------------------------------------------------
     def add(self, row:dict):
-        values = {**row, "written": None, "created_at": to_db_time(datetime.now(timezone.utc)),
+        values = {**dict.fromkeys(AUTH_COLUMNS), **row, "written": None, "created_at": to_db_time(datetime.now(timezone.utc)),
                   "recommended_probs": json.dumps(row["recommended_probs"]), "signed": int(row["signed"])}
         with self.connect() as connection:
             connection.execute(f"INSERT INTO addin_confirmations ({', '.join(COLUMNS)}) VALUES ({', '.join('?' * len(COLUMNS))})",
@@ -84,9 +91,16 @@ class AddinConfirmStore:
             self.purge()
 
     # 문서 속성에 썼는지  -out: 그 확정이 있는지
-    def set_written(self, confirm_id:str, is_written:bool) -> bool:
+    # -option: owner = {칸: 값} 이면 그 PC · 계정이 한 확정만 (MD-048)
+    def set_written(self, confirm_id:str, is_written:bool, owner:Optional[dict] = None) -> bool:
+        parts:list = ["confirm_id = ?"]
+        values:list = [int(is_written), confirm_id]
+        for name in AUTH_COLUMNS:
+            if owner is not None:
+                parts.append(f"{name} IS ?")
+                values.append(owner[name])
         with self.connect() as connection:
-            changed = connection.execute("UPDATE addin_confirmations SET written = ? WHERE confirm_id = ?", [int(is_written), confirm_id])
+            changed = connection.execute(f"UPDATE addin_confirmations SET written = ? WHERE {' AND '.join(parts)}", values)
             return changed.rowcount == 1
 
     # 기간 · 거르기 조건 → (WHERE 글, 값들). 칸 이름은 여기 적힌 것만
@@ -118,6 +132,9 @@ class AddinConfirmStore:
             item["recommended_probs"] = json.loads(item["recommended_probs"])
             item["signed"] = bool(item["signed"])
             item["written"] = None if item["written"] is None else bool(item["written"])
+            if item["auth_method"] is None:            # [bong][2026-12-30] MD-048 : 키 입력만 쓰면 응답 모양이 전과 같음
+                for name in AUTH_COLUMNS:
+                    del item[name]
             items.append(item)
         return items
 

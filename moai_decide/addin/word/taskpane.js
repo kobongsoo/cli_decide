@@ -5,15 +5,21 @@
 //----------------------------------------------------------------------
 
 import * as view from "./grade_view.js";
+import { readMoaiProperties, writeMoaiProperties } from "./word_properties.js";   // [bong][2026-12-30] MD-046 속성 읽기 · 쓰기를 따로 뺌
 
 const KEY_NAME = "moai_addin_key";          // 이 주소(출처)에서만 보이는 브라우저 저장소
+const DEVICE_NAME = "moai_addin_device";     // [bong][2026-12-30] MD-048 : 이 PC 의 출입증
 const AUTHOR_NAME = "moai_addin_author";
-const PREFIX = "Moai";                      // 이 글로 시작하는 문서 속성만 건드림
 const BODY_CHARS = "MoaiBodyChars";         // 확정한 판정이 본 본문 글자 수 (서명 밖, 다시 확인 안내에만 씀)
 
 const element = (id) => document.getElementById(id);
 let config = null;
 let recommendation = null;                  // {result, sent} 마지막 권고 (본문 글은 없음)
+
+// [bong][2026-12-30] MD-048 : 키를 묻지 않는 서버인지 (PC 자동 등록 · 윈도우 로그인)
+function usesAutoLogin() {
+  return Boolean(config && config.auth_methods);
+}
 
 //------------------------------------------------------------------
 // 서버 호출  -out: 응답 JSON. 실패하면 {status, detail} 을 던짐
@@ -21,15 +27,22 @@ let recommendation = null;                  // {result, sent} 마지막 권고 (
 async function call(method, path, body) {
   const headers = { "X-Moai-Addin": "1" };
   const key = localStorage.getItem(KEY_NAME);
-  if (key) headers["X-API-Key"] = key;
+  if (key && !usesAutoLogin()) headers["X-API-Key"] = key;
+  const device = localStorage.getItem(DEVICE_NAME);
+  if (device && usesAutoLogin()) headers["X-Moai-Device"] = device;
   if (body) headers["Content-Type"] = "application/json";
   let response;
   try {
-    response = await fetch(path, { method, headers, body: body && JSON.stringify(body), credentials: "omit" });
+    response = await fetch(path, { method, headers, body: body && JSON.stringify(body),
+      credentials: usesAutoLogin() && config.auth_methods.includes("windows") ? "same-origin" : "omit" });   // 윈도우 로그인일 때만 브라우저가 로그인 요구에 답하게 함
   } catch (error) {
     throw { status: 0 };
   }
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && usesAutoLogin()) {   // 출입증이 없거나 기한이 지남 → 버림. 작업창을 다시 열면 새로 등록함
+    localStorage.removeItem(DEVICE_NAME);
+    if (!response.ok) throw { status: 401, detail: { message: "이 PC의 등록이 없거나 끝났습니다. 작업창을 닫고 다시 열어 주세요. 계속되면 관리자에게 문의하세요." } };
+  }
   if (response.status === 401) {            // 키가 없거나 틀림 → 다시 받음
     localStorage.removeItem(KEY_NAME);
     showKeyForm();
@@ -66,39 +79,6 @@ async function readBody() {
     await context.sync();
     return body.text;
   });
-}
-
-async function readMoaiProperties() {
-  return Word.run(async (context) => {
-    const items = context.document.properties.customProperties;
-    items.load("items/key,items/value");
-    await context.sync();
-    const properties = {};
-    for (const item of items.items) {
-      if (item.key.startsWith(PREFIX)) properties[item.key] = String(item.value);
-    }
-    return properties;
-  });
-}
-
-// 전에 쓴 Moai* 속성을 모두 지우고 새로 씀 (나뉜 조각이 남아 섞이지 않게). 다른 속성은 그대로
-async function writeMoaiProperties(properties) {
-  await Word.run(async (context) => {
-    const items = context.document.properties.customProperties;
-    items.load("items/key");
-    await context.sync();
-    for (const item of items.items) {
-      if (item.key.startsWith(PREFIX)) item.delete();
-    }
-    await context.sync();
-    for (const [name, value] of Object.entries(properties)) items.add(name, value);
-    await context.sync();
-  });
-  // Word 가 값을 자르거나 바꾸지 않았는지 다시 읽어 확인
-  const written = await readMoaiProperties();
-  for (const [name, value] of Object.entries(properties)) {
-    if (written[name] !== value) throw new Error("property_changed");
-  }
 }
 
 //------------------------------------------------------------------
@@ -205,16 +185,18 @@ async function confirmGrade(event) {
   element("confirm").disabled = true;
   try {
     const author = element("author").value.trim();
-    localStorage.setItem(AUTHOR_NAME, author);
+    if (!element("author_row").hidden) localStorage.setItem(AUTHOR_NAME, author);
     const reason = element("reason_row").hidden ? "" : element("reason").value.trim();
     const confirmed = await call("POST", "/addin/confirm", {
       recommendation_id: recommendation.result.recommendation_id, confirmed_grade: chosenGrade(), reason, author,
     });
     let isWritten = true;
+    let writeError = null;
     try {
       await writeMoaiProperties({ ...confirmed.properties, [BODY_CHARS]: String(recommendation.sent.body_chars) });
     } catch (error) {
-      isWritten = false;                     // 읽기 전용 · 보호된 문서 등
+      isWritten = false;                     // 읽기 전용 · 보호된 문서, 또는 Word 가 값을 바꿔 저장함
+      writeError = error;
     }
     await call("POST", `/addin/confirm/${confirmed.confirm_id}/written`, { written: isWritten });
     if (isWritten) {
@@ -222,7 +204,9 @@ async function confirmGrade(event) {
       showMessage("등급을 문서에 기록했습니다. 문서를 저장해야 남습니다.");
       await showCurrentLabel();
     } else {
-      showMessage("문서에 등급을 기록하지 못했습니다. 읽기 전용이거나 보호된 문서인지 확인해 주세요.", true);
+      // [bong][2026-12-30] MD-046 : 어느 속성에서 어긋났는지 이름만 보임 (값은 보이지 않음)
+      if (writeError.property_name) showMessage(`Word가 등급 정보를 다른 형식으로 바꿔 기록하지 못했습니다(${writeError.property_name}). 이 글을 관리자에게 알려 주세요.`, true);
+      else showMessage("문서에 등급을 기록하지 못했습니다. 읽기 전용이거나 보호된 문서인지 확인해 주세요.", true);
     }
   } catch (error) {
     if (error && error.status === 410) element("result").hidden = true;   // 권고가 만료됨 → 다시 확인
@@ -239,6 +223,50 @@ async function startWork() {
   element("work").hidden = false;
   showMessage("");
   await showCurrentLabel().catch(showFailure);
+}
+
+//------------------------------------------------------------------
+// [bong][2026-12-30] MD-048 접속 키 없이 들어가기
+// => 1) 이미 들어갈 수 있는지 묻고  2) 아니면 배포 파일에 든 등록 코드로 이 PC 를 등록한다
+// -out: {status, verified_user, check_number} · 들어갈 수 없으면 {status, detail} 을 던짐
+//------------------------------------------------------------------
+async function openSession() {
+  try {
+    return await call("GET", "/addin/session");
+  } catch (error) {
+    const enrollCode = new URLSearchParams(location.search).get("enroll");
+    const canEnroll = error.status === 401 && enrollCode && config.auth_methods.includes("device");
+    if (!canEnroll) throw error;
+    const device = await call("POST", "/addin/enroll", { code: enrollCode, user_name: localStorage.getItem(AUTHOR_NAME) || "" });
+    localStorage.setItem(DEVICE_NAME, device.token);
+    return device;
+  }
+}
+
+async function startAutoLogin() {
+  let session;
+  try {
+    session = await openSession();
+  } catch (error) {
+    showStarting(view.errorText(error.status, error.detail));
+    return;
+  }
+  if (session.status === "pending") {
+    showStarting(`관리자의 승인을 기다리고 있습니다. 확인 번호 ${session.check_number}를 관리자에게 알려 주세요. 승인된 뒤 작업창을 다시 열면 바로 쓸 수 있습니다.`);
+    return;
+  }
+  if (session.verified_user) {                // 로그인한 계정이 기록에 남으므로 이름을 묻지 않음
+    element("author").value = "";
+    element("author_row").hidden = true;
+    element("verified_user").textContent = `확정하면 ${session.verified_user} 계정으로 기록됩니다.`;
+    element("verified_user").hidden = false;
+  }
+  await startWork();
+}
+
+function showStarting(text) {
+  element("starting").textContent = text;
+  element("starting").hidden = false;
 }
 
 async function start() {
@@ -266,7 +294,8 @@ async function start() {
     localStorage.setItem(KEY_NAME, element("api_key").value.trim());
     startWork();
   });
-  if (config.needs_key && !localStorage.getItem(KEY_NAME)) showKeyForm();
+  if (usesAutoLogin()) await startAutoLogin();
+  else if (config.needs_key && !localStorage.getItem(KEY_NAME)) showKeyForm();
   else await startWork();
 }
 

@@ -157,6 +157,20 @@ DWG 내장 미리보기 해석(`src/cad/dwg_preview.py`)은 자체 작성 코드
 | DINOv2-B/14 `facebook/dinov2-base` | `FEWSHOT.MODEL: dinov2` · `MODEL_PATH` | Apache-2.0 (가중치 · 코드) | 기본. 커밋 해시 · LICENSE 사본은 반입 때 기입. 저장소의 비상업 부속물(XRay-DINO · Cell-DINO)은 반입 안 함 |
 | SigLIP2-B/16 영상부 `google/siglip2-base-patch16-224` | `FEWSHOT.MODEL: siglip2` | Apache-2.0 | A/B 비교 후보 (T015). 커밋 해시는 반입 때 기입 |
 
+### MD-049 망분리용 워드 설치 프로그램 (`addin/word-native/`, 서버에는 들어가지 않음)
+
+| 구성요소 | 쓴 곳 | 라이선스 | 비고 |
+|---|---|---|---|
+| WebView2 SDK 1.0.2903.40 (`Microsoft.Web.WebView2.Core.dll` · `WebView2Loader.dll`) | MSI 안에 넣음 | SDK 묶음의 LICENSE.txt | 시험용 MSI 는 Visual Studio 에 든 파일로 만듦. **납품용은 NuGet 의 정식 묶음과 그 LICENSE.txt 로 다시 만들 것** |
+| WebView2 런타임 | 넣지 않음 | Microsoft 약관 | 없는 PC 는 기관이 오프라인 설치본으로 따로 설치 |
+
+### MD-040 직원 PC 문서 에이전트 (`agent/`, 서버에는 들어가지 않음)
+
+| 구성요소 | 쓴 곳 | 라이선스 | 비고 |
+|---|---|---|---|
+| 파이썬 3.12 와 표준 라이브러리 | `moai_agent.exe` 안에 들어감 | PSF-2.0 | 함께 묶이는 OpenSSL(Apache-2.0) · SQLite(퍼블릭 도메인) 등은 파이썬 배포본의 LICENSE.txt 참고 |
+| PyInstaller 6.22.3 의 부트로더 | `moai_agent.exe` 안에 들어감 | GPL-2.0-or-later + 부트로더 예외 | 예외 조항으로, 만든 exe 는 원하는 라이선스로 배포할 수 있음. PyInstaller 자체는 납품하지 않음 |
+
 ### 참고만 한 공개 프로젝트 (코드 · 패키지를 넣지 않음)
 
 | 이름 | 쓴 곳 | 라이선스 | 비고 |

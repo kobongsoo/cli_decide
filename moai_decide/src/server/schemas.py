@@ -692,6 +692,19 @@ class AddinConfirmRequest(BaseModel):
     author:str = Field(default="", max_length=1000, description="작성자 이름 (64자 이하)")
 
 
+# [bong][2026-12-30] MD-048 PC 자동 등록
+class AddinEnrollRequest(BaseModel):
+    """처음 열린 작업창 · 설치 프로그램이 보내는 등록 요청"""
+    code:str = Field(min_length=1, max_length=200, description="배포 파일에 든 등록 코드")
+    user_name:str = Field(default="", max_length=200, description="작성자가 전에 적은 이름 (없으면 빈 글)")
+    pc_name:str = Field(default="", max_length=200, description="컴퓨터 이름 (설치 프로그램만 앎)")
+
+
+class AddinRevokeRequest(BaseModel):
+    """PC 막기"""
+    close_code:bool = Field(default=False, description="true 면 그 PC 가 쓴 등록 코드도 끝냄")
+
+
 class AddinWrittenRequest(BaseModel):
     """문서 속성에 썼는지"""
     written:bool

@@ -1,0 +1,70 @@
+{
+  "SC-001": {
+    "first": {
+      "files": 1000,
+      "hashed": 1000,
+      "asked": 1000,
+      "uploaded": 700,
+      "inventory": 1000,
+      "message": "",
+      "seconds": 5.89
+    },
+    "after_judge": {
+      "files": 1000,
+      "hashed": 0,
+      "asked": 700,
+      "uploaded": 0,
+      "inventory": 1000,
+      "message": "",
+      "seconds": 0.05
+    },
+    "second": {
+      "files": 1000,
+      "hashed": 0,
+      "asked": 0,
+      "uploaded": 0,
+      "inventory": 0,
+      "message": "",
+      "seconds": 0.02
+    },
+    "ok": true
+  },
+  "SC-005": {
+    "left_files": 0,
+    "failed": 13,
+    "ok": true
+  },
+  "SC-006": {
+    "screens": [
+      {
+        "C": 110,
+        "S": 795,
+        "O": 95,
+        "unknown": 0
+      },
+      {
+        "C": 17,
+        "S": 41,
+        "O": 19,
+        "unknown": 13
+      }
+    ],
+    "ok": true
+  },
+  "SC-003": {
+    "requests": 780,
+    "leaks": 0,
+    "ok": true
+  },
+  "SC-002": {
+    "first_seconds": 0.87,
+    "again_seconds": [
+      0.37,
+      0.33,
+      0.33
+    ],
+    "hashed_again": 0,
+    "ok": true
+  },
+  "total_seconds": 14.0
+}

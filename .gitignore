@@ -37,3 +37,22 @@ moai_decide/data/criteria_admin/
 moai_decide/data/simulations.db*
 moai_decide/config/candidates/*
 !moai_decide/config/candidates/README.md
+
+# MD-046 애드인 시험 폴더 (인증서 개인 키 · 접속 키가 들어 있음)
+애드인시험_*/
+
+# MD-049 윈도우 빌드 결과
+moai_decide/addin/word-native/**/bin/
+moai_decide/addin/word-native/**/obj/
+*.msi
+
+# [bong][2026-12-31] MD-050 PoC 데모 암호화 사본 (고객 문서) — 저장소에 넣지 않음
+moai_decide/data/poc_encrypted/
+
+# [bong][2026-12-31] MD-040 직원 PC 가 올린 문서 (판정 뒤 지우지만 도중에 남을 수 있음) · 에이전트 빌드 결과 — 저장소에 넣지 않음
+moai_decide/data/pc_agent_uploads/
+moai_decide/agent/build/
+moai_decide/agent/dist/
+
+# [bong][2026-12-31] MD-040 시험용으로 빌드한 설치 파일 · exe 를 두는 폴더 — 저장소에 넣지 않음
+/pcagent/
